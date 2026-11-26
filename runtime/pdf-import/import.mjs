@@ -57,9 +57,21 @@ export function openAiResult(answer,identity){
   return importResult(raw,identity);
 }
 
-export async function generateDraft({pdf,evidence,identity,model,key,receiptPath}){
+export async function generateDraft({pdf,evidence,identity,model,key,receiptPath,fontReleases}){
   const instructions=(await Promise.all([contract,rules,guide].map(path=>readFile(path,'utf8')))).join('\n\n');
-  const request=buildRequest(model,identity,pdf,evidence,instructions);
+  let fontProfile="Host font profile: schemaVersion 1. Use fontFamilyKey:'sarabun', fontWeight:'normal' or 'bold'.";
+  if(fontReleases!==undefined){
+    if(!Array.isArray(fontReleases)||!fontReleases.length)throw new Error('Expected at least one available font release');
+    const releases=fontReleases.map(({familyName,releaseId,faces})=>{
+      if(typeof familyName!=='string'||!familyName.trim()||!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(releaseId)||!Array.isArray(faces)||!faces.length)throw new Error('Invalid font release');
+      return {familyName,releaseId,faces:faces.map(({weight,style})=>{
+        if(!Number.isInteger(weight)||weight<1||weight>1000||!['normal','italic'].includes(style))throw new Error('Invalid font face');
+        return {weight,style};
+      })};
+    });
+    fontProfile='Host font profile: schemaVersion 2. Use font:{kind:"library",releaseId,weight,style} in every named text style. Match source family and face to this available catalog: '+JSON.stringify(releases);
+  }
+  const request=buildRequest(model,identity,pdf,evidence,instructions+'\n\n'+fontProfile);
   const response=await fetch('https://api.openai.com/v1/responses',{
     method:'POST',redirect:'error',
     headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},

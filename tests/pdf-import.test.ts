@@ -1,5 +1,8 @@
-import {describe,expect,it} from 'vitest';
-import {buildRequest,importResult,openAiResult} from '../runtime/pdf-import/import.mjs';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {describe,expect,it,vi} from 'vitest';
+import {generateDraft,buildRequest,importResult,openAiResult} from '../runtime/pdf-import/import.mjs';
 
 const identity={docKey:'pdf-import-test',templateId:'draft-external',assets:{asset1:'asset-placeholder'}};
 const definition={docKey:identity.docKey,templateId:identity.templateId,nodeModelVersion:20};
@@ -24,4 +27,25 @@ describe('PDF Import request',()=>{
   const answer={status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(raw)}]}]};
   expect(openAiResult(answer,identity)).toEqual(raw);
  });
+});
+
+it.each([false,true])('composes the host font profile and band geometry rules (catalog=%s)',async useCatalog=>{
+ const dir=await mkdtemp(join(tmpdir(),'flowdoc-import-font-'));
+ const face={weight:400,style:'normal'};
+ const releaseId='94169537-50b6-40e7-9f80-ce7414b5688e';
+ const fetch=vi.fn(async (_url:unknown,options:{body:string})=>{
+  const request=JSON.parse(options.body);
+  expect(request.instructions).toContain('offset:{value:D,unit:"pt"}');
+  expect(request.instructions).toContain('sum of serialized column widths');
+  const profile=request.instructions.split('Host font profile:').at(-1);
+  expect(profile).toContain('schemaVersion '+(useCatalog?2:1));
+  if(useCatalog){expect(profile).toContain(releaseId);expect(profile).not.toContain('private-file-path');}
+  return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(raw)}]}]});
+ });
+ vi.stubGlobal('fetch',fetch);
+ try{
+  await generateDraft({pdf:Buffer.from('%PDF'),identity,evidence:{},model:'test',key:'fixture',receiptPath:join(dir,'receipt.json'),
+   fontReleases:useCatalog?[{releaseId,familyName:'Fixture',faces:[face],path:'private-file-path'}]:undefined});
+  expect(fetch).toHaveBeenCalledTimes(1);
+ }finally{vi.unstubAllGlobals();await rm(dir,{recursive:true,force:true});}
 });

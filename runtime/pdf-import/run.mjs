@@ -12,6 +12,7 @@ const usage = `PDF Import operator tool
 
 Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 30).
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
+Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
 Generate sends only the selected pages to OpenAI. Configure OPENAI_API_KEY and PDF_IMPORT_MODEL.
 Submit uses AUTHORING_URL and AUTHORING_TOKEN for FlowDoc Service and queues a draft preview.
 Reuse the same work directory to resume submission. Use a new preparation for another paid call.
@@ -60,11 +61,12 @@ async function main(){
   if(command==='generate'){
     const model=needed('PDF_IMPORT_MODEL'),key=needed('OPENAI_API_KEY');
     const pdf=await readFile(join(dir,'selected.pdf'));
+    const fontReleases=process.env.PDF_IMPORT_FONT_CATALOG?await json(process.env.PDF_IMPORT_FONT_CATALOG):undefined;
     const templateId=randomUUID();
     const identity={templateId,docKey:'pdf-import-'+templateId,assets:Object.fromEntries(prepared.assets.map(key=>[key,randomUUID()]))};
     const marker=await open(identityPath,'wx',0o600);
     try{await marker.writeFile(JSON.stringify(identity,null,2)+'\n');}finally{await marker.close();}
-    const result=await generateDraft({pdf,evidence:prepared.evidence,identity,model,key,receiptPath:join(dir,'api-receipt.json')});
+    const result=await generateDraft({pdf,evidence:prepared.evidence,identity,model,key,fontReleases,receiptPath:join(dir,'api-receipt.json')});
     await save(join(dir,'draft.json'),result);
     console.log(JSON.stringify({docKey:identity.docKey,model}));
     return;
