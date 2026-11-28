@@ -63,7 +63,7 @@ export function definitionDiff(before:any,after:any){
  };
  visit(before,after,'');return {diff:diff.slice(0,200),diffLimit:200,diffTruncated:diff.length>200};
 }
-export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}){
+export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
  return {
   ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
@@ -76,9 +76,9 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
     await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});return view(c,id);
    });
   })),
-  get:(id:string)=>safe(()=>transaction(pool,async c=>{await owned(c,principal,id);return view(c,id);})),
+  get:(id:string)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id);})),
   save:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
-   const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=await owned(c,principal,id);
+   const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=draftAccess?await draftAccess(c,id,"edit"):await owned(c,principal,id);
    return receipt(c,principal,'save',id,input,async()=>{
     const before=await view(c,id);revision(input.expectedRevision,before.revision);
     const v=validateTemplate(input.definition);if(!v.ok)throw new AuthoringIssues(v);
