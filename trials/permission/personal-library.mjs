@@ -26,7 +26,7 @@ export async function registerLibrary(app,pool){
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
-          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess('read','$3')}`,
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
             [req.webDigest,req.query.company,req.query.id])
           : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่ส่วนตัว');
