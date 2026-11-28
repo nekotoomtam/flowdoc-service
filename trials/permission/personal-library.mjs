@@ -1,8 +1,10 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAuthoring} from '../../dist/authoring/service.js';
+import {registerCompanyLibrary} from './company-library.mjs';
 
 export async function registerLibrary(app,pool){
+  registerCompanyLibrary(app,pool);
   const dist=process.env.PERSONAL_EDITOR_DIST;
   const ui=process.env.PERMISSION_WEB_ROOT;
   async function identity(req){
@@ -19,7 +21,11 @@ export async function registerLibrary(app,pool){
     app.get('/'+page,async(req,reply)=>{
       const user=await identity(req);if(!user)return reply.code(401).send();
       if(page==='phase1-editor.html' && req.query.id!==undefined){
-        const allowed=await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
+        const allowed=req.query.company!==undefined
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$1 AND customer=$2 AND EXISTS
+              (SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$3 AND action='view')`,
+            [req.query.id,req.query.company,req.webDigest])
+          : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่ส่วนตัว');
       }
       const html=await readFile(join(dist,page),'utf8');

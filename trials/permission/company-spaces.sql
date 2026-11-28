@@ -40,3 +40,11 @@ CREATE VIEW perm_workspace_action_sources AS
   JOIN perm_company_spaces s ON s.company=a.customer
   JOIN perm_tag_actions t ON (t.provider,t.tag)=(a.provider,a.tag)
   JOIN perm_delegations d ON (d.customer,d.provider,d.action)=(a.customer,a.provider,t.action);
+
+CREATE TABLE perm_draft_reviews (
+  template_id text NOT NULL REFERENCES perm_owners(template_id),
+  revision integer NOT NULL,
+  reviewer uuid NOT NULL REFERENCES perm_web_accounts(account_id),
+  reviewed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (template_id,revision,reviewer)
+);

@@ -16,8 +16,11 @@ export function registerCompanySpaces(app, pool) {
     return {items:[{kind:'personal'}, ...rows.map(row => ({kind:'company', ...row}))]};
   });
 
-  app.put('/api/companies/:company/members/:login/tags/:tag', async (req, reply) => {
+  app.route({method:['PUT','DELETE'],url:'/api/companies/:company/members/:login/tags/:tag',handler:async (req, reply) => {
     const {company,login,tag}=req.params;
+    const change=req.method==='DELETE'
+      ? 'DELETE FROM perm_company_member_tags USING member,manager WHERE company=$1 AND perm_company_member_tags.account_id=member.account_id AND tag=$2'
+      : 'INSERT INTO perm_company_member_tags(company,account_id,tag) SELECT $1,member.account_id,$2 FROM member CROSS JOIN manager ON CONFLICT DO NOTHING';
     const {rows:[result]}=await pool.query(`
       WITH manager AS (
         SELECT 1 FROM perm_company_tag_managers g
@@ -28,12 +31,11 @@ export function registerCompanySpaces(app, pool) {
         SELECT m.account_id FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
         WHERE m.company=$1 AND w.login=$4 AND m.accepted_at IS NOT NULL FOR SHARE OF m
       ), assigned AS (
-        INSERT INTO perm_company_member_tags(company,account_id,tag)
-        SELECT $1,member.account_id,$2 FROM member CROSS JOIN manager ON CONFLICT DO NOTHING
+        ${change}
       ) SELECT EXISTS(SELECT FROM manager) AS allowed, EXISTS(SELECT FROM member) AS found`,
       [company,tag,req.webDigest,login]);
     return reply.code(!result.allowed ? 403 : result.found ? 204 : 404).send();
-  });
+  }});
 
   app.get('/api/invitations', async req => {
     const {rows} = await pool.query(`
