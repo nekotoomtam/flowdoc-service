@@ -32,7 +32,7 @@ export function registerCompanySpaces(app, pool) {
   });
   app.post('/api/companies/:company/tags',async(req,reply)=>{
     const tag=cleanName(req.body?.name),actions=req.body?.actions;
-    if(!tag||!Array.isArray(actions)||!actions.includes('view')||actions.some(a=>!['view','review'].includes(a)))return reply.code(400).send();
+    if(!tag||!Array.isArray(actions)||actions.some(a=>!['view','review'].includes(a)))return reply.code(400).send();
     const result=await transaction(pool,async c=>{
       const company=req.params.company;
       const {rows:[owner]}=await c.query(`SELECT account_id FROM perm_company_owners JOIN perm_web_accounts USING(account_id)
