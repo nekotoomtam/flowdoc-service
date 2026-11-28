@@ -6,10 +6,10 @@ export function bearerDigest(req) {
   return match && createHash('sha256').update(match[1]).digest('hex');
 }
 
-export function registerTagManagement(app, pool) {
+export function registerTagManagement(app, pool, identify = bearerDigest) {
   function route(url, capability, change) {
     app.put(url, async (req, reply) => {
-      const digest = bearerDigest(req);
+      const digest = identify(req);
       if (!digest) return reply.code(401).send();
       const status = await transaction(pool, async client => {
         const {rows:[key]} = await client.query(

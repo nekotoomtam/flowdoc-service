@@ -1,0 +1,34 @@
+import {randomBytes,createHash,scryptSync} from 'node:crypto';
+import {writeFile,readFile} from 'node:fs/promises';
+import {Pool} from 'pg';
+import {migrate} from '../../dist/db/migrate.js';
+import {transaction} from '../../dist/db/connection.js';
+
+const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL});
+try {
+  const db=await pool.query('select current_database() db');
+  if(db.rows[0].db!=='permission_lab') throw Error('Dedicated permission_lab required');
+  if(!(await migrate(pool)).ok) throw Error('Migration failed');
+  await transaction(pool,async c=>{
+    await c.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+    await c.query(`CREATE TABLE perm_web_accounts (
+      login text PRIMARY KEY, salt text NOT NULL, verifier bytea NOT NULL,
+      key_digest text UNIQUE NOT NULL REFERENCES perm_keys ON DELETE CASCADE);
+      INSERT INTO perm_members VALUES ('P','Lead'),('P','May');
+      INSERT INTO perm_tags VALUES ('P','reviewer'),('P','publisher');
+      INSERT INTO perm_tag_actions VALUES ('P','reviewer','view'),('P','reviewer','review'),('P','publisher','publish');
+      INSERT INTO perm_delegations VALUES ('A','P','view'),('A','P','review'),('A','P','publish');
+      INSERT INTO perm_assignable_actions VALUES ('P','Lead','A','view'),('P','Lead','A','review');`);
+    const credentials=[];
+    for(const login of ['Lead','May']){
+      const password=randomBytes(16).toString('base64url');
+      const salt=randomBytes(16).toString('hex');
+      const digest=createHash('sha256').update(randomBytes(32)).digest('hex');
+      await c.query("INSERT INTO perm_keys VALUES ($1,$2,'P','A',false)",[digest,login]);
+      await c.query('INSERT INTO perm_web_accounts VALUES ($1,$2,$3,$4)',[login,salt,scryptSync(password,salt,32),digest]);
+      if(login==='Lead') await c.query('INSERT INTO perm_management_keys VALUES ($1,true,false)',[digest]);
+      credentials.push(login+' '+password);
+    }
+    await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
+  });
+} finally {await pool.end();}
