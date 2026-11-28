@@ -46,7 +46,12 @@ export function registerCompanyReleases(app,pool){
       const {company,id}=req.params;
       try{
         const result=await transaction(pool,async client=>{
-          if(!(await client.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return [403];
+          const owner=await client.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest]);
+          if(!owner.rowCount){
+            if(path!=='/publication-state'&&path!=='/publish-baseline')return [403];
+            const grant=await client.query("SELECT FROM scope_paths WHERE key_digest=$1 AND company=$2 AND template_id=$3 AND action='publish'",[req.webDigest,company,id]);
+            if(!grant.rowCount)return [403];
+          }
           const doc=await client.query(`SELECT t.id FROM templates t JOIN perm_owners o ON o.template_id=t.id
             WHERE o.customer=$1 AND o.trashed_at IS NULL AND t.id=$2 FOR UPDATE OF t FOR SHARE OF o`,[company,id]);
           if(!doc.rowCount)return [404];
@@ -62,6 +67,10 @@ export function registerCompanyReleases(app,pool){
   handle('GET','/baseline',async(client,id,consumer)=>{
     const state=await documentBaseline(client,id,consumer);
     return [200,{...state,latest:state.versions[0]??0,...await draftSnapshot(client,id),consumer}];
+  });
+  handle('GET','/publication-state',async(client,id,consumer)=>{
+    const {versions,pinned}=await documentBaseline(client,id,consumer);
+    return [200,{latest:versions[0]??0,pinned,...await draftSnapshot(client,id),consumer}];
   });
   handle('PUT','/baseline',async(client,id,consumer,body)=>{
     if(!positive(body?.version)||!positive(body.latest)||(body.pinned!==null&&!positive(body.pinned)))return [400];

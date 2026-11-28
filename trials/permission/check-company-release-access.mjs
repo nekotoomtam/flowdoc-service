@@ -8,7 +8,9 @@ const app=Fastify();
 try{
   assert.equal((await pool.query('SELECT current_database() db')).rows[0].db,'permission_may_versions');
   const {rows:[doc]}=await pool.query(`SELECT o.template_id AS id,t.doc_key FROM perm_owners o JOIN templates t ON t.id=o.template_id
-    WHERE o.customer='A' AND o.trashed_at IS NULL AND EXISTS(SELECT FROM template_versions v WHERE v.template_id=t.id) LIMIT 1`);
+    WHERE o.customer='A' AND o.trashed_at IS NULL AND EXISTS(SELECT FROM template_versions v WHERE v.template_id=t.id)
+    AND NOT EXISTS(SELECT FROM scope_paths sp JOIN perm_web_accounts w USING(key_digest)
+      WHERE w.login IN ('May','B') AND sp.company=o.customer AND sp.template_id=o.template_id AND sp.action='publish') LIMIT 1`);
   const {rows}=await pool.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','May','B')");
   const keys=new Map(rows.map(row=>[row.login,row.key_digest]));
   let login='May';
@@ -37,5 +39,5 @@ try{
   assert(identity.docKeys.includes(doc.doc_key));
   assert(!(await companyTaskResolver(pool,'B',token,[doc.doc_key])('Bearer '+token)).docKeys.includes(doc.doc_key));
   assert.deepEqual((await companyTaskResolver(pool,'A',token,[])('Bearer '+token)).docKeys,[]);
-  console.log('PASS release and pin are owner-only, stale writes rejected, task credentials isolated by company');
+  console.log('PASS ungranted release and pin denied, stale writes rejected, task credentials isolated by company');
 }finally{await app.close();await pool.end();}

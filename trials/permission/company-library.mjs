@@ -18,7 +18,7 @@ export function documentAccess(action,id){
     return `(${owner} OR EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2
       AND sp.action IN (${actions}) AND sp.template_id=${id}))`;
   }
-  if(['edit','versions'].includes(action))return 'FALSE';
+  if(['edit','versions','publish'].includes(action))return 'FALSE';
   const legacy=action==='review'?'review':'view';
   return `EXISTS (SELECT FROM perm_workspace_action_sources WHERE key_digest=$1 AND company=$2 AND action='${legacy}')`;
 }
@@ -52,7 +52,7 @@ export function registerCompanyLibrary(app,pool) {
       SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
         ${scopedLibrary ? `EXISTS(SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id) JOIN perm_web_accounts w USING(account_id) WHERE o.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL)` : 'FALSE'} AS "isOwner",
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
-          'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canRead',${documentAccess('read','t.id')})
+          'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canPublish',${documentAccess('publish','t.id')},'canRead',${documentAccess('read','t.id')})
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
           WHERE o.customer=$2 AND ${listAccess} ORDER BY t.updated_at DESC,t.id) AS items`,params);
     return result.allowed?{items:result.items,isOwner:result.isOwner}:reply.code(403).send();

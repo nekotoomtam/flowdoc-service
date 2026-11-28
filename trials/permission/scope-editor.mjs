@@ -1,6 +1,6 @@
 import {transaction} from '../../dist/db/connection.js';
 
-const actions=['list','read','review','edit','versions'];
+const actions=['list','read','review','edit','versions','publish'];
 export const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN perm_web_accounts w USING(account_id)
   JOIN perm_company_access m USING(company,account_id) WHERE company=$1 AND key_digest=$2 AND accepted_at IS NOT NULL`;
 const stateQuery=`SELECT b.tag,b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
@@ -59,7 +59,7 @@ export function registerScopeEditor(app,pool,cleanName){
       if(revision(rows)!==expected)return 409;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
       const active=rules.filter(r=>r.all||r.docs.length);
-      const legacy=[...new Set(active.map(r=>['review','edit'].includes(r.action)?r.action:'view'))];
+      const legacy=[...new Set(active.map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
       if((await c.query(`SELECT FROM perm_delegations WHERE provider=$1 AND customer<>$1 AND action=ANY($3::text[])
         AND action NOT IN(SELECT action FROM perm_tag_actions WHERE provider=$1 AND tag=$2)`,[...args,legacy])).rowCount)return 409;
       await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING',[...args,legacy]);
