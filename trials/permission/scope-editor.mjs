@@ -15,7 +15,7 @@ export function registerScopeEditor(app,pool,cleanName){
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
     const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id',[company]);
     const {rows}=await pool.query(stateQuery,[company,tag]);
-    const references=tag?[]:(await pool.query(stateQuery,[company,null])).rows;
+    const references=(await pool.query(stateQuery,[company,null])).rows;
     return {docs,rules:rows,revision:revision(rows),references};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
