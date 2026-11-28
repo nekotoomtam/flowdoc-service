@@ -45,6 +45,7 @@ try {
       await c.query("INSERT INTO perm_company_spaces VALUES ('A')");
       await c.query(`INSERT INTO perm_company_access(company,account_id,invited_by,accepted_at,can_invite)
         SELECT 'A',account_id,account_id,now(),true FROM perm_web_accounts WHERE login='A'`);
+      await c.query(await readFile(new URL('./company-owners.sql',import.meta.url),'utf8'));
       await c.query(`INSERT INTO perm_tags VALUES ('A','reviewer'),('A','viewer');
         INSERT INTO perm_tag_actions VALUES ('A','reviewer','review'),('A','reviewer','view'),('A','viewer','view');
         INSERT INTO perm_company_tag_managers SELECT t.provider,w.account_id,t.tag

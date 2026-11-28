@@ -1,7 +1,55 @@
+import {transaction} from '../../dist/db/connection.js';
+
 export function registerCompanySpaces(app, pool) {
+  function cleanName(value){
+    if(typeof value!=='string')return '';
+    const name=value.trim().normalize('NFC');
+    return name.length<=80 && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._&()'-]*$/u.test(name)?name:'';
+  }
+  app.post('/api/companies',async(req,reply)=>{
+    const company=cleanName(req.body?.name);
+    if(!company)return reply.code(400).send();
+    const result=await transaction(pool,async c=>{
+      const {rows:[account]}=await c.query('SELECT account_id FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);
+      if(!account)return 401;
+      const args=[company,account.account_id];
+      const created=await c.query(`INSERT INTO perm_company_spaces(company)
+        SELECT $1 WHERE NOT EXISTS (SELECT provider FROM perm_members WHERE provider=$1
+          UNION ALL SELECT provider FROM perm_tags WHERE provider=$1
+          UNION ALL SELECT customer FROM perm_delegations WHERE customer=$1 OR provider=$1
+          UNION ALL SELECT customer FROM perm_owners WHERE customer=$1)
+        ON CONFLICT DO NOTHING RETURNING company`,[company]);
+      if(!created.rowCount)return 409;
+      await c.query('INSERT INTO perm_company_access(company,account_id,invited_by,accepted_at,can_invite) VALUES ($1,$2,$2,now(),true)',args);
+      await c.query('INSERT INTO perm_company_owners VALUES ($1,$2)',args);
+      await c.query("INSERT INTO perm_tags VALUES ($1,'viewer')",[company]);
+      await c.query("INSERT INTO perm_tag_actions VALUES ($1,'viewer','view')",[company]);
+      await c.query("INSERT INTO perm_company_member_tags VALUES ($1,$2,'viewer')",args);
+      await c.query("INSERT INTO perm_company_tag_managers VALUES ($1,$2,'viewer')",args);
+      return 201;
+    });
+    return reply.code(result).send(result===201?{company}:undefined);
+  });
+  app.post('/api/companies/:company/tags',async(req,reply)=>{
+    const tag=cleanName(req.body?.name),actions=req.body?.actions;
+    if(!tag||!Array.isArray(actions)||!actions.includes('view')||actions.some(a=>!['view','review'].includes(a)))return reply.code(400).send();
+    const result=await transaction(pool,async c=>{
+      const company=req.params.company;
+      const {rows:[owner]}=await c.query(`SELECT account_id FROM perm_company_owners JOIN perm_web_accounts USING(account_id)
+        WHERE company=$1 AND key_digest=$2 FOR SHARE`,[company,req.webDigest]);
+      if(!owner)return 403;
+      const created=await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',[company,tag]);
+      if(!created.rowCount)return 409;
+      await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[])',[company,tag,[...new Set(actions)]]);
+      await c.query('INSERT INTO perm_company_tag_managers VALUES ($1,$2,$3)',[company,owner.account_id,tag]);
+      return 201;
+    });
+    return reply.code(result).send();
+  });
   app.get('/api/company-management',async(req)=>{
     const {rows}=await pool.query(`
       SELECT m.company,m.can_invite AS "canInvite",
+        EXISTS(SELECT FROM perm_company_owners o WHERE o.company=m.company AND o.account_id=m.account_id) AS "canCreateTag",
         (SELECT json_object_agg(g.tag, ARRAY(
           SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action
         )) FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id) AS "tagActions",
