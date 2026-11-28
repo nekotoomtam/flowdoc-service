@@ -29,7 +29,7 @@ export async function registerLibrary(app,pool){
           ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
             [req.webDigest,req.query.company,req.query.id])
           : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
-        if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่ส่วนตัว');
+        if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
       }
       let html=await readFile(join(dist,page),'utf8');
       if(page==='library.html'){
@@ -40,6 +40,9 @@ export async function registerLibrary(app,pool){
           #catalog-start p{margin:32px}</style>`)
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
+        if(req.query.company&&req.query.view==='paper'){
+          html=html.replace('<head>','<head><meta name="flowdoc-company-paper-access" content="1">');
+        }
         html=html.replace('จัดการโครง UAT · FlowDoc','โครงเอกสาร · FlowDoc')
           .replace('UAT · ฉบับทดสอบ · จัดโครง','กำลังเปิดโครงเอกสาร');
       }

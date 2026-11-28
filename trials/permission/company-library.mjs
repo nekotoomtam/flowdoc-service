@@ -3,15 +3,21 @@ import {OperationError} from '../../dist/errors.js';
 
 export const scopedLibrary=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
 export function documentAccess(action,id){
-  if(!scopedLibrary && ['edit','versions'].includes(action))return 'FALSE';
-  if(scopedLibrary && action==='read')return '('+documentAccess('edit',id)+' OR '+scopeGrant('read',id)+')';
-  if(scopedLibrary)return scopeGrant(action,id);
+  if(scopedLibrary){
+    // Ownership is inferred from accepted membership and applies only to live documents of that company.
+    const owner=`EXISTS (SELECT FROM perm_company_owners owner
+      JOIN perm_company_access member USING(company,account_id)
+      JOIN perm_web_accounts account USING(account_id)
+      JOIN perm_owners doc ON doc.customer=owner.company
+      WHERE account.key_digest=$1 AND owner.company=$2 AND member.accepted_at IS NOT NULL
+        AND doc.trashed_at IS NULL AND doc.template_id=${id})`;
+    const actions=action==='read'?"'read','edit'":`'${action}'`;
+    return `(${owner} OR EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2
+      AND sp.action IN (${actions}) AND sp.template_id=${id}))`;
+  }
+  if(['edit','versions'].includes(action))return 'FALSE';
   const legacy=action==='review'?'review':'view';
   return `EXISTS (SELECT FROM perm_workspace_action_sources WHERE key_digest=$1 AND company=$2 AND action='${legacy}')`;
-}
-function scopeGrant(action,id){
-  return `EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2 AND sp.action='${action}' AND sp.template_id=${id})`;
-
 }
 
 export function registerCompanyLibrary(app,pool) {
@@ -19,19 +25,22 @@ export function registerCompanyLibrary(app,pool) {
   app.get(base+'/catalog',async(req,reply)=>{
     const params=[req.webDigest,req.params.company];
     const listAccess=documentAccess('list','t.id');
-    const visible=scopedLibrary ? `o.trashed_at IS NULL AND (
-      EXISTS(SELECT FROM perm_company_owners owner
-        JOIN perm_company_access member USING(company,account_id)
-        JOIN perm_web_accounts account USING(account_id)
-        WHERE owner.company=$2 AND account.key_digest=$1 AND member.accepted_at IS NOT NULL)
-      OR ${listAccess})` : listAccess;
     const {rows:[result]}=await pool.query(`
       SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
-          'description',NULL::text,'revision',c.revision,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canRead',${documentAccess('read','t.id')})
+          'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canRead',${documentAccess('read','t.id')})
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
-          WHERE o.customer=$2 AND ${visible} ORDER BY t.updated_at DESC,t.id) AS items`,params);
+          WHERE o.customer=$2 AND ${listAccess} ORDER BY t.updated_at DESC,t.id) AS items`,params);
     return result.allowed?{items:result.items}:reply.code(403).send();
+  });
+  app.get(base+'/drafts/:id/access',async(req,reply)=>{
+    const params=[req.webDigest,req.params.company,req.params.id];
+    const {rows:[rights]}=await pool.query(`SELECT ${documentAccess('read','$3')} AS "canRead",
+      NOT ${documentAccess('edit','$3')} AS "readOnly",${documentAccess('review','$3')} AS "canReview",
+      ${documentAccess('versions','$3')} AS "canViewVersions"
+      FROM perm_owners o WHERE o.customer=$2 AND o.template_id=$3`,params);
+    if(!rights||(!rights.canRead&&!rights.canViewVersions))return reply.code(404).send();
+    return {...rights,canReview:rights.canRead&&rights.canReview};
   });
   app.get(base+'/drafts/:id/versions/:version',async(req,reply)=>{
     const version=Number(req.params.version);
@@ -47,7 +56,7 @@ export function registerCompanyLibrary(app,pool) {
     const authorize=async client=>{
       const {rows:[row]}=await client.query(`SELECT t.doc_key,${documentAccess('edit','$3')} AS edit,${documentAccess('review','$3')} AS review
         FROM perm_owners o JOIN templates t ON t.id=o.template_id
-        WHERE customer=$2 AND template_id=$3 AND ${documentAccess(save?'edit':'read','$3')} FOR UPDATE OF t`,params);
+        WHERE customer=$2 AND template_id=$3 AND ${documentAccess(save?'edit':'read','$3')} FOR UPDATE OF t FOR SHARE OF o`,params);
       if(!row)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');
       rights=row;return row;
     };
