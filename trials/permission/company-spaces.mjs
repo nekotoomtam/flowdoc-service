@@ -1,3 +1,4 @@
+import {registerDocumentTrash} from './document-trash.mjs';
 import {registerScopeEditor} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
 
@@ -8,7 +9,7 @@ export function registerCompanySpaces(app, pool) {
     return name.length<=80 && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._&()'-]*$/u.test(name)?name:'';
   }
   const scoped=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
-  if(scoped)registerScopeEditor(app,pool,cleanName);
+  if(scoped){registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
   app.post('/api/companies',async(req,reply)=>{
     const company=cleanName(req.body?.name);
     if(!company)return reply.code(400).send();

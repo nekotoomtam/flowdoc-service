@@ -1,7 +1,7 @@
 import {transaction} from '../../dist/db/connection.js';
 
 const actions=['list','read','review'];
-const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN perm_web_accounts w USING(account_id)
+export const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN perm_web_accounts w USING(account_id)
   JOIN perm_company_access m USING(company,account_id) WHERE company=$1 AND key_digest=$2 AND accepted_at IS NOT NULL`;
 const stateQuery=`SELECT b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
   WHERE scope_id=s.id ORDER BY template_id) AS docs FROM scope_bindings b JOIN scope_sets s ON s.id=b.scope_id
@@ -13,7 +13,7 @@ export function registerScopeEditor(app,pool,cleanName){
   app.get(path,async(req,reply)=>{
     const {company}=req.params, tag=req.query.tag??'';
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
-    const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 ORDER BY t.name,t.id',[company]);
+    const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id',[company]);
     const {rows}=await pool.query(stateQuery,[company,tag]);
     return {docs,rules:rows,revision:revision(rows)};
   });
@@ -26,7 +26,7 @@ export function registerScopeEditor(app,pool,cleanName){
       const owner=await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest]);
       if(!owner.rowCount)return 403;
       const ids=[...new Set(rules.flatMap(r=>r.docs))];
-      if((await c.query('SELECT template_id FROM perm_owners WHERE customer=$1 AND template_id=ANY($2::text[]) FOR SHARE',[company,ids])).rowCount!==ids.length)return 400;
+      if((await c.query('SELECT template_id FROM perm_owners WHERE customer=$1 AND trashed_at IS NULL AND template_id=ANY($2::text[]) FOR SHARE',[company,ids])).rowCount!==ids.length)return 400;
       const args=[company,tag];
       if(create){
         if(!(await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',args)).rowCount)return 409;
