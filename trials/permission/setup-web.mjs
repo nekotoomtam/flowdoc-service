@@ -45,9 +45,11 @@ try {
       await c.query("INSERT INTO perm_company_spaces VALUES ('A')");
       await c.query(`INSERT INTO perm_company_access(company,account_id,invited_by,accepted_at,can_invite)
         SELECT 'A',account_id,account_id,now(),true FROM perm_web_accounts WHERE login='A'`);
-      await c.query(`INSERT INTO perm_tags VALUES ('A','reviewer');
-        INSERT INTO perm_tag_actions VALUES ('A','reviewer','review'),('A','reviewer','view');
-        INSERT INTO perm_company_tag_managers SELECT 'A',account_id,'reviewer' FROM perm_web_accounts WHERE login='A'`);
+      await c.query(`INSERT INTO perm_tags VALUES ('A','reviewer'),('A','viewer');
+        INSERT INTO perm_tag_actions VALUES ('A','reviewer','review'),('A','reviewer','view'),('A','viewer','view');
+        INSERT INTO perm_company_tag_managers SELECT t.provider,w.account_id,t.tag
+          FROM perm_web_accounts w CROSS JOIN perm_tags t
+          WHERE w.login='A' AND t.provider='A' AND t.tag IN ('reviewer','viewer')`);
     }
     await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
   });

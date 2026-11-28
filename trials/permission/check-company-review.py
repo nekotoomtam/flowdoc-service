@@ -19,6 +19,7 @@ try:
         owner, lead, may = [login(name) for name in ['A','Lead','May']]
         team = '/management/members/May/tags/reviewer'
         direct = '/api/companies/A/members/May/tags/reviewer'
+        viewer = '/api/companies/A/members/May/tags/viewer'
         call(lead,'PUT',team,204)
         call(owner,'POST','/api/companies/A/invitations',201,{'login':'May'})
         invite = call(may,'GET','/api/invitations',200).json()['items'][0]['id']
@@ -43,12 +44,30 @@ try:
         page.get_by_role('button',name='เปิดโครงเอกสาร ใบส่งของเพิ่มเติม').click()
         expect(page.locator('#title')).to_have_text('ใบส่งของเพิ่มเติม')
         review(201)
+        call(owner,'PUT',viewer,204)
         call(owner,'DELETE',direct,204)
         review(403)
         expect(page.get_by_text('สิทธิ์ตรวจร่างถูกถอนแล้ว',exact=True)).to_be_visible()
         expect(button).to_be_disabled()
         from urllib.parse import urlsplit,parse_qs
         template = parse_qs(urlsplit(page.url).query)['id'][0]
+        company_spaces = [s for s in call(may,'GET','/api/workspaces',200).json()['items'] if s.get('company')=='A']
+        assert len(company_spaces)==1 and company_spaces[0]['actions']==['view']
+        draft_path = '/api/companies/A/drafts/'+template
+        snapshot = call(may,'GET',draft_path,200).json()['value']
+        assert snapshot['templateId']==template and snapshot['canReview'] is False
+        page.goto(origin+'/library.html?phase1=1')
+        page.locator('.workspace-picker summary').click()
+        page.get_by_role('link',name='บริษัท A',exact=True).click()
+        page.get_by_role('button',name='เปิดโครงเอกสาร ใบส่งของเพิ่มเติม').click()
+        expect(page.locator('#title')).to_have_text('ใบส่งของเพิ่มเติม')
+        assert parse_qs(urlsplit(page.url).query)['id']==[template]
+        expect(button).to_be_visible()
+        expect(button).to_be_disabled()
+        call(may,'POST',draft_path+'/reviews',403,{'revision':snapshot['revision']})
+        print('Viewer only: A visible once, same draft reopened, stale Editor POST 403, new Editor disabled, direct POST 403')
+        # Regression: removing the final view grant still blocks reopening the draft.
+        call(owner,'DELETE',viewer,204)
         call(may,'GET','/api/companies/A/drafts/'+template,404)
         call(may,'GET','/api/companies/A/catalog',403)
         assert page.reload().status == 404
