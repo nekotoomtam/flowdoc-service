@@ -2,6 +2,9 @@ export function registerCompanySpaces(app, pool) {
   app.get('/api/company-management',async(req)=>{
     const {rows}=await pool.query(`
       SELECT m.company,m.can_invite AS "canInvite",
+        (SELECT json_object_agg(g.tag, ARRAY(
+          SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action
+        )) FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id) AS "tagActions",
         ARRAY(SELECT json_build_object('login',person.login,'accepted',member.accepted_at IS NOT NULL,
           'tags',ARRAY(SELECT a.tag FROM perm_company_member_tags a
             WHERE a.company=member.company AND a.account_id=member.account_id ORDER BY a.tag))
