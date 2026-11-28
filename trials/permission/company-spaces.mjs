@@ -2,6 +2,11 @@ export function registerCompanySpaces(app, pool) {
   app.get('/api/company-management',async(req)=>{
     const {rows}=await pool.query(`
       SELECT m.company,m.can_invite AS "canInvite",
+        ARRAY(SELECT json_build_object('login',person.login,'accepted',member.accepted_at IS NOT NULL,
+          'tags',ARRAY(SELECT a.tag FROM perm_company_member_tags a
+            WHERE a.company=member.company AND a.account_id=member.account_id ORDER BY a.tag))
+          FROM perm_company_access member JOIN perm_web_accounts person USING(account_id)
+          WHERE member.company=m.company ORDER BY member.accepted_at IS NULL,person.login) AS members,
         ARRAY(SELECT g.tag FROM perm_company_tag_managers g
           WHERE g.company=m.company AND g.account_id=m.account_id ORDER BY g.tag) AS tags
       FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
