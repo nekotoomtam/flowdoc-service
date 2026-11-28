@@ -1,4 +1,15 @@
 export function registerCompanySpaces(app, pool) {
+  app.get('/api/company-management',async(req)=>{
+    const {rows}=await pool.query(`
+      SELECT m.company,m.can_invite AS "canInvite",
+        ARRAY(SELECT g.tag FROM perm_company_tag_managers g
+          WHERE g.company=m.company AND g.account_id=m.account_id ORDER BY g.tag) AS tags
+      FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
+      WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL AND (m.can_invite OR EXISTS
+        (SELECT FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id))
+      ORDER BY m.company`,[req.webDigest]);
+    return {items:rows};
+  });
   app.get('/api/workspaces', async req => {
     const {rows} = await pool.query(`
       WITH sources AS (

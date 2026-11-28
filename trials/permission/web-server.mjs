@@ -10,8 +10,8 @@ const app=Fastify({logger:false,bodyLimit:process.env.PERMISSION_PERSONAL_LIBRAR
 const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL});
 const impactDemo=process.env.PERMISSION_IMPACT_DEMO==='1';
 const personal=process.env.PERMISSION_PERSONAL_LIBRARY==='1';
-const cookieName=personal?'flowdoc_personal_lab':impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
 const port=Number(process.env.PERMISSION_TRIAL_PORT || (personal?5420:impactDemo?5419:5418)), origin='http://127.0.0.1:'+port;
+const cookieName=personal?(port===5420?'flowdoc_personal_lab':'flowdoc_personal_lab_'+port):impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
 const sessions=new Map();
 const derive=promisify(scrypt);
 const hash=s=>createHash('sha256').update(s).digest('hex');
