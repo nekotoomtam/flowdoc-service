@@ -12,12 +12,19 @@ export function registerCompanyLibrary(app,pool) {
   const base='/api/companies/:company';
   app.get(base+'/catalog',async(req,reply)=>{
     const params=[req.webDigest,req.params.company];
+    const listAccess=documentAccess('list','t.id');
+    const visible=scopedLibrary ? `o.trashed_at IS NULL AND (
+      EXISTS(SELECT FROM perm_company_owners owner
+        JOIN perm_company_access member USING(company,account_id)
+        JOIN perm_web_accounts account USING(account_id)
+        WHERE owner.company=$2 AND account.key_digest=$1 AND member.accepted_at IS NOT NULL)
+      OR ${listAccess})` : listAccess;
     const {rows:[result]}=await pool.query(`
       SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
           'description',NULL::text,'revision',c.revision,'updatedAt',t.updated_at,'readOnly',true)
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
-          WHERE o.customer=$2 AND ${documentAccess('list','t.id')} ORDER BY t.updated_at DESC,t.id) AS items`,params);
+          WHERE o.customer=$2 AND ${visible} ORDER BY t.updated_at DESC,t.id) AS items`,params);
     return result.allowed?{items:result.items}:reply.code(403).send();
   });
   app.get(base+'/drafts/:id',async(req,reply)=>{
