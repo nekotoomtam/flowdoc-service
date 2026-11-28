@@ -22,12 +22,13 @@ try {
     const personal=process.env.PERMISSION_PERSONAL_LIBRARY==="1";
     if(personal){
       await c.query("ALTER TABLE perm_web_accounts ADD COLUMN account_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid()");
+      await c.query(await readFile(new URL('./company-spaces.sql',import.meta.url),'utf8'));
       await c.query("INSERT INTO perm_members VALUES ('P','A'),('P','B')");
     }
     const impact=process.env.PERMISSION_IMPACT_DEMO==='1';
     if(impact) await c.query(await readFile(new URL('./impact-fixture.sql',import.meta.url),'utf8'));
     const credentials=[];
-    for(const login of (personal?['A','B']:impact?['Owner','Lead','May']:['Lead','May'])){
+    for(const login of (personal?['A','B','May','Lead']:impact?['Owner','Lead','May']:['Lead','May'])){
       const password=randomBytes(16).toString('base64url');
       const salt=randomBytes(16).toString('hex');
       const digest=createHash('sha256').update(randomBytes(32)).digest('hex');
@@ -39,6 +40,11 @@ try {
         for(const company of login==='Owner'?['A','B']:['A']) await c.query('INSERT INTO impact_visibility VALUES ($1,$2)',[digest,company]);
       }
       credentials.push(login+' '+password);
+    }
+    if(personal){
+      await c.query("INSERT INTO perm_company_spaces VALUES ('A')");
+      await c.query(`INSERT INTO perm_company_access(company,account_id,invited_by,accepted_at,can_invite)
+        SELECT 'A',account_id,account_id,now(),true FROM perm_web_accounts WHERE login='A'`);
     }
     await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
   });

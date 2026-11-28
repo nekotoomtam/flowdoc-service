@@ -11,7 +11,7 @@ const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL}
 const impactDemo=process.env.PERMISSION_IMPACT_DEMO==='1';
 const personal=process.env.PERMISSION_PERSONAL_LIBRARY==='1';
 const cookieName=personal?'flowdoc_personal_lab':impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
-const port=personal?5420:impactDemo?5419:5418, origin='http://127.0.0.1:'+port;
+const port=Number(process.env.PERMISSION_TRIAL_PORT || (personal?5420:impactDemo?5419:5418)), origin='http://127.0.0.1:'+port;
 const sessions=new Map();
 const derive=promisify(scrypt);
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -34,7 +34,12 @@ app.addHook('onRequest',async(req,reply)=>{
   req.webDigest=session.digest;
   if(req.url==='/logout') sessions.delete(sessionId);
 });
-if(personal){const {registerLibrary}=await import('./personal-library.mjs');await registerLibrary(app,pool);}
+if(personal){
+  const {registerLibrary}=await import('./personal-library.mjs');
+  const {registerCompanySpaces}=await import('./company-spaces.mjs');
+  await registerLibrary(app,pool);
+  registerCompanySpaces(app,pool);
+}
 if(!personal) for(const [url,file,type] of [['/','index.html','text/html'],['/app.js','app.js','text/javascript'],['/app.css','app.css','text/css']]){
   app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));
 }
@@ -52,7 +57,7 @@ app.post('/login',async(req,reply)=>{
   return reply.header('Set-Cookie',cookie(secret,ttl/1000)).code(204).send();
 });
 app.post('/logout',async(_req,reply)=>reply.header('Set-Cookie',cookie('',0)).code(204).send());
-if(!personal) registerTagManagement(app,pool,req=>req.webDigest);
+registerTagManagement(app,pool,req=>req.webDigest);
 if(impactDemo){
   const {registerRemoval}=await import('./impact.mjs');
   registerRemoval(app,pool,req=>req.webDigest);
