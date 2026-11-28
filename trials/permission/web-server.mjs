@@ -23,15 +23,17 @@ app.addHook('onRequest',async(req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
     .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; ":"")+"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
-  if(req.url==='/' || ['/app.css','/app.js','/login'].includes(req.url)) return;
+  if((!personal && req.url==='/') || ['/app.css','/app.js','/login'].includes(req.url)) return;
   const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');
   const sessionId=match&&hash(match[1]);
   const session=sessions.get(sessionId);
   if(!session||session.until<=Date.now()){
+    if(personal && req.url==='/') return;
     if(personal && req.method==='GET' && req.url.split('?')[0].endsWith('.html'))return reply.redirect('/');
     return reply.code(401).send();
   }
   req.webDigest=session.digest;
+  if(personal && req.url==='/')return reply.redirect('/library.html?phase1=1');
   if(req.url==='/logout') sessions.delete(sessionId);
 });
 if(personal){

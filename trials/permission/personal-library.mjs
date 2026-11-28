@@ -20,6 +20,10 @@ export async function registerLibrary(app,pool){
   for(const page of ['library.html','phase1-editor.html']){
     app.get('/'+page,async(req,reply)=>{
       const user=await identity(req);if(!user)return reply.code(401).send();
+      if(page==='library.html' && req.query.phase1!=='1'){
+        const url=new URL(req.url,'http://localhost');url.searchParams.set('phase1','1');
+        return reply.redirect(url.pathname+url.search);
+      }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
           ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$1 AND customer=$2 AND EXISTS
@@ -28,7 +32,18 @@ export async function registerLibrary(app,pool){
           : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่ส่วนตัว');
       }
-      const html=await readFile(join(dist,page),'utf8');
+      let html=await readFile(join(dist,page),'utf8');
+      if(page==='library.html'){
+        html=html.replace('<head>',`<head><meta name="flowdoc-account" content="${encodeURIComponent(user.login)}">
+          <style>html:has(#catalog-start) body>:not(#catalog-start){display:none!important}
+          #catalog-start{margin:0;color:var(--ink);font:inherit}
+          #catalog-start header{padding:16px 22px;background:var(--header,#123e35);color:white;font:bold 22px system-ui}
+          #catalog-start p{margin:32px}</style>`)
+          .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
+      }else{
+        html=html.replace('จัดการโครง UAT · FlowDoc','โครงเอกสาร · FlowDoc')
+          .replace('UAT · ฉบับทดสอบ · จัดโครง','กำลังเปิดโครงเอกสาร');
+      }
       return reply.type('text/html').send(html.replace('</body>','<script type="module" src="/app.js"></script></body>'));
     });
   }
