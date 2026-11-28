@@ -1,3 +1,5 @@
+import {fontCatalog} from '../../dist/fonts/catalog.js';
+import {ownerQuery} from './scope-editor.mjs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAuthoring} from '../../dist/authoring/service.js';
@@ -23,6 +25,9 @@ export async function registerLibrary(app,pool){
       if(page==='library.html' && req.query.phase1!=='1'){
         const url=new URL(req.url,'http://localhost');url.searchParams.set('phase1','1');
         return reply.redirect(url.pathname+url.search);
+      }
+      if(page==='phase1-editor.html'&&req.query.company&&req.query.new==='1'){
+        if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount)return reply.code(403).send();
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
@@ -61,7 +66,9 @@ export async function registerLibrary(app,pool){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';
-  app.get(api+'/fonts',async(_,reply)=>reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
+  app.get(api+'/fonts',async(_,reply)=>process.env.PERMISSION_DOCUMENT_SCOPES==='1'
+    ? {ok:true,value:await fontCatalog(pool)}
+    : reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
   app.get(api+'/catalog',async(req,reply)=>{
     const user=await identity(req);if(!user)return reply.code(401).send();
     const {rows}=await pool.query(`SELECT t.id AS "templateId", t.doc_key AS "docKey",t.name,NULL::text AS description,

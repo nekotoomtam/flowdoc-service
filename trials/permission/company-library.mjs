@@ -1,5 +1,8 @@
-import {createAuthoring} from '../../dist/authoring/service.js';
-import {OperationError} from '../../dist/errors.js';
+import {transaction} from '../../dist/db/connection.js';
+import {ownerQuery} from './scope-editor.mjs';
+import {registerCompanyReleases} from './company-releases.mjs';
+import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
+import {OperationError,failure} from '../../dist/errors.js';
 
 export const scopedLibrary=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
 export function documentAccess(action,id){
@@ -22,16 +25,37 @@ export function documentAccess(action,id){
 
 export function registerCompanyLibrary(app,pool) {
   const base='/api/companies/:company';
+  if(scopedLibrary)registerCompanyReleases(app,pool);
+  if(scopedLibrary)app.post(base+'/drafts',async(req,reply)=>{
+    const company=req.params.company;
+    try{
+      const value=await transaction(pool,async client=>{
+        const owner=await client.query(ownerQuery+' FOR SHARE OF m,o',[company,req.webDigest]);
+        if(!owner.rowCount)throw new OperationError('ACCESS_DENIED','company','Company owner required');
+        const principal='company:'+company+':'+owner.rows[0].account_id;
+        const draft=await createInitialInTransaction(client,principal,req.body);
+        await client.query('INSERT INTO perm_owners(template_id,customer) VALUES ($1,$2) ON CONFLICT(template_id) DO NOTHING',[draft.templateId,company]);
+        const live=await client.query('SELECT FROM perm_owners WHERE template_id=$1 AND customer=$2 AND trashed_at IS NULL FOR SHARE',[draft.templateId,company]);
+        if(!live.rowCount)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft unavailable');
+        return {...draft,readOnly:false,canReview:true};
+      });
+      return reply.code(201).send({ok:true,value,warnings:[]});
+    }catch(error){
+      const result=error.result??failure(error),code=result.issues[0]?.code;
+      return reply.code(({ACCESS_DENIED:403,TEMPLATE_NOT_FOUND:404,IDEMPOTENCY_CONFLICT:409,TEMPLATE_IDENTITY_CONFLICT:409,STORAGE_FAILED:503})[code]??422).send(result);
+    }
+  });
   app.get(base+'/catalog',async(req,reply)=>{
     const params=[req.webDigest,req.params.company];
     const listAccess=documentAccess('list','t.id');
     const {rows:[result]}=await pool.query(`
       SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
+        ${scopedLibrary ? `EXISTS(SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id) JOIN perm_web_accounts w USING(account_id) WHERE o.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL)` : 'FALSE'} AS "isOwner",
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
           'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canRead',${documentAccess('read','t.id')})
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
           WHERE o.customer=$2 AND ${listAccess} ORDER BY t.updated_at DESC,t.id) AS items`,params);
-    return result.allowed?{items:result.items}:reply.code(403).send();
+    return result.allowed?{items:result.items,isOwner:result.isOwner}:reply.code(403).send();
   });
   app.get(base+'/drafts/:id/access',async(req,reply)=>{
     const params=[req.webDigest,req.params.company,req.params.id];

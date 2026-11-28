@@ -14,7 +14,11 @@ export async function documentBaseline(db:Pool|PoolClient,id:string,consumer:Doc
 
 export async function setDocumentBaseline(pool:Pool,id:string,consumer:DocumentConsumer,
  expected:{pinned:number|null;latest:number},target:number){
- return transaction(pool,async client=>{
+ return transaction(pool,client=>setDocumentBaselineInTransaction(client,id,consumer,expected,target));
+}
+
+export async function setDocumentBaselineInTransaction(client:PoolClient,id:string,consumer:DocumentConsumer,
+ expected:{pinned:number|null;latest:number},target:number){
    await client.query('SELECT id FROM templates WHERE id=$1 FOR UPDATE',[id]);
    const state=await documentBaseline(client,id,consumer);
    if(state.pinned!==expected.pinned || state.versions[0]!==expected.latest)return 'stale';
@@ -23,5 +27,4 @@ export async function setDocumentBaseline(pool:Pool,id:string,consumer:DocumentC
      ON CONFLICT(owner_key,principal_id,template_id) DO UPDATE SET version=EXCLUDED.version`,
      [consumer.ownerKey,consumer.principalId,id,target]);
    return 'updated';
- });
 }

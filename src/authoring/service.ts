@@ -69,18 +69,7 @@ async function createIdentity(c:PoolClient, principal:string, name:string, docKe
     await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});
   return id;
 }
-export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
- const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
- return {
-  ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
-  create:(raw:unknown)=>safe(()=>transaction(pool,async c=>{
-   const input=fields(raw,['name','docKey','idempotencyKey']);
-   if(typeof input.name!=='string'||!input.name.trim()||input.name.length>200||typeof input.docKey!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(input.docKey))invalid('name/docKey');
-   return receipt(c,principal,'create','',input,async()=>{
-    const id=await createIdentity(c,principal, input.name,input.docKey);return view(c,id);
-   });
-  })),
-  createInitial:(raw:unknown)=>safe(()=>transaction(pool,async c=>{
+export async function createInitialInTransaction(c:PoolClient,principal:string,raw:unknown){
    const input=fields(raw,['definition','expectedRevision','idempotencyKey']);
    revision(input.expectedRevision,0);
    return receipt(c,principal,'create-initial','',input,async()=>{
@@ -92,7 +81,19 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
     if(!Array.isArray(def.sections)||def.sections.some((section:any)=>section?.origin!==undefined))invalid('origin');
     return writeDraft(c,id,principal,{...def,templateId:id,docKey:key},await view(c,id));
    });
+}
+export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
+ const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
+ return {
+  ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
+  create:(raw:unknown)=>safe(()=>transaction(pool,async c=>{
+   const input=fields(raw,['name','docKey','idempotencyKey']);
+   if(typeof input.name!=='string'||!input.name.trim()||input.name.length>200||typeof input.docKey!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(input.docKey))invalid('name/docKey');
+   return receipt(c,principal,'create','',input,async()=>{
+    const id=await createIdentity(c,principal, input.name,input.docKey);return view(c,id);
+   });
   })),
+  createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
   get:(id:string)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id);})),
   save:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
    const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=draftAccess?await draftAccess(c,id,"edit"):await owned(c,principal,id);
