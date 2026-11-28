@@ -19,15 +19,20 @@ try {
       INSERT INTO perm_tag_actions VALUES ('P','reviewer','view'),('P','reviewer','review'),('P','publisher','publish');
       INSERT INTO perm_delegations VALUES ('A','P','view'),('A','P','review'),('A','P','publish');
       INSERT INTO perm_assignable_actions VALUES ('P','Lead','A','view'),('P','Lead','A','review');`);
+    const personal=process.env.PERMISSION_PERSONAL_LIBRARY==="1";
+    if(personal){
+      await c.query("ALTER TABLE perm_web_accounts ADD COLUMN account_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid()");
+      await c.query("INSERT INTO perm_members VALUES ('P','A'),('P','B')");
+    }
     const impact=process.env.PERMISSION_IMPACT_DEMO==='1';
     if(impact) await c.query(await readFile(new URL('./impact-fixture.sql',import.meta.url),'utf8'));
     const credentials=[];
-    for(const login of (impact?['Owner','Lead','May']:['Lead','May'])){
+    for(const login of (personal?['A','B']:impact?['Owner','Lead','May']:['Lead','May'])){
       const password=randomBytes(16).toString('base64url');
       const salt=randomBytes(16).toString('hex');
       const digest=createHash('sha256').update(randomBytes(32)).digest('hex');
       await c.query("INSERT INTO perm_keys VALUES ($1,$2,'P','A',false)",[digest,login]);
-      await c.query('INSERT INTO perm_web_accounts VALUES ($1,$2,$3,$4)',[login,salt,scryptSync(password,salt,32),digest]);
+      await c.query('INSERT INTO perm_web_accounts(login,salt,verifier,key_digest) VALUES ($1,$2,$3,$4)',[login,salt,scryptSync(password,salt,32),digest]);
       if(login==='Lead') await c.query('INSERT INTO perm_management_keys VALUES ($1,true,false)',[digest]);
       if(impact && login==='Owner') await c.query('INSERT INTO perm_management_keys VALUES ($1,false,true)',[digest]);
       if(impact && login!=='May'){

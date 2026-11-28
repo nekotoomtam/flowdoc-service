@@ -6,11 +6,12 @@ import Fastify from 'fastify';
 import {Pool} from 'pg';
 import {registerTagManagement} from './tag-management.mjs';
 
-const app=Fastify({logger:false,bodyLimit:8192});
+const app=Fastify({logger:false,bodyLimit:process.env.PERMISSION_PERSONAL_LIBRARY==='1'?2097152:8192});
 const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL});
 const impactDemo=process.env.PERMISSION_IMPACT_DEMO==='1';
-const cookieName=impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
-const port=impactDemo?5419:5418, origin='http://127.0.0.1:'+port;
+const personal=process.env.PERMISSION_PERSONAL_LIBRARY==='1';
+const cookieName=personal?'flowdoc_personal_lab':impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
+const port=personal?5420:impactDemo?5419:5418, origin='http://127.0.0.1:'+port;
 const sessions=new Map();
 const derive=promisify(scrypt);
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -20,17 +21,21 @@ let attempts=0, windowEnd=0;
 app.decorateRequest('webDigest',null);
 app.addHook('onRequest',async(req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
-    .header('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+    .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; ":"")+"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
   if(req.url==='/' || ['/app.css','/app.js','/login'].includes(req.url)) return;
   const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');
   const sessionId=match&&hash(match[1]);
   const session=sessions.get(sessionId);
-  if(!session||session.until<=Date.now()) return reply.code(401).send();
+  if(!session||session.until<=Date.now()){
+    if(personal && req.method==='GET' && req.url.split('?')[0].endsWith('.html'))return reply.redirect('/');
+    return reply.code(401).send();
+  }
   req.webDigest=session.digest;
   if(req.url==='/logout') sessions.delete(sessionId);
 });
-for(const [url,file,type] of [['/','index.html','text/html'],['/app.js','app.js','text/javascript'],['/app.css','app.css','text/css']]){
+if(personal){const {registerLibrary}=await import('./personal-library.mjs');await registerLibrary(app,pool);}
+if(!personal) for(const [url,file,type] of [['/','index.html','text/html'],['/app.js','app.js','text/javascript'],['/app.css','app.css','text/css']]){
   app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));
 }
 app.post('/login',async(req,reply)=>{
@@ -47,7 +52,7 @@ app.post('/login',async(req,reply)=>{
   return reply.header('Set-Cookie',cookie(secret,ttl/1000)).code(204).send();
 });
 app.post('/logout',async(_req,reply)=>reply.header('Set-Cookie',cookie('',0)).code(204).send());
-registerTagManagement(app,pool,req=>req.webDigest);
+if(!personal) registerTagManagement(app,pool,req=>req.webDigest);
 if(impactDemo){
   const {registerRemoval}=await import('./impact.mjs');
   registerRemoval(app,pool,req=>req.webDigest);
@@ -55,7 +60,7 @@ if(impactDemo){
     app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));
   }
 }
-app.get('/team',async(req,reply)=>{
+if(!personal) app.get('/team',async(req,reply)=>{
   const {rows:[me]}=await pool.query(`SELECT k.actor,k.provider,k.customer,coalesce(m.assign_tags,false) AS manager
     FROM perm_keys k LEFT JOIN perm_management_keys m USING(digest) WHERE k.digest=$1`,[req.webDigest]);
   if(!me)return reply.code(401).send();
