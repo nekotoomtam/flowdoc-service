@@ -1,3 +1,4 @@
+import {registerScopeEditor} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
 
 export function registerCompanySpaces(app, pool) {
@@ -6,6 +7,8 @@ export function registerCompanySpaces(app, pool) {
     const name=value.trim().normalize('NFC');
     return name.length<=80 && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._&()'-]*$/u.test(name)?name:'';
   }
+  const scoped=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
+  if(scoped)registerScopeEditor(app,pool,cleanName);
   app.post('/api/companies',async(req,reply)=>{
     const company=cleanName(req.body?.name);
     if(!company)return reply.code(400).send();
@@ -48,10 +51,10 @@ export function registerCompanySpaces(app, pool) {
   });
   app.get('/api/company-management',async(req)=>{
     const {rows}=await pool.query(`
-      SELECT m.company,m.can_invite AS "canInvite",
+      SELECT ${scoped} AS "documentScopes",m.company,m.can_invite AS "canInvite",
         EXISTS(SELECT FROM perm_company_owners o WHERE o.company=m.company AND o.account_id=m.account_id) AS "canCreateTag",
         (SELECT json_object_agg(g.tag, ARRAY(
-          SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action
+          ${scoped ? 'SELECT b.action FROM scope_bindings b WHERE b.company=g.company AND b.issuer=g.company AND b.tag=g.tag ORDER BY b.action' : 'SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action'}
         )) FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id) AS "tagActions",
         ARRAY(SELECT json_build_object('login',person.login,'accepted',member.accepted_at IS NOT NULL,
           'tags',ARRAY(SELECT a.tag FROM perm_company_member_tags a
