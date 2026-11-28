@@ -1,18 +1,23 @@
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {OperationError} from '../../dist/errors.js';
 
+export const scopedLibrary=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
+export function documentAccess(action,id){
+  if(scopedLibrary)return `EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2 AND sp.action='${action}' AND sp.template_id=${id})`;
+  const legacy=action==='review'?'review':'view';
+  return `EXISTS (SELECT FROM perm_workspace_action_sources WHERE key_digest=$1 AND company=$2 AND action='${legacy}')`;
+}
+
 export function registerCompanyLibrary(app,pool) {
   const base='/api/companies/:company';
-  const permissions=`SELECT action FROM perm_workspace_action_sources
-    WHERE key_digest=$1 AND company=$2`;
   app.get(base+'/catalog',async(req,reply)=>{
     const params=[req.webDigest,req.params.company];
     const {rows:[result]}=await pool.query(`
-      SELECT 'view' IN (${permissions}) AS allowed,
+      SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
           'description',NULL::text,'revision',c.revision,'updatedAt',t.updated_at,'readOnly',true)
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
-          WHERE o.customer=$2 AND 'view' IN (${permissions}) ORDER BY t.updated_at DESC,t.id) AS items`,params);
+          WHERE o.customer=$2 AND ${documentAccess('list','t.id')} ORDER BY t.updated_at DESC,t.id) AS items`,params);
     return result.allowed?{items:result.items}:reply.code(403).send();
   });
   app.get(base+'/drafts/:id',async(req,reply)=>{
@@ -20,8 +25,8 @@ export function registerCompanyLibrary(app,pool) {
     let canReview=false;
     const authorize=async client=>{
       const {rows:[owner]}=await client.query(`
-        SELECT 'review' IN (${permissions}) AS review FROM perm_owners
-        WHERE customer=$2 AND template_id=$3 AND 'view' IN (${permissions}) FOR SHARE`,params);
+        SELECT ${documentAccess('review','$3')} AS review FROM perm_owners
+        WHERE customer=$2 AND template_id=$3 AND ${documentAccess('read','$3')} FOR SHARE`,params);
       if(!owner)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');
       canReview=owner.review;
     };
@@ -34,7 +39,7 @@ export function registerCompanyLibrary(app,pool) {
     const revision=req.body?.revision;
     if(!Number.isSafeInteger(revision)||revision<1)return reply.code(400).send();
     const {rows:[result]}=await pool.query(`
-      WITH allowed AS (SELECT 'view' IN (${permissions}) AND 'review' IN (${permissions}) AS ok),
+      WITH allowed AS (SELECT ${documentAccess('read','$3')} AND ${documentAccess('review','$3')} AS ok),
       draft AS (SELECT c.template_id,c.revision FROM perm_owners o JOIN template_current c USING(template_id)
         WHERE o.customer=$2 AND o.template_id=$3 AND (SELECT ok FROM allowed) FOR SHARE OF o,c),
       saved AS (INSERT INTO perm_draft_reviews(template_id,revision,reviewer)

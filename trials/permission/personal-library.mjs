@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAuthoring} from '../../dist/authoring/service.js';
-import {registerCompanyLibrary} from './company-library.mjs';
+import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
 
 export async function registerLibrary(app,pool){
   registerCompanyLibrary(app,pool);
@@ -26,9 +26,8 @@ export async function registerLibrary(app,pool){
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
-          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$1 AND customer=$2 AND EXISTS
-              (SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$3 AND action='view')`,
-            [req.query.id,req.query.company,req.webDigest])
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess('read','$3')}`,
+            [req.webDigest,req.query.company,req.query.id])
           : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่ส่วนตัว');
       }
