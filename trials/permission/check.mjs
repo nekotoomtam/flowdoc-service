@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/db/migrate.js';
 import {createAuthoring} from '../../dist/authoring/service.js';
+import {checkTagManagement} from './check-tags.mjs';
 import {scopedEditor} from './editor.mjs';
 
 const url = new URL(process.env.PERMISSION_TRIAL_DATABASE_URL);
@@ -35,6 +36,7 @@ try {
     await pool.query('INSERT INTO perm_keys VALUES ($1,$2,$3,$4,$5)',[createHash('sha256').update(token).digest('hex'),actor,'P',company,edit]);
     return token;
   }
+  await checkTagManagement(pool,app,key);
   const mayA=await key('May','A',true),mayB=await key('May','B',true),nidB=await key('Nid','B',true);
   const readonlyB=await key('May','B',false);
   const def=JSON.parse(await readFile(new URL('../../examples/area-document-template.json',import.meta.url)));

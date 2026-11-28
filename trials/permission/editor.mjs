@@ -1,18 +1,18 @@
 import Fastify from 'fastify';
-import { createHash } from 'node:crypto';
+import { registerTagManagement, bearerDigest } from './tag-management.mjs';
 import { createAuthoring } from '../../dist/authoring/service.js';
 import { OperationError } from '../../dist/errors.js';
 
-// Deliberately mounts only the two operations covered by the trial policy.
+// Isolated service entry point.
 export function scopedEditor(pool) {
   const app = Fastify({logger: false});
+  registerTagManagement(app, pool);
   app.route({
     method: ['GET', 'PUT'], url: '/authoring/drafts/:id',
     schema: {params: {type: 'object', properties: {id: {type:'string', format:'uuid'}}}},
     async handler(req, reply) {
-      const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '');
-      if (!bearer) return reply.code(401).send();
-      const digest = createHash('sha256').update(bearer[1]).digest('hex');
+      const digest = bearerDigest(req);
+      if (!digest) return reply.code(401).send();
       const {rows: [key]} = await pool.query('SELECT actor FROM perm_keys WHERE digest=$1',[digest]);
       if (!key) return reply.code(401).send();
       const authorize = async (client, id, action) => {
