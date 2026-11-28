@@ -3,14 +3,14 @@ import {transaction} from '../../dist/db/connection.js';
 import {bearerDigest} from './tag-management.mjs';
 
 // Isolated removal trial. Both preview modes use the same eligibility query.
-export function registerRemoval(app,pool) {
+export function registerRemoval(app,pool,identify=bearerDigest) {
   for(const mode of ['preview','apply','history']){
     app.post('/impact/:tag/:action/'+mode,async(req,reply)=>{
       const result=await transaction(pool,async c=>{
         // Serialize the trial's short policy snapshots with all policy writes.
         await c.query('LOCK TABLE perm_tags,perm_tag_actions,perm_assignments,perm_delegations,perm_keys,perm_management_keys,perm_provider_tag_editor_actions,impact_visibility IN SHARE ROW EXCLUSIVE MODE');
         const {rows:[k]}=await c.query(`SELECT k.*,m.assign_tags,m.edit_provider_tags FROM perm_keys k
-          JOIN perm_management_keys m USING(digest) WHERE k.digest=$1`,[bearerDigest(req)]);
+          JOIN perm_management_keys m USING(digest) WHERE k.digest=$1`,[identify(req)]);
         if(!k)return {status:403};
         const {tag,action}=req.params;
         const global=k.edit_provider_tags && (await c.query('SELECT 1 FROM perm_provider_tag_editor_actions WHERE provider=$1 AND actor=$2 AND action=$3',[k.provider,k.actor,action])).rowCount===1;

@@ -8,12 +8,14 @@ import {registerTagManagement} from './tag-management.mjs';
 
 const app=Fastify({logger:false,bodyLimit:8192});
 const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL});
-const port=5418, origin='http://127.0.0.1:'+port;
+const impactDemo=process.env.PERMISSION_IMPACT_DEMO==='1';
+const cookieName=impactDemo?'flowdoc_impact_lab':'flowdoc_perm_lab';
+const port=impactDemo?5419:5418, origin='http://127.0.0.1:'+port;
 const sessions=new Map();
 const derive=promisify(scrypt);
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const ttl=30*60*1000;
-const cookie=(value,age)=>'flowdoc_perm_lab='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age;
+const cookie=(value,age)=>cookieName+'='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age;
 let attempts=0, windowEnd=0;
 app.decorateRequest('webDigest',null);
 app.addHook('onRequest',async(req,reply)=>{
@@ -21,7 +23,7 @@ app.addHook('onRequest',async(req,reply)=>{
     .header('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
   if(req.url==='/' || ['/app.css','/app.js','/login'].includes(req.url)) return;
-  const match=/(?:^|; *)flowdoc_perm_lab=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie??'');
+  const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');
   const sessionId=match&&hash(match[1]);
   const session=sessions.get(sessionId);
   if(!session||session.until<=Date.now()) return reply.code(401).send();
@@ -46,6 +48,13 @@ app.post('/login',async(req,reply)=>{
 });
 app.post('/logout',async(_req,reply)=>reply.header('Set-Cookie',cookie('',0)).code(204).send());
 registerTagManagement(app,pool,req=>req.webDigest);
+if(impactDemo){
+  const {registerRemoval}=await import('./impact.mjs');
+  registerRemoval(app,pool,req=>req.webDigest);
+  for(const [url,file,type] of [['/tag-editor','tag-editor.html','text/html'],['/tag-editor.js','tag-editor.js','text/javascript']]){
+    app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));
+  }
+}
 app.get('/team',async(req,reply)=>{
   const {rows:[me]}=await pool.query(`SELECT k.actor,k.provider,k.customer,coalesce(m.assign_tags,false) AS manager
     FROM perm_keys k LEFT JOIN perm_management_keys m USING(digest) WHERE k.digest=$1`,[req.webDigest]);
@@ -59,6 +68,6 @@ app.get('/team',async(req,reply)=>{
   const {rows:tags}=me.manager?await pool.query(`SELECT tag, bool_and(a.action IS NOT NULL) AS allowed
     FROM perm_tag_actions g LEFT JOIN perm_assignable_actions a ON a.provider=g.provider AND a.actor=$3
     AND a.customer=$2 AND a.action=g.action WHERE g.provider=$1 GROUP BY tag ORDER BY tag`,[...args,me.actor]):{rows:[]};
-  return {me,members,tags};
+  return {me,members,tags,impactEditor:impactDemo&&(me.manager||me.actor==='Owner')};
 });
 await app.listen({host:'127.0.0.1',port});
