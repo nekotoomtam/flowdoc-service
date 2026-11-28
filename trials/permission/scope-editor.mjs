@@ -3,9 +3,9 @@ import {transaction} from '../../dist/db/connection.js';
 const actions=['list','read','review'];
 export const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN perm_web_accounts w USING(account_id)
   JOIN perm_company_access m USING(company,account_id) WHERE company=$1 AND key_digest=$2 AND accepted_at IS NOT NULL`;
-const stateQuery=`SELECT b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
+const stateQuery=`SELECT b.tag,b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
   WHERE scope_id=s.id ORDER BY template_id) AS docs FROM scope_bindings b JOIN scope_sets s ON s.id=b.scope_id
-  WHERE b.company=$1 AND b.issuer=$1 AND b.tag=$2 ORDER BY b.action`;
+  WHERE b.company=$1 AND b.issuer=$1 AND ($2::text IS NULL OR b.tag=$2) ORDER BY b.tag,b.action`;
 const revision=rows=>rows.map(r=>r.id).join(',');
 
 export function registerScopeEditor(app,pool,cleanName){
@@ -15,7 +15,30 @@ export function registerScopeEditor(app,pool,cleanName){
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
     const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id',[company]);
     const {rows}=await pool.query(stateQuery,[company,tag]);
-    return {docs,rules:rows,revision:revision(rows)};
+    const references=tag?[]:(await pool.query(stateQuery,[company,null])).rows;
+    return {docs,rules:rows,revision:revision(rows),references};
+  });
+  app.delete(path+'/:tag',async(req,reply)=>{
+    const {company,tag}=req.params;
+    const result=await transaction(pool,async c=>{
+      if(!(await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return 403;
+      const args=[company,tag];
+      if(!(await c.query('SELECT FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',args)).rowCount)return 404;
+      const shared=await c.query(`SELECT FROM scope_bindings WHERE issuer=$1 AND tag=$2 AND company<>$1
+        UNION ALL SELECT FROM perm_assignments WHERE provider=$1 AND tag=$2 AND customer<>$1`,args);
+      if(shared.rowCount)return 409;
+      const removed=await c.query('DELETE FROM scope_bindings WHERE issuer=$1 AND tag=$2 RETURNING scope_id',args);
+      for(const id of new Set(removed.rows.map(row=>row.scope_id))){
+        const inUse=await c.query('SELECT FROM scope_bindings WHERE scope_id=$1 UNION ALL SELECT FROM scope_ceilings WHERE scope_id=$1',[id]);
+        if(!inUse.rowCount){
+          await c.query('DELETE FROM scope_documents WHERE scope_id=$1',[id]);
+          await c.query('DELETE FROM scope_sets WHERE id=$1',[id]);
+        }
+      }
+      await c.query('DELETE FROM perm_tags WHERE provider=$1 AND tag=$2',args);
+      return 204;
+    });
+    return reply.code(result).send();
   });
   app.put(path,async(req,reply)=>{
     const {company}=req.params,{name,create,revision:expected,rules}=req.body??{},tag=cleanName(name);
