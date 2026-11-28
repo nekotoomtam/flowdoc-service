@@ -7,8 +7,8 @@ export function bearerDigest(req) {
 }
 
 export function registerTagManagement(app, pool, identify = bearerDigest) {
-  function route(url, capability, change) {
-    app.put(url, async (req, reply) => {
+  function route(url, capability, change, method='PUT') {
+    app.route({method,url,handler:async (req, reply) => {
       const digest = identify(req);
       if (!digest) return reply.code(401).send();
       const status = await transaction(pool, async client => {
@@ -22,13 +22,13 @@ export function registerTagManagement(app, pool, identify = bearerDigest) {
         const tag = await client.query(
           'SELECT 1 FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',[key.provider,req.params.tag]);
         if (!tag.rowCount) return 404;
-        return change(client,key,req.params);
+        return change(client,key,req.params,req.method);
       });
       return reply.code(status).send();
-    });
+    }});
   }
 
-  route('/management/members/:member/tags/:tag','assign_tags',async (client,key,{member,tag}) => {
+  route('/management/members/:member/tags/:tag','assign_tags',async (client,key,{member,tag},method) => {
     const target = await client.query(
       'SELECT 1 FROM perm_members WHERE provider=$1 AND actor=$2 FOR SHARE',[key.provider,member]);
     if (!target.rowCount) return 404;
@@ -39,10 +39,13 @@ export function registerTagManagement(app, pool, identify = bearerDigest) {
       [key.provider,key.actor,key.customer]);
     const ceiling = new Set(allowed.rows.map(row=>row.action));
     if (!actions.rowCount || actions.rows.some(row=>!ceiling.has(row.action))) return 403;
-    await client.query('INSERT INTO perm_assignments(provider,actor,customer,tag) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+    const statement=method==='DELETE'
+      ? 'DELETE FROM perm_assignments WHERE provider=$1 AND actor=$2 AND customer=$3 AND tag=$4'
+      : 'INSERT INTO perm_assignments(provider,actor,customer,tag) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING';
+    await client.query(statement,
       [key.provider,member,key.customer,tag]);
     return 204;
-  });
+  },['PUT','DELETE']);
 
   route('/management/tags/:tag/actions/:action','edit_provider_tags',async (client,key,{tag,action}) => {
     const grant = await client.query(

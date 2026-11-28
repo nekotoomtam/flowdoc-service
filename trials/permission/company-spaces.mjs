@@ -1,17 +1,38 @@
 export function registerCompanySpaces(app, pool) {
   app.get('/api/workspaces', async req => {
     const {rows} = await pool.query(`
-      SELECT m.company, ARRAY(
-        SELECT DISTINCT d.action FROM perm_assignments a
-        JOIN perm_tag_actions t USING (provider,tag)
-        JOIN perm_delegations d USING (customer,provider,action)
-        WHERE a.provider=k.provider AND a.actor=k.actor AND a.customer=m.company
-        ORDER BY d.action
-      ) AS actions
-      FROM perm_web_accounts w JOIN perm_keys k ON k.digest=w.key_digest
-      JOIN perm_company_access m USING (account_id)
-      WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL ORDER BY m.company`, [req.webDigest]);
+      WITH sources AS (
+        SELECT company,kind,issuer,tag,action FROM perm_workspace_action_sources WHERE key_digest=$1
+      ), companies AS (
+        SELECT m.company FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
+        WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL
+        UNION SELECT company FROM sources
+      )
+      SELECT c.company,
+        ARRAY(SELECT DISTINCT action FROM sources WHERE company=c.company ORDER BY action) AS actions,
+        ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
+              FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
+      FROM companies c ORDER BY c.company`, [req.webDigest]);
     return {items:[{kind:'personal'}, ...rows.map(row => ({kind:'company', ...row}))]};
+  });
+
+  app.put('/api/companies/:company/members/:login/tags/:tag', async (req, reply) => {
+    const {company,login,tag}=req.params;
+    const {rows:[result]}=await pool.query(`
+      WITH manager AS (
+        SELECT 1 FROM perm_company_tag_managers g
+        JOIN perm_company_access m USING(company,account_id) JOIN perm_web_accounts w USING(account_id)
+        WHERE g.company=$1 AND g.tag=$2 AND w.key_digest=$3 AND m.accepted_at IS NOT NULL
+        FOR SHARE OF g,m
+      ), member AS (
+        SELECT m.account_id FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
+        WHERE m.company=$1 AND w.login=$4 AND m.accepted_at IS NOT NULL FOR SHARE OF m
+      ), assigned AS (
+        INSERT INTO perm_company_member_tags(company,account_id,tag)
+        SELECT $1,member.account_id,$2 FROM member CROSS JOIN manager ON CONFLICT DO NOTHING
+      ) SELECT EXISTS(SELECT FROM manager) AS allowed, EXISTS(SELECT FROM member) AS found`,
+      [company,tag,req.webDigest,login]);
+    return reply.code(!result.allowed ? 403 : result.found ? 204 : 404).send();
   });
 
   app.get('/api/invitations', async req => {
