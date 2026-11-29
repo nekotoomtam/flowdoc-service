@@ -97,7 +97,7 @@ const schemaOperation = {
   ...detailSchema,
   operationId:'getTemplateInputSchema',
   summary:'ดูรูปแบบข้อมูลสำหรับออกเอกสาร',
-  'x-overview':'ใช้ตอนเชื่อมโครงครั้งแรกหรือเมื่อเปลี่ยนรุ่น เพื่อจับคู่ข้อมูลในระบบของคุณกับชื่อช่องของรุ่นที่ API จะใช้ เมื่อจับคู่แล้วสามารถใช้ซ้ำกับเอกสารใบถัดไปได้',
+  'x-overview':'ใช้เมื่อระบบของคุณต้องอ่านโครงสร้างตัวแปร เช่น สร้างช่องกรอกเอง หรือเช็กว่าข้อมูลที่จับคู่ไว้ยังตรงกับรุ่นที่บริษัทเลือก',
   description:'นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ',
   response:{...detailSchema.response,
     200:{description:'ช่องรับข้อมูลของรุ่นที่ใช้จริง แยกตามตำแหน่งในคำขอ',type:'object',
@@ -116,10 +116,9 @@ const schemaOperation = {
 const renderSchema={
   ...detailSchema,operationId:'renderTemplatePdf', summary:'ออกเอกสาร PDF', tags:['ออกเอกสาร'],
   'x-overview':'ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด',
-  description:'ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ตัวอย่างนี้สำหรับใบส่งของทดลองรุ่น 1 ใช้ Format notice ที่ไม่ต้องแนบภาพ',
+  description:'ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ส่ง JSON ที่มี data และ sections ของโครงและรุ่นนั้น หากมี Body จากหน้าเผยแพร่สำหรับ POST /documents ให้ใช้คู่มือของปลายทางนั้น เพราะใช้ form-data',
   body:{type:'object',required:['sections'],additionalProperties:false,properties:{
-    data:{type:'object',additionalProperties:true},sections:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}}},
-    examples:[{data:{},sections:[{sectionKey:'S0002',instanceKey:'delivery',data:{details:[{format:'notice',data:{}}]}}]}]},
+    data:{type:'object',additionalProperties:true},sections:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}}}},
   response:{...detailSchema.response,
     200:{description:'ไฟล์ PDF พร้อมเลขรุ่นใน X-FlowDoc-Version',headers:{'X-FlowDoc-Version':{schema:{type:'integer'},description:'รุ่นที่ใช้จริง'}},
       content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},

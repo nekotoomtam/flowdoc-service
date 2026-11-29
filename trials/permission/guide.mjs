@@ -50,7 +50,10 @@ export function registerGuide(app,pool,origin) {
     if(denied)body='<h1>คุณไม่มีสิทธิ์ดูคู่มือ API ในพื้นที่นี้</h1><p>ขอสิทธิ์จากผู้ดูแลบริษัท หรือเลือกพื้นที่อื่นด้านบน</p>';
     if(doc){
       const download='<details class="exports"><summary>ส่งออกคู่มือ</summary><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">Postman Collection</a> · <a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">OpenAPI JSON</a></details>';
-      body='<section id="intro" data-topic><h1>เริ่มต้นเชื่อมต่อ</h1><p>เตรียมกุญแจของระบบลูกค้าและ UUID ของแท็กที่ผู้ดูแลบริษัทอนุญาตให้กุญแจนั้นใช้</p></section>';
+      body='<section id="intro" data-topic><h1>เชื่อมระบบกับ FlowDoc</h1><p>เก็บกุญแจบริษัทไว้ที่ระบบหลังบ้าน และส่ง UUID ของแท็กที่ได้รับอนุญาตพร้อมคำขอ</p>'
+        +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
+        +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
+        +'<h2>ตรวจการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจแท็ก</a> เมื่อเริ่มตั้งค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
       for(const [category,entries] of groups){
         if(!entries.length)continue;
         body+='<h2 class="category">'+escape(category)+'</h2>';
@@ -80,7 +83,7 @@ export function registerGuide(app,pool,origin) {
         const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--output','document.pdf']:[])].join(' ');
         const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
         body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><h4>ใช้ทำอะไร</h4><p>'+escape(op['x-overview'])+'</p><p>'+escape(op.description)+'</p>'
-          +(op.operationId==='getTemplateInputSchema'?'<section id="schema-builder"><h2>Body สำหรับออก PDF</h2><label>โครงเอกสาร<select name="template"><option value="">เลือกโครงเอกสาร</option></select></label><p role="status"></p><div class="schema-controls"></div><div class="schema-result" hidden><div class="snippet"><div class="snippet-head"><strong>Body · JSON</strong>'+copy('live-body','คัดลอก Body')+'</div><pre id="'+prefix+'live-body"></pre></div><code></code><h2>ช่องในตัวอย่างนี้</h2><div class="schema-table"><table><thead><tr><th>ตำแหน่ง</th><th>ชนิดค่า</th><th>ต้องส่งเมื่อไหร่</th><th>ตัวอย่างค่า</th></tr></thead><tbody></tbody></table></div></div></section>':'')
+          +(op.operationId==='getTemplateInputSchema'?'<section id="schema-builder"><h2>ตัวแปรของรุ่นที่ API ใช้</h2><label>โครงเอกสาร<select name="template"><option value="">เลือกโครงเอกสาร</option></select></label><p role="status"></p><div class="schema-result schema-table" hidden><table><thead><tr><th>ช่องข้อมูล</th><th>ชนิดค่า</th><th>ต้องส่งเมื่อไหร่</th></tr></thead><tbody></tbody></table></div></section>':'')
           +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(requestUrl)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
           +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
           +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="'+prefix+'command">'+escape(command)+'</pre></div>'
