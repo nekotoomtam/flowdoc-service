@@ -6,6 +6,12 @@ export const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN per
 const stateQuery=`SELECT b.tag,b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
   WHERE scope_id=s.id ORDER BY template_id) AS docs FROM scope_bindings b JOIN scope_sets s ON s.id=b.scope_id
   WHERE b.company=$1 AND b.issuer=$1 AND ($2::text IS NULL OR b.tag=$2) ORDER BY b.tag,b.action`;
+export const createGrant=`SELECT member.account_id FROM perm_company_access member
+  JOIN perm_web_accounts account USING(account_id)
+  JOIN perm_company_member_tags assignment USING(company,account_id)
+  JOIN scope_bindings binding ON binding.company=member.company AND binding.issuer=member.company
+    AND binding.tag=assignment.tag AND binding.action='create'
+  WHERE member.company=$2 AND account.key_digest=$1 AND member.accepted_at IS NOT NULL`;
 const revision=rows=>rows.map(r=>r.id).join(',');
 
 export function registerScopeEditor(app,pool,cleanName){
@@ -16,7 +22,8 @@ export function registerScopeEditor(app,pool,cleanName){
     const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id',[company]);
     const {rows}=await pool.query(stateQuery,[company,tag]);
     const references=(await pool.query(stateQuery,[company,null])).rows;
-    return {actions,docs,rules:rows,revision:revision(rows),references};
+    const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE action='create'")).rowCount>0;
+    return {actions:createAvailable?[...actions,'create']:actions,docs,rules:rows,revision:revision(rows),references};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
     const {company,tag}=req.params;
@@ -42,7 +49,8 @@ export function registerScopeEditor(app,pool,cleanName){
   });
   app.put(path,async(req,reply)=>{
     const {company}=req.params,{name,create,revision:expected,rules}=req.body??{},tag=cleanName(name);
-    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||rules.length!==actions.length||
+    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||!(rules.length===actions.length||rules.length===actions.length+1&&rules.some(r=>r?.action==='create'))||
+       rules.some(r=>r?.action==='create'&&r.docs?.length)||
        !actions.every(a=>rules.some(r=>r?.action===a))||rules.some(r=>typeof r.all!=='boolean'||!Array.isArray(r.docs)||
        r.docs.some(id=>typeof id!=='string')||new Set(r.docs).size!==r.docs.length||(r.all&&r.docs.length)))return reply.code(400).send();
     const result=await transaction(pool,async c=>{
@@ -58,8 +66,9 @@ export function registerScopeEditor(app,pool,cleanName){
       const {rows}=await c.query(stateQuery,args);
       if(revision(rows)!==expected)return 409;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
+      if(!rules.some(r=>r.action==='create')&&rows.some(r=>r.action==='create'))return 409;
       const active=rules.filter(r=>r.all||r.docs.length);
-      const legacy=[...new Set(active.map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
+      const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
       if((await c.query(`SELECT FROM perm_delegations WHERE provider=$1 AND customer<>$1 AND action=ANY($3::text[])
         AND action NOT IN(SELECT action FROM perm_tag_actions WHERE provider=$1 AND tag=$2)`,[...args,legacy])).rowCount)return 409;
       await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING',[...args,legacy]);

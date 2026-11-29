@@ -1,5 +1,5 @@
 import {transaction} from '../../dist/db/connection.js';
-import {ownerQuery} from './scope-editor.mjs';
+import {ownerQuery,createGrant} from './scope-editor.mjs';
 import {registerCompanyImport} from './company-import.mjs';
 import {registerCompanyMeasurements,companyMeasurementsAvailable} from './company-measurements.mjs';
 import {registerCompanyPreview,companyPreviewReady} from './company-preview.mjs';
@@ -18,7 +18,12 @@ export function documentAccess(action,id){
       WHERE account.key_digest=$1 AND owner.company=$2 AND member.accepted_at IS NOT NULL
         AND doc.trashed_at IS NULL AND doc.template_id=${id})`;
     const actions=action==='read'?"'read','edit'":`'${action}'`;
-    return `(${owner} OR EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2
+    const creator=['list','read','edit'].includes(action)
+      ? `EXISTS (SELECT FROM (${createGrant}) creator JOIN authoring_templates authorship
+          ON authorship.principal='company:'||$2||':'||creator.account_id::text
+          JOIN perm_owners created ON created.template_id=authorship.template_id
+          WHERE created.customer=$2 AND created.template_id=${id} AND created.trashed_at IS NULL)` : 'FALSE';
+    return `(${owner} OR ${creator} OR EXISTS (SELECT FROM scope_paths sp WHERE sp.key_digest=$1 AND sp.company=$2
       AND sp.action IN (${actions}) AND sp.template_id=${id}))`;
   }
   if(['edit','versions','publish'].includes(action))return 'FALSE';
@@ -39,13 +44,15 @@ export function registerCompanyLibrary(app,pool,options={}) {
     try{
       const value=await transaction(pool,async client=>{
         const owner=await client.query(ownerQuery+' FOR SHARE OF m,o',[company,req.webDigest]);
-        if(!owner.rowCount)throw new OperationError('ACCESS_DENIED','company','Company owner required');
-        const principal='company:'+company+':'+owner.rows[0].account_id;
+        const actor=owner.rows[0]??(await client.query(createGrant+' FOR SHARE OF member,assignment,binding',[req.webDigest,company])).rows[0];
+        if(!actor)throw new OperationError('ACCESS_DENIED','company','Draft creation is not allowed');
+        const principal='company:'+company+':'+actor.account_id;
         const draft=await createInitialInTransaction(client,principal,req.body);
         await client.query('INSERT INTO perm_owners(template_id,customer) VALUES ($1,$2) ON CONFLICT(template_id) DO NOTHING',[draft.templateId,company]);
         const live=await client.query('SELECT FROM perm_owners WHERE template_id=$1 AND customer=$2 AND trashed_at IS NULL FOR SHARE',[draft.templateId,company]);
         if(!live.rowCount)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft unavailable');
-        return {...draft,readOnly:false,canReview:true};
+        const {rows:[rights]}=await client.query(`SELECT ${documentAccess('review','$3')} AS review`,[req.webDigest,company,draft.templateId]);
+        return {...draft,readOnly:false,canReview:rights.review};
       });
       const excelPreview=await companyPreviewReady();
       reply.header('X-FlowDoc-Cell-Rules','1');
@@ -62,11 +69,12 @@ export function registerCompanyLibrary(app,pool,options={}) {
     const {rows:[result]}=await pool.query(`
       SELECT ${scopedLibrary ? `(EXISTS(SELECT FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL) OR EXISTS(SELECT FROM perm_workspace_action_sources WHERE company=$2 AND key_digest=$1))` : documentAccess('list','NULL')} AS allowed,
         ${scopedLibrary ? `EXISTS(SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id) JOIN perm_web_accounts w USING(account_id) WHERE o.company=$2 AND w.key_digest=$1 AND m.accepted_at IS NOT NULL)` : 'FALSE'} AS "isOwner",
+        ${scopedLibrary?`EXISTS(${createGrant})`:'FALSE'} AS "tagCanCreate",
         ARRAY(SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
           'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canPublish',${documentAccess('publish','t.id')},'canRead',${documentAccess('read','t.id')})
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
           WHERE o.customer=$2 AND ${listAccess} ORDER BY t.updated_at DESC,t.id) AS items`,params);
-    return result.allowed?{items:result.items,isOwner:result.isOwner,canImport:result.isOwner&&Boolean(await importer?.available(req.params.company,req.webDigest))}:reply.code(403).send();
+    return result.allowed?{items:result.items,isOwner:result.isOwner,canCreate:result.isOwner||result.tagCanCreate,canImport:result.isOwner&&Boolean(await importer?.available(req.params.company,req.webDigest))}:reply.code(403).send();
   });
   app.get(base+'/drafts/:id/access',async(req,reply)=>{
     const params=[req.webDigest,req.params.company,req.params.id];

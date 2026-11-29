@@ -1,6 +1,6 @@
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
-import {ownerQuery} from './scope-editor.mjs';
+import {ownerQuery,createGrant} from './scope-editor.mjs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAuthoring} from '../../dist/authoring/service.js';
@@ -28,7 +28,7 @@ export async function registerLibrary(app,pool,options={}){
         return reply.redirect(url.pathname+url.search);
       }
       if(page==='phase1-editor.html'&&req.query.company&&req.query.new==='1'){
-        if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount)return reply.code(403).send();
+        if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||(!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount&&!(await pool.query(createGrant,[req.webDigest,req.query.company])).rowCount))return reply.code(403).send();
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
