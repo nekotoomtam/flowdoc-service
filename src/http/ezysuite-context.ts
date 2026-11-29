@@ -6,6 +6,9 @@ import {transaction} from '../db/connection.js';
 import {companyConsumer, documentBaseline} from '../templates/baseline.js';
 import type {PoolClient} from 'pg';
 
+import {publicInputFields} from '../templates/public-input-fields.js';
+import type {TemplateDefinition} from '@flowdoc/core';
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function errorResponse(description: string, code: string) {
@@ -15,6 +18,7 @@ function errorResponse(description: string, code: string) {
 
 const contextSchema = {
   operationId: 'getIntegrationContext',
+  'x-overview': 'ใช้ตอนตั้งค่าการเชื่อมต่อ เพื่อยืนยันว่ากุญแจกับแท็กที่เลือกใช้ร่วมกันได้ ก่อนเริ่มค้นหาโครง',
   tags: ['สิทธิ์การเชื่อมต่อ'],
   summary: 'ตรวจสิทธิ์ใช้แท็กของบริษัท',
   description: 'ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง',
@@ -33,6 +37,7 @@ const contextSchema = {
 const listSchema = {
   ...contextSchema,
   operationId: 'listTemplates',
+  'x-overview': 'ใช้ทำหน้าตัวเลือกโครงในระบบของคุณ ผู้ใช้เห็นเฉพาะรายการที่แท็กนี้เห็นได้ แล้วนำ templateId ของใบที่เลือกไปใช้ต่อ',
   tags: ['โครงเอกสาร'],
   summary: 'ดูรายการโครงเอกสาร',
   description: 'แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ เมื่อแท็กใช้ได้แต่ไม่มีโครงที่ดูรายการได้ จะได้ 200 พร้อม items ว่าง สิทธิ์เปิดอ่านและดูรุ่นแสดงแยกสำหรับแต่ละใบ',
@@ -50,6 +55,7 @@ const detailSchema = {
   ...contextSchema,
   tags: listSchema.tags,
   operationId: 'getTemplate',
+  'x-overview': 'ใช้ยืนยันว่าเลือกเอกสารถูกใบ และตรวจเลขแก้ไขของร่างเมื่อเปิดหน้ารายละเอียด',
   summary: 'ดูรายละเอียดโครงเอกสาร',
   description: 'นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)',
   params: {type: 'object', required: ['templateId'], properties: {templateId: {
@@ -69,6 +75,7 @@ const versionNumber = {type:'integer', minimum:1, nullable:true};
 const versionsSchema = {
   ...detailSchema,
   operationId:'listTemplateVersions',
+  'x-overview': 'ใช้ก่อนเปลี่ยนการเชื่อมต่อหรือไล่สาเหตุที่ไฟล์ออกมาต่างจากรุ่นล่าสุด เพื่อดูว่าบริษัทกำลังออกเอกสารด้วยรุ่นใด',
   summary:'ดูรุ่นที่เผยแพร่',
   description:'ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null',
   response:{...detailSchema.response,
@@ -79,6 +86,27 @@ const versionsSchema = {
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',versions:[2,1],latestPublishedVersion:2,pinnedVersion:1,apiVersion:1}},
     403:{description:'กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น',type:'object',required:['code'],
       properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_VERSIONS_DENIED']}}}
+  }
+};
+
+const inputFieldList={type:'array',items:{type:'object',additionalProperties:true}};
+const schemaOperation = {
+  ...detailSchema,
+  operationId:'getTemplateInputSchema',
+  summary:'ดูรูปแบบข้อมูลสำหรับออกเอกสาร',
+  'x-overview':'ใช้ตอนเชื่อมโครงครั้งแรกหรือเมื่อเปลี่ยนรุ่น เพื่อจับคู่ข้อมูลในระบบของคุณกับชื่อช่องของรุ่นที่ API จะใช้ เมื่อจับคู่แล้วสามารถใช้ซ้ำกับเอกสารใบถัดไปได้',
+  description:'นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ',
+  response:{...detailSchema.response,
+    200:{description:'ช่องรับข้อมูลของรุ่นที่ใช้จริง แยกตามตำแหน่งในคำขอ',type:'object',
+      required:['templateId','apiVersion','data','sections'],
+      properties:{templateId:{type:'string'},apiVersion:{type:'integer'},data:inputFieldList,
+        sections:{type:'array',items:{type:'object',required:['sectionKey','data'],properties:{
+          sectionKey:{type:'string'},data:inputFieldList,header:inputFieldList,footer:inputFieldList}}}},
+      example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',apiVersion:1,
+        data:[{key:'customerName',type:'string',required:true}],sections:[{sectionKey:'main',data:[]}]}},
+    403:{description:'กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กไม่มีสิทธิ์ดูรูปแบบข้อมูลของใบนี้',type:'object',required:['code'],
+      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_SCHEMA_DENIED']}}},
+    409:errorResponse('โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้', 'NO_PUBLISHED_VERSION')
   }
 };
 
@@ -113,8 +141,12 @@ const versionsProjection = `, (SELECT bool_or(b.action='versions')
   ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions')
 ) AS versions_allowed`;
 
+const schemaProjection = `, (SELECT bool_or(b.action='schema')
+  ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema')
+) AS schema_allowed`;
+
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  function handler(operation: 'context' | 'list' | 'detail' | 'versions') {
+  function handler(operation: 'context' | 'list' | 'detail' | 'versions' | 'schema') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -128,9 +160,9 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
 
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
-      if (operation === 'detail' || operation === 'versions') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
+      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         SELECT k.company, g.tag_id ${projection}
         FROM ezysuite_keys k
         LEFT JOIN ezysuite_key_tags g
@@ -147,6 +179,18 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
         if (!context) return fail(401,'INVALID_CREDENTIAL');
         if (!validTag) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
+        if (operation === 'schema') {
+          if(context.schema_allowed == null) return fail(404,'TEMPLATE_NOT_FOUND');
+          if(!context.schema_allowed) return fail(403,'TEMPLATE_SCHEMA_DENIED');
+          const {templateId}=request.params as {templateId:string};
+          const consumer=companyConsumer(context.company);
+          const {versions,pinned}=await documentBaseline(db,templateId,consumer);
+          const apiVersion=pinned ?? versions[0];
+          if(apiVersion===undefined) return fail(409,'NO_PUBLISHED_VERSION');
+          const {rows:[version]}=await db.query<{definition_json:TemplateDefinition}>(
+            'SELECT definition_json FROM template_versions WHERE template_id=$1 AND version=$2',[templateId,apiVersion]);
+          return {templateId,apiVersion,...publicInputFields(version!.definition_json)};
+        }
         if (operation === 'versions') {
           if (context.versions_allowed == null) return fail(404,'TEMPLATE_NOT_FOUND');
           if (!context.versions_allowed) return fail(403,'TEMPLATE_VERSIONS_DENIED');
@@ -163,7 +207,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
         }
         return operation === 'list' ? {items: context.items} : {company: context.company, tagId: context.tag_id};
       };
-      if (operation === 'versions') return transaction(pool,async client=>{
+      if (operation === 'versions' || operation === 'schema') return transaction(pool,async client=>{
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         return lookup(client);
       });
@@ -174,4 +218,5 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
   app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler('list'));
   app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
   app.get('/flowdoc/v1/templates/:templateId/versions', {schema: versionsSchema, attachValidation:true}, handler('versions'));
+  app.get('/flowdoc/v1/templates/:templateId/schema', {schema:schemaOperation, attachValidation:true}, handler('schema'));
 }

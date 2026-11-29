@@ -25,7 +25,8 @@ export function registerScopeEditor(app,pool,cleanName){
     const {rows}=await pool.query(stateQuery,[company,tag]);
     const references=(await pool.query(stateQuery,[company,null])).rows;
     const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE action='create'")).rowCount>0;
-    return {actions:createAvailable?[...actions,'create']:actions,docs,rules:rows,revision:revision(rows),references};
+    const schemaAvailable=(await pool.query("SELECT FROM scope_actions WHERE action='schema'")).rowCount>0;
+    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[])],docs,rules:rows,revision:revision(rows),references};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
     const {company,tag}=req.params;
@@ -55,7 +56,7 @@ export function registerScopeEditor(app,pool,cleanName){
     const {company}=req.params,{name,create,revision:expected,rules}=req.body??{};
     // Edits identify an existing tag by its stored name. Only creation names a new tag.
     const tag=create ? cleanName(name) : (typeof name==='string' ? name : '');
-    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||!(rules.length===actions.length||rules.length===actions.length+1&&rules.some(r=>r?.action==='create'))||
+    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||(new Set(rules.map(r=>r?.action)).size!==rules.length||rules.some(r=>![...actions,'create','schema'].includes(r?.action)))||
        rules.some(r=>r?.action==='create'&&r.docs?.length)||
        !actions.every(a=>rules.some(r=>r?.action===a))||rules.some(r=>typeof r.all!=='boolean'||!Array.isArray(r.docs)||
        r.docs.some(id=>typeof id!=='string')||new Set(r.docs).size!==r.docs.length||(r.all&&r.docs.length)))return reply.code(400).send();
@@ -70,9 +71,10 @@ export function registerScopeEditor(app,pool,cleanName){
       const {rows}=await c.query(stateQuery,args);
       if(revision(rows)!==expected)return 409;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
-      if(!rules.some(r=>r.action==='create')&&rows.some(r=>r.action==='create'))return 409;
+      if(rows.some(row=>!rules.some(rule=>rule.action===row.action)))return 409;
+      if(rules.some(rule=>rule.action==='schema') && !(await c.query("SELECT FROM scope_actions WHERE action='schema'")).rowCount)return 400;
       const active=rules.filter(r=>r.all||r.docs.length);
-      const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
+      const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish','schema'].includes(r.action)?r.action:'view'))];
       if((await c.query(`SELECT FROM perm_delegations WHERE provider=$1 AND customer<>$1 AND action=ANY($3::text[])
         AND action NOT IN(SELECT action FROM perm_tag_actions WHERE provider=$1 AND tag=$2)`,[...args,legacy])).rowCount)return 409;
       if(create){
