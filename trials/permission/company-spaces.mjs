@@ -1,4 +1,6 @@
-import {registerDocumentAccessSummary,verifyDirectRemoval} from './document-access-summary.mjs';
+import {registerCompanyOffboarding} from './company-offboarding.mjs';
+import {beginPermissionAudit} from './permission-audit.mjs';
+import {registerDocumentAccessSummary,registerDirectImpact,verifyDirectRemoval} from './document-access-summary.mjs';
 import {registerDocumentTrash} from './document-trash.mjs';
 import {registerScopeEditor} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
@@ -10,7 +12,8 @@ export function registerCompanySpaces(app, pool) {
     return name.length<=80 && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._&()'-]*$/u.test(name)?name:'';
   }
   const scoped=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
-  if(scoped){registerDocumentAccessSummary(app,pool);registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
+  registerDirectImpact(app,pool,scoped);
+  if(scoped){registerCompanyOffboarding(app,pool);registerDocumentAccessSummary(app,pool);registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
   app.post('/api/companies',async(req,reply)=>{
     const company=cleanName(req.body?.name);
     if(!company)return reply.code(400).send();
@@ -43,11 +46,12 @@ export function registerCompanySpaces(app, pool) {
       const {rows:[owner]}=await c.query(`SELECT account_id FROM perm_company_owners JOIN perm_web_accounts USING(account_id)
         WHERE company=$1 AND key_digest=$2 FOR SHARE`,[company,req.webDigest]);
       if(!owner)return 403;
+      const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:'tag.create',tag,issuer:company});
       const created=await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',[company,tag]);
       if(!created.rowCount)return 409;
       await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[])',[company,tag,[...new Set(actions)]]);
       await c.query('INSERT INTO perm_company_tag_managers VALUES ($1,$2,$3)',[company,owner.account_id,tag]);
-      return 201;
+      await audit.record();return 201;
     });
     return reply.code(result).send();
   });
@@ -68,7 +72,7 @@ export function registerCompanySpaces(app, pool) {
         (SELECT json_object_agg(g.tag, ARRAY(
           ${scoped ? 'SELECT b.action FROM scope_bindings b WHERE b.company=g.company AND b.issuer=g.company AND b.tag=g.tag ORDER BY b.action' : 'SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action'}
         )) FROM manageable_tags g WHERE g.company=m.company) AS "tagActions",
-        ARRAY(SELECT json_build_object('login',person.login,'accepted',member.accepted_at IS NOT NULL,
+        ARRAY(SELECT json_build_object('login',person.login,'accepted',member.accepted_at IS NOT NULL,'membershipId',CASE WHEN m.is_owner THEN member.invitation_id ELSE NULL END,
           'isOwner',owner.account_id IS NOT NULL,
           'tags',ARRAY(SELECT a.tag FROM perm_company_member_tags a
             WHERE a.company=member.company AND a.account_id=member.account_id ORDER BY a.tag))
@@ -124,12 +128,17 @@ export function registerCompanySpaces(app, pool) {
       [company,tag,req.webDigest,login]);
       return !result.allowed?403:result.found?204:404;
     };
-    if(req.method!=='DELETE'||req.body===undefined||req.body===null)return reply.code(await changeTag(pool)).send();
-    if(!scoped)return reply.code(400).send();
     try{
       const status=await transaction(pool,async client=>{
-        const valid=await verifyDirectRemoval(client,req);
-        return valid===200?changeTag(client):valid;
+        const remove=req.method==='DELETE';
+        if(remove){
+          const valid=await verifyDirectRemoval(client,req,scoped);
+          if(valid!==200)return valid;
+        }
+        const audit=await beginPermissionAudit(client,{company,actorDigest:req.webDigest,action:remove?'tag.remove':'tag.assign',login,tag,issuer:company});
+        const result=await changeTag(client);
+        if(result===204)await audit.record();
+        return result;
       });
       return reply.code(status).send();
     }catch(error){
@@ -149,7 +158,9 @@ export function registerCompanySpaces(app, pool) {
   app.post('/api/companies/:company/invitations', async (req, reply) => {
     const login = req.body?.login;
     if (typeof login !== 'string' || !login.trim()) return reply.code(400).send();
-    const {rows:[result]} = await pool.query(`
+    const code=await transaction(pool,async client=>{
+      const audit=await beginPermissionAudit(client,{company:req.params.company,actorDigest:req.webDigest,action:'invitation.create',login});
+      const {rows:[result]} = await client.query(`
       WITH inviter AS (
         SELECT w.account_id FROM perm_company_access m JOIN perm_web_accounts w USING (account_id)
         WHERE m.company=$1 AND w.key_digest=$2 AND m.accepted_at IS NOT NULL
@@ -162,15 +173,27 @@ export function registerCompanySpaces(app, pool) {
         SELECT $1, invitee.account_id, inviter.account_id FROM inviter CROSS JOIN invitee
         ON CONFLICT (company,account_id) DO NOTHING RETURNING invitation_id
       ) SELECT EXISTS(SELECT FROM inviter) AS allowed, EXISTS(SELECT FROM invitee) AS found,
-               EXISTS(SELECT FROM added) AS created`, [req.params.company,req.webDigest,login]);
-    return reply.code(!result.allowed ? 403 : !result.found ? 404 : result.created ? 201 : 204).send();
+               (SELECT invitation_id FROM added) AS invitation_id`, [req.params.company,req.webDigest,login]);
+      if(result.invitation_id)await audit.record({invitationId:result.invitation_id});
+      return !result.allowed?403:!result.found?404:result.invitation_id?201:204;
+    });
+    return reply.code(code).send();
   });
 
-  app.post('/api/invitations/:id/accept', async (req, reply) => {
-    const {rowCount} = await pool.query(`
-      UPDATE perm_company_access m SET accepted_at=COALESCE(m.accepted_at,now())
-      FROM perm_web_accounts w WHERE w.key_digest=$1 AND w.account_id=m.account_id
-      AND m.invitation_id::text=$2`, [req.webDigest,req.params.id]);
-    return reply.code(rowCount ? 204 : 404).send();
+  app.post('/api/invitations/:id/accept', async (req,reply)=>{
+    const code=await transaction(pool,async client=>{
+      const {rows:[target]}=await client.query(`SELECT m.company,w.login FROM perm_company_access m
+        JOIN perm_web_accounts w USING(account_id) WHERE w.key_digest=$1 AND m.invitation_id::text=$2`,[req.webDigest,req.params.id]);
+      if(!target)return 404;
+      const audit=await beginPermissionAudit(client,{company:target.company,actorDigest:req.webDigest,action:'invitation.accept',login:target.login});
+      const {rows:[invitation]}=await client.query(`SELECT accepted_at FROM perm_company_access
+        WHERE company=$1 AND invitation_id::text=$2 FOR UPDATE`,[target.company,req.params.id]);
+      if(!invitation)return 404;
+      if(invitation.accepted_at)return 204;
+      await client.query('UPDATE perm_company_access SET accepted_at=now() WHERE invitation_id::text=$1',[req.params.id]);
+      await audit.record({invitationId:req.params.id});
+      return 204;
+    });
+    return reply.code(code).send();
   });
 }

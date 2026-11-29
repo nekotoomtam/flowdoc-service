@@ -14,7 +14,7 @@ export async function registerLibrary(app,pool,options={}){
     const {rows:[user]}=await pool.query('SELECT account_id,login FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);
     return user && {principal:'personal:'+user.account_id,login:user.login};
   }
-  for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/app.css','app.css','text/css']]){
+  for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/permission-history.mjs','permission-history.mjs','text/javascript'],['/team-tag-removal.js','team-tag-removal.js','text/javascript'],['/app.css','app.css','text/css'],['/company-offboarding.js','company-offboarding.js','text/javascript']]){
     app.get(url,async(_,reply)=>reply.type(type).send(await readFile(join(ui,file))));
   }
   app.get('/api/personal/me',async(req,reply)=>{

@@ -60,23 +60,112 @@ async function summary(client,company,login,id,query){
   if(!remove)return [400];
   const after=effective(rows.filter(row=>!match(row,remove)));
   const result={...current,after};
-  if(remove.canApply){
-    const token=createHash('sha256').update(JSON.stringify([company,id,person.account_id,remove,result])).digest('hex');
-    result.impactToken=token;
-  }
+  const [code,impact]=await memberRemovalImpact(client,{
+    company,login,issuer:remove.issuer,kind:remove.kind,tag:remove.tag,viewerDigest:query.viewerDigest,owner:true
+  });
+  if(code!==200)return [code];
+  result.companyImpact=impact;
+  if(remove.canApply)result.impactToken=impact.impactToken;
   return [200,result];
 }
 
-export async function verifyDirectRemoval(client,req){
-  const {company,login,tag}=req.params;
-  const {impactToken,templateId}=req.body;
-  if(typeof impactToken!=='string'||!/^[0-9a-f]{64}$/.test(impactToken)||typeof templateId!=='string')return 400;
-  await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-  if(!(await client.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return 403;
-  const [status,state]=await summary(client,company,login,templateId,{removeKind:'direct',issuer:company,tag});
-  return status===200&&impactToken===state.impactToken?200:409;
+// A direct assignment applies throughout the company. Hash the complete snapshot, including
+// invisible documents; a manager can confirm aggregate counts without learning their names.
+export async function memberRemovalImpact(client,{company,login,issuer,kind,tag,viewerDigest,owner,scoped=true}){
+  const {rows:[person]}=await client.query('SELECT account_id,key_digest FROM perm_web_accounts WHERE login=$1',[login]);
+  if(!person)return [404];
+  const assigned=await client.query(tagQuery,[company,person.account_id,person.key_digest]);
+  const removal=assigned.rows.find(item=>item.kind===kind&&item.issuer===issuer&&item.tag===tag);
+  if(!removal)return [404];
+  const {rows:docs}=await client.query(`SELECT t.id,t.name FROM perm_owners o JOIN templates t ON t.id=o.template_id
+    WHERE o.customer=$1 ${scoped?'AND o.trashed_at IS NULL':''} ORDER BY t.id`,[company]);
+  const byDoc=new Map(docs.map(d=>[d.id,[]]));
+  let visible=new Set();
+  let creatorTags=[],subjectOwner=false;
+  if(scoped){
+    const allSources=await client.query(`SELECT d.template_id,src.kind,src.issuer,src.tag,src.via FROM perm_owners d
+      CROSS JOIN LATERAL (${sourceQuery.replaceAll('$3','d.template_id').replaceAll('$4','$3')}) src
+      WHERE d.customer=$1 AND d.trashed_at IS NULL ORDER BY 1,2,3,4,5`,[company,person.key_digest,person.account_id]);
+    for(const {template_id,...source} of allSources.rows)byDoc.get(template_id).push(source);
+    const {rows}=await client.query(`SELECT a.tag FROM perm_company_member_tags a JOIN perm_company_access m USING(company,account_id)
+      JOIN scope_bindings b ON b.company=a.company AND b.issuer=a.company AND b.tag=a.tag AND b.action='create'
+      WHERE a.account_id=$2 AND a.company=$1 AND m.accepted_at IS NOT NULL ORDER BY a.tag`,[company,person.account_id]);
+    creatorTags=rows.map(row=>row.tag);
+    subjectOwner=Boolean((await client.query(ownerQuery,[company,person.key_digest])).rowCount);
+    if(!owner){
+      const {rows:listed}=await client.query(`SELECT template_id FROM scope_paths WHERE company=$1 AND key_digest=$2 AND action='list'
+        UNION SELECT t.template_id FROM authoring_templates t JOIN perm_owners d USING(template_id)
+          JOIN perm_web_accounts w ON w.key_digest=$2 JOIN perm_company_access m ON m.account_id=w.account_id AND m.company=$1
+          JOIN perm_company_member_tags a ON a.company=m.company AND a.account_id=m.account_id
+          JOIN scope_bindings b ON b.company=a.company AND b.issuer=a.company AND b.tag=a.tag AND b.action='create'
+          WHERE d.customer=$1 AND d.trashed_at IS NULL AND m.accepted_at IS NOT NULL AND t.principal='company:'||$1||':'||w.account_id::text`,[company,viewerDigest]);
+      visible=new Set(listed.map(row=>row.template_id));
+    }
+  }else{
+    const {rows}=await client.query(`SELECT kind,issuer,tag,action FROM perm_workspace_action_sources WHERE company=$1 AND key_digest=$2 ORDER BY 1,2,3,4`,[company,person.key_digest]);
+    const sources=rows.flatMap(({action,...source})=>(action==='view'?['list','read']:action==='review'?['review']:[]).map(via=>({...source,via})));
+    for(const d of docs)byDoc.set(d.id,sources);
+    if(!owner&&(await client.query("SELECT FROM perm_workspace_action_sources WHERE company=$1 AND key_digest=$2 AND action='view'",[company,viewerDigest])).rowCount)visible=new Set(byDoc.keys());
+  }
+  const groups={lost:[],retained:[],unchangedCount:0,hiddenLostCount:0,hiddenRetainedCount:0};
+  const hash=createHash('sha256');
+  hash.update(JSON.stringify([company,viewerDigest,person.account_id,removal,creatorTags,subjectOwner]));
+  for(const d of docs){
+    const rows=byDoc.get(d.id),afterRows=rows.filter(row=>!match(row,removal));
+    const named=owner||visible.has(d.id);
+    hash.update(JSON.stringify([d,named,rows]));
+    if(rows.length===afterRows.length){groups.unchangedCount++;continue;}
+    const before=effective(rows),after=effective(afterRows);
+    const lost=[],retained=[];
+    for(let i=0;i<before.length;i++){
+      if(before[i].allowed&&!after[i].allowed)lost.push(before[i].action);
+      else if(after[i].allowed&&after[i].sources.length<before[i].sources.length)retained.push(after[i].action);
+    }
+    if(lost.length){
+      if(named)groups.lost.push({...d,actions:lost});
+      else groups.hiddenLostCount++;
+    }
+    if(retained.length){
+      if(named){
+        const entry={...d,actions:retained};
+        if(owner)entry.remainingSources=Object.fromEntries(after
+          .filter(row=>retained.includes(row.action)).map(row=>[row.action,row.sources]));
+        groups.retained.push(entry);
+      }else groups.hiddenRetainedCount++;
+    }
+    if(!lost.length&&!retained.length)groups.unchangedCount++;
+  }
+  const create={before:subjectOwner||creatorTags.length>0,after:subjectOwner||creatorTags.some(t=>kind!=='direct'||tag!==t)};
+  return [200,{groups,documentCount:docs.length,create,impactToken:hash.digest('hex')}];
 }
 
+async function directImpact(client,req,scoped){
+  const {company,login,tag}=req.params;
+  const {rows:[actor]}=await client.query(`SELECT EXISTS (SELECT FROM perm_company_owners o WHERE o.company=m.company AND o.account_id=m.account_id) AS owner,
+    EXISTS (SELECT FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id AND g.tag=$3) AS manager
+    FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$1 AND w.key_digest=$2 AND m.accepted_at IS NOT NULL`,[company,req.webDigest,tag]);
+  if(!actor?.owner&&!actor?.manager)return [403];
+  return memberRemovalImpact(client,{company,login,issuer:company,kind:'direct',tag,viewerDigest:req.webDigest,owner:actor.owner,scoped});
+}
+
+export async function verifyDirectRemoval(client,req,scoped){
+  await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+  const [status,impact]=await directImpact(client,req,scoped);
+  if(status!==200)return status===404?409:status;
+  const token=req.body?.impactToken;
+  if(typeof token!=='string'||!/^[0-9a-f]{64}$/.test(token))return 428;
+  return token===impact.impactToken?200:409;
+}
+
+export function registerDirectImpact(app,pool,scoped){
+  app.get('/api/companies/:company/members/:login/tags/:tag/removal-impact',async(req,reply)=>{
+    const [status,body]=await transaction(pool,async client=>{
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      return directImpact(client,req,scoped);
+    });
+    return reply.code(status).send(body);
+  });
+}
 export function registerDocumentAccessSummary(app,pool){
   const path='/api/companies/:company';
   function read(route,handler){
@@ -97,5 +186,5 @@ export function registerDocumentAccessSummary(app,pool){
     return [200,{members,docs}];
   });
   read('/members/:login/document-access/:id',(client,company,req)=>
-    summary(client,company,req.params.login,req.params.id,req.query));
+    summary(client,company,req.params.login,req.params.id,{...req.query,viewerDigest:req.webDigest}));
 }

@@ -17,6 +17,9 @@ try:
             call(context,'POST','/login',204,{'login':name,'password':passwords[name]})
             return context
         owner, lead, may = [login(name) for name in ['A','Lead','May']]
+        def remove_direct(path):
+            impact = call(owner,'GET',path+'/removal-impact',200).json()
+            call(owner,'DELETE',path,204,{'impactToken':impact['impactToken']})
         team = '/management/members/May/tags/reviewer'
         direct = '/api/companies/A/members/May/tags/reviewer'
         viewer = '/api/companies/A/members/May/tags/viewer'
@@ -45,7 +48,7 @@ try:
         expect(page.locator('#title')).to_have_text('ใบส่งของเพิ่มเติม')
         review(201)
         call(owner,'PUT',viewer,204)
-        call(owner,'DELETE',direct,204)
+        remove_direct(direct)
         review(403)
         expect(page.get_by_text('สิทธิ์ตรวจร่างถูกถอนแล้ว',exact=True)).to_be_visible()
         expect(button).to_be_disabled()
@@ -67,7 +70,7 @@ try:
         call(may,'POST',draft_path+'/reviews',403,{'revision':snapshot['revision']})
         print('Viewer only: A visible once, same draft reopened, stale Editor POST 403, new Editor disabled, direct POST 403')
         # Regression: removing the final view grant still blocks reopening the draft.
-        call(owner,'DELETE',viewer,204)
+        remove_direct(viewer)
         call(may,'GET','/api/companies/A/drafts/'+template,404)
         call(may,'GET','/api/companies/A/catalog',403)
         assert page.reload().status == 404

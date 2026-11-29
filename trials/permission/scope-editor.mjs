@@ -1,3 +1,4 @@
+import {beginPermissionAudit,registerPermissionAudit} from './permission-audit.mjs';
 import {transaction} from '../../dist/db/connection.js';
 
 const actions=['list','read','review','edit','versions','publish'];
@@ -15,6 +16,7 @@ export const createGrant=`SELECT member.account_id FROM perm_company_access memb
 const revision=rows=>rows.map(r=>r.id).join(',');
 
 export function registerScopeEditor(app,pool,cleanName){
+  registerPermissionAudit(app,pool);
   const path='/api/companies/:company/tag-scopes';
   app.get(path,async(req,reply)=>{
     const {company}=req.params, tag=req.query.tag??'';
@@ -34,6 +36,7 @@ export function registerScopeEditor(app,pool,cleanName){
       const shared=await c.query(`SELECT FROM scope_bindings WHERE issuer=$1 AND tag=$2 AND company<>$1
         UNION ALL SELECT FROM perm_assignments WHERE provider=$1 AND tag=$2 AND customer<>$1`,args);
       if(shared.rowCount)return 409;
+      const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:'tag.delete',tag,issuer:company});
       const removed=await c.query('DELETE FROM scope_bindings WHERE issuer=$1 AND tag=$2 RETURNING scope_id',args);
       for(const id of new Set(removed.rows.map(row=>row.scope_id))){
         const inUse=await c.query('SELECT FROM scope_bindings WHERE scope_id=$1 UNION ALL SELECT FROM scope_ceilings WHERE scope_id=$1',[id]);
@@ -43,6 +46,7 @@ export function registerScopeEditor(app,pool,cleanName){
         }
       }
       await c.query('DELETE FROM perm_tags WHERE provider=$1 AND tag=$2',args);
+      await audit.record();
       return 204;
     });
     return reply.code(result).send();
@@ -59,10 +63,8 @@ export function registerScopeEditor(app,pool,cleanName){
       const ids=[...new Set(rules.flatMap(r=>r.docs))];
       if((await c.query('SELECT template_id FROM perm_owners WHERE customer=$1 AND trashed_at IS NULL AND template_id=ANY($2::text[]) FOR SHARE',[company,ids])).rowCount!==ids.length)return 400;
       const args=[company,tag];
-      if(create){
-        if(!(await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',args)).rowCount)return 409;
-        await c.query('INSERT INTO perm_company_tag_managers VALUES ($1,$3,$2)',[...args,owner.rows[0].account_id]);
-      }else if(!(await c.query('SELECT FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',args)).rowCount)return 404;
+      const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:create?'tag.create':'tag.edit',tag,issuer:company});
+      if(!create&&!(await c.query('SELECT FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',args)).rowCount)return 404;
       const {rows}=await c.query(stateQuery,args);
       if(revision(rows)!==expected)return 409;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
@@ -71,6 +73,10 @@ export function registerScopeEditor(app,pool,cleanName){
       const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
       if((await c.query(`SELECT FROM perm_delegations WHERE provider=$1 AND customer<>$1 AND action=ANY($3::text[])
         AND action NOT IN(SELECT action FROM perm_tag_actions WHERE provider=$1 AND tag=$2)`,[...args,legacy])).rowCount)return 409;
+      if(create){
+        if(!(await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',args)).rowCount)return 409;
+        await c.query('INSERT INTO perm_company_tag_managers VALUES ($1,$3,$2)',[...args,owner.rows[0].account_id]);
+      }
       await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING',[...args,legacy]);
       await c.query('DELETE FROM scope_bindings WHERE company=$1 AND issuer=$1 AND tag=$2',args);
       for(const rule of active){
@@ -78,6 +84,7 @@ export function registerScopeEditor(app,pool,cleanName){
         await c.query('INSERT INTO scope_documents SELECT $1,$2,unnest($3::text[])',[scope.id,company,rule.docs]);
         await c.query('INSERT INTO scope_bindings VALUES ($1,$1,$2,$3,$4)',[...args,rule.action,scope.id]);
       }
+      await audit.record();
       return 204;
     });
     return reply.code(result).send();

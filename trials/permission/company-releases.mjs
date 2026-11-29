@@ -1,3 +1,4 @@
+import {beginPermissionAudit} from './permission-audit.mjs';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {validateTemplate} from '@flowdoc/core';
 import {transaction} from '../../dist/db/connection.js';
@@ -64,7 +65,7 @@ export function registerCompanyReleases(app,pool){
           const doc=await client.query(`SELECT t.id FROM templates t JOIN perm_owners o ON o.template_id=t.id
             WHERE o.customer=$1 AND o.trashed_at IS NULL AND t.id=$2 FOR UPDATE OF t FOR SHARE OF o`,[company,id]);
           if(!doc.rowCount)return [404];
-          return run(client,id,companyConsumer(company),req.body);
+          return run(client,id,companyConsumer(company),req.body,req);
         });
         return reply.code(result[0]).send(result[1]);
       }catch(error){
@@ -82,9 +83,11 @@ export function registerCompanyReleases(app,pool){
     return [200,{latest:versions[0]??0,pinned,...await draftSnapshot(client,id),review:await reviewState(client,id),consumer}];
   });
   handle('GET','/review-policy',async(client,id)=>[200,await reviewState(client,id)]);
-  handle('PUT','/review-policy',async(client,id,_consumer,body)=>{
+  handle('PUT','/review-policy',async(client,id,_consumer,body,req)=>{
     if(typeof body?.required!=='boolean')return [400];
+    const audit=await beginPermissionAudit(client,{company:req.params.company,actorDigest:req.webDigest,action:'review-policy',documentId:id});
     await client.query('UPDATE perm_owners SET review_required=$2 WHERE template_id=$1',[id,body.required]);
+    await audit.record();
     return [200,await reviewState(client,id)];
   });
   handle('PUT','/baseline',async(client,id,consumer,body)=>{
