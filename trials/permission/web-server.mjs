@@ -20,8 +20,10 @@ const cookie=(value,age)=>cookieName+'='+value+'; Path=/; HttpOnly; SameSite=Str
 let attempts=0, windowEnd=0;
 app.decorateRequest('webDigest',null);
 app.addHook('onRequest',async(req,reply)=>{
+  // The layout worker compiles the pinned WASM text engine in its own context.
+  const workerScript=personal&&/^\/assets\/preview-layout-worker-[\w-]+\.js$/.test(req.url);
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
-    .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; ":"")+"default-src 'self'; frame-ancestors "+(personal&&req.url.startsWith('/phase1-editor.html?')?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'");
+    .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; ":"")+(workerScript?"script-src 'self' 'wasm-unsafe-eval'; ":"")+"default-src 'self'; frame-ancestors "+(personal&&req.url.startsWith('/phase1-editor.html?')?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'");
   if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
   if((!personal && req.url==='/') || ['/app.css','/app.js','/login'].includes(req.url)) return;
   const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');

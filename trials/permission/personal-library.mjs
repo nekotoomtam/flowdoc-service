@@ -67,6 +67,16 @@ export async function registerLibrary(app,pool,options={}){
       try{return reply.type(types[ext]).send(await readFile(join(dist,folder,file)));}catch{return reply.code(404).send();}
     });
   }
+  const workerAssets=new Map([
+    ['THIRD-PARTY-NOTICES.txt','text/plain'],['core.mjs','text/javascript'],['flowdoc_text_engine.js','text/javascript'],
+    ['flowdoc_text_engine_bg.wasm','application/wasm'],['outlines.json','application/json'],
+  ]);
+  app.get('/worker-engine/:file',async(req,reply)=>{
+    const type=workerAssets.get(req.params.file);
+    if(!type)return reply.code(404).send();
+    try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
+    catch{return reply.code(404).send();}
+  });
   for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf']){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }

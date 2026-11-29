@@ -129,6 +129,11 @@ export function registerCompanyPreview(app,pool,clearSample){
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
         retain(req,output.body.previewId,action,output.assets);
+        if(operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length){
+          const faces=new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
+            [faceId,{releaseId,weight,style,faceId,sha256}]));
+          return {...output.body,workerFonts:[...faces.values()]};
+        }
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
       finally{active--;}
