@@ -39,8 +39,8 @@ export function registerGuide(app,pool,origin) {
     let body='<h1>ยังไม่มีการเชื่อมต่อ</h1><p>เมื่อพื้นที่ส่วนตัวมีการเชื่อมต่อ รายการ API จะปรากฏที่นี่</p>';
     if(denied)body='<h1>คุณไม่มีสิทธิ์ดูคู่มือ API ในพื้นที่นี้</h1><p>ขอสิทธิ์จากผู้ดูแลบริษัท หรือเลือกพื้นที่อื่นด้านบน</p>';
     if(doc){
-      const download='<p><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">ดาวน์โหลด Postman Collection</a></p><a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">ดาวน์โหลด OpenAPI JSON</a>';
-      body='<h1>เริ่มต้นเชื่อมต่อ</h1><p>ส่งคำขอจากหลังบ้านด้วยกุญแจของบริษัทและ UUID ของแท็กที่ได้รับ</p>'+download;
+      const download='<details class="exports"><summary>ส่งออกคู่มือ</summary><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">Postman Collection</a> · <a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">OpenAPI JSON</a></details>';
+      body='<h1>เริ่มต้นเชื่อมต่อ</h1><p>เตรียมกุญแจของระบบลูกค้าและ UUID ของแท็กที่ผู้ดูแลบริษัทอนุญาตให้กุญแจนั้นใช้ แล้วเลือกคำขอด้านล่าง</p>'+links+download;
       if(selected){
         const {op,path,method}=selected;
         const params=[...(doc.paths[path].parameters??[]),...(op.parameters??[])];
@@ -51,9 +51,23 @@ export function registerGuide(app,pool,origin) {
           const media=r.content?.['application/json'];
           const schema=media?.schema;
           const sample=media?.example??schema?.example??(schema?.properties?Object.fromEntries(Object.entries(schema?.properties??{}).map(([k,p])=>[k,p.enum?.[0]??(k==='company'?company:p.format==='uuid'?'4919402a-77e1-456c-9979-36ab1bd72515':'…')])):schema);
-          return '<details '+(status==='200'?'open':'')+'><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><pre>'+escape(JSON.stringify(sample,null,2)??Object.keys(r.content??{}).join(', '))+'</pre></details>';
+          return '<details '+(status.startsWith('2')?'open':'')+'><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><button type="button" class="copy" data-copy="response-'+escape(status)+'">คัดลอกตัวอย่าง</button><pre id="response-'+escape(status)+'">'+escape(JSON.stringify(sample,null,2)??Object.keys(r.content??{}).join(', '))+'</pre></details>';
         }).join('');
-        body='<h1>'+escape(op.summary)+'</h1><p>'+escape(op.description)+'</p><div class="path"><span class="method">'+escape(method)+'</span>'+escape(path)+'</div><div class="cols"><section><h2>ข้อมูลที่ต้องส่ง</h2>' +authHeaders.map(h=>'<div class="row"><code>'+escape(h)+'</code></div>').join('')+''+fields+'<h2>ตัวอย่างคำขอ</h2><pre>'+escape([method+' '+path,...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': <'+(p.schema?.format??p.schema?.type??'value')+'>'),...(op.requestBody?['Content-Type: '+Object.keys(op.requestBody.content??{}).join(', ')]:[])].join('\n'))+'</pre>'+download+'</section><section class="panel"><h2>ตัวอย่างคำตอบ</h2>'+answers+'</section></div>';
+        const url = new URL(path, origin);
+        for(const p of params.filter(p=>p.in==='query' && p.required)) url.searchParams.set(p.name,p.example??p.schema?.example??'<value>');
+        const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
+        const content=Object.entries(op.requestBody?.content??{})[0];
+        if(content)headers.push('Content-Type: '+content[0]);
+        const command=['curl','-X',method,JSON.stringify(url.href),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary','"@request-body"']:[])].join(' ');
+        const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+id+'" aria-label="'+label+'">'+label+'</button>';
+        body='<h1>'+escape(op.summary)+'</h1><p>'+escape(op.description)+'</p>'
+          +'<div class="path"><span class="method">'+escape(method)+'</span><code id="endpoint">'+escape(url.href)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
+          +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
+          +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="command">'+escape(command)+'</pre></div>'
+          +'<h2>ข้อมูลที่ต้องส่ง</h2>'+authHeaders.map(()=>'<div class="row"><code>Authorization</code>ใส่ Bearer ตามด้วยกุญแจของระบบลูกค้าที่ผู้ดูแลออกให้</div>').join('')+fields
+          +(content?'<p>ใส่ข้อมูลคำขอในไฟล์ request-body ตามชนิด '+escape(content[0])+'</p>':'')
+          +'</section><section class="panel"><h2>ตัวอย่างคำตอบ</h2>'+answers+'</section></div>'+download;
+
       }
     }
     const {rows:[user]}=await pool.query('SELECT login FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);

@@ -37,6 +37,8 @@ with sync_playwright() as pw:
     page.reload()
     expect(page.locator('h1')).to_have_text('ตรวจสิทธิ์ใช้แท็กของบริษัท')
     assert may.request.get(raw).status == 200
+    expect(page.get_by_role('button',name='คัดลอก cURL')).to_be_visible()
+    page.locator('.exports summary').click()
     expect(page.locator('a[download]')).to_be_visible()
     page.goto(root+'/library.html?phase1=1&company=A')
     expect(page.locator('a[href="/guide.html?company=A"]')).to_be_visible()
