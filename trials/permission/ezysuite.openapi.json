@@ -890,6 +890,295 @@
           }
         }
       }
+    },
+    "/flowdoc/v1/templates/{templateId}/render": {
+      "post": {
+        "operationId": "renderTemplatePdf",
+        "summary": "ออกเอกสาร PDF",
+        "tags": [
+          "ออกเอกสาร"
+        ],
+        "description": "ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ตัวอย่างนี้สำหรับใบส่งของทดลองรุ่น 1 ใช้ Format notice ที่ไม่ต้องแนบภาพ",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sections"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "sections": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              },
+              "example": {
+                "data": {},
+                "sections": [
+                  {
+                    "sectionKey": "S0002",
+                    "instanceKey": "delivery",
+                    "data": {
+                      "details": [
+                        {
+                          "format": "notice",
+                          "data": {}
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด",
+        "responses": {
+          "200": {
+            "description": "ไฟล์ PDF พร้อมเลขรุ่นใน X-FlowDoc-Version",
+            "headers": {
+              "X-FlowDoc-Version": {
+                "schema": {
+                  "schema": {
+                    "type": "integer"
+                  }
+                },
+                "description": "รุ่นที่ใช้จริง"
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_RENDER_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ยังไม่มีรุ่นเผยแพร่",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ยังไม่มีรุ่นเผยแพร่",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "NO_PUBLISHED_VERSION"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_DOCUMENT_DATA",
+                        "IMAGE_UPLOAD_REQUIRED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RENDER_BUSY"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ไม่สามารถสร้าง PDF ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่สามารถสร้าง PDF ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RENDER_UNAVAILABLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

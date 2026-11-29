@@ -24,7 +24,7 @@ app.addHook('onRequest',async(req,reply)=>{
   const workerScript=personal&&/^\/assets\/preview-layout-worker-[\w-]+\.js$/.test(req.url);
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
     .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; ":"")+(workerScript?"script-src 'self' 'wasm-unsafe-eval'; ":"")+"default-src 'self'; frame-ancestors "+(personal&&req.url.startsWith('/phase1-editor.html?')?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'");
-  if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
+  if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin && !(personal && req.routeOptions.config.companyApi===true && !req.headers.origin))) return reply.code(403).send();
   if(personal && req.routeOptions.config.companyApi === true) return;
   if((!personal && req.url==='/') || ['/app.css','/app.js','/login'].includes(req.url)) return;
   const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');
@@ -57,7 +57,9 @@ if(personal){
   const {registerEzySuiteContext}=await import('../../dist/http/ezysuite-context.js');
   app.register(async routes=>{
     routes.addHook('onRoute',route=>{route.config={...route.config,companyApi:true};});
-    registerEzySuiteContext(routes,pool);
+    const image=process.env.FLOWDOC_TRIAL_PDF_IMAGE;
+    const renderer=image?(await import('./company-pdf-renderer.mjs')).companyPdfRenderer(image):undefined;
+    registerEzySuiteContext(routes,pool,renderer);
   });
   registerGuide(app,pool,origin);
 }

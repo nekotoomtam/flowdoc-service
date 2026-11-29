@@ -60,6 +60,7 @@ export function registerGuide(app,pool,origin) {
         const authHeaders=security.filter(s=>s.scheme==='bearer').map(()=>'Authorization: Bearer <token>');
         const fields=params.map(p=>'<div class="row"><code>'+escape(p.name)+'</code>'+escape(p.description??p.in)+'</div>').join('');
         const answers=Object.entries(op.responses).map(([status,r])=>{
+          if(r.content?.['application/pdf'])return '<details open><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><code>application/pdf</code></details>';
           const media=r.content?.['application/json'];
           const schema=media?.schema;
           const sample=media?.example??schema?.example??(schema?.properties?Object.fromEntries(Object.entries(schema?.properties??{}).map(([k,p])=>[k,p.enum?.[0]??(k==='company'?company:p.format==='uuid'?'4919402a-77e1-456c-9979-36ab1bd72515':'…')])):schema);
@@ -71,14 +72,17 @@ export function registerGuide(app,pool,origin) {
         const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
         const content=Object.entries(op.requestBody?.content??{})[0];
         if(content)headers.push('Content-Type: '+content[0]);
-        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary','"@request-body"']:[])].join(' ');
+        const example=content?.[1]?.example??content?.[1]?.schema?.example??content?.[1]?.schema?.examples?.[0]??Object.values(content?.[1]?.examples??{})[0]?.value;
+        const json=example===undefined?null:JSON.stringify(example);
+        const quoted=json===null?null:"'"+json.replaceAll("'","'\\''")+"'";
+        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--output','document.pdf']:[])].join(' ');
         const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
         body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><h4>ใช้ทำอะไร</h4><p>'+escape(op['x-overview'])+'</p><p>'+escape(op.description)+'</p>'
           +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(requestUrl)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
           +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
           +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="'+prefix+'command">'+escape(command)+'</pre></div>'
           +'<h2>ข้อมูลที่ต้องส่ง</h2>'+authHeaders.map(()=>'<div class="row"><code>Authorization</code>ใส่ Bearer ตามด้วยกุญแจของระบบลูกค้าที่ผู้ดูแลออกให้</div>').join('')+fields
-          +(content?'<p>ใส่ข้อมูลคำขอในไฟล์ request-body ตามชนิด '+escape(content[0])+'</p>':'')
+          +(json?'<div class="snippet"><div class="snippet-head"><strong>Body · JSON</strong>'+copy('body','คัดลอก Body')+'</div><pre id="'+prefix+'body">'+escape(JSON.stringify(example,null,2))+'</pre></div>':content?'<p>ใส่ข้อมูลคำขอในไฟล์ request-body ตามชนิด '+escape(content[0])+'</p>':'')
           +'</section><section class="panel"><h2>ตัวอย่างคำตอบ</h2>'+answers+'</section></div></article>';
         }
 

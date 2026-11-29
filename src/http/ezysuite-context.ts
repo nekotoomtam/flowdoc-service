@@ -9,6 +9,9 @@ import type {PoolClient} from 'pg';
 import {publicInputFields} from '../templates/public-input-fields.js';
 import type {TemplateDefinition} from '@flowdoc/core';
 
+import type {DocumentJobRenderer} from '../jobs/render.js';
+import {createPublishedPdfRenderer} from './render-published-pdf.js';
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function errorResponse(description: string, code: string) {
@@ -110,6 +113,22 @@ const schemaOperation = {
   }
 };
 
+const renderSchema={
+  ...detailSchema,operationId:'renderTemplatePdf', summary:'ออกเอกสาร PDF', tags:['ออกเอกสาร'],
+  'x-overview':'ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด',
+  description:'ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ตัวอย่างนี้สำหรับใบส่งของทดลองรุ่น 1 ใช้ Format notice ที่ไม่ต้องแนบภาพ',
+  body:{type:'object',required:['sections'],additionalProperties:false,properties:{
+    data:{type:'object',additionalProperties:true},sections:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}}},
+    examples:[{data:{},sections:[{sectionKey:'S0002',instanceKey:'delivery',data:{details:[{format:'notice',data:{}}]}}]}]},
+  response:{...detailSchema.response,
+    200:{description:'ไฟล์ PDF พร้อมเลขรุ่นใน X-FlowDoc-Version',headers:{'X-FlowDoc-Version':{schema:{type:'integer'},description:'รุ่นที่ใช้จริง'}},
+      content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
+    403:{description:'แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้',type:'object',required:['code'],properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_RENDER_DENIED']}}},
+    409:errorResponse('ยังไม่มีรุ่นเผยแพร่','NO_PUBLISHED_VERSION'),
+    422:{description:'ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด',type:'object',required:['code'],properties:{code:{type:'string',enum:['INVALID_DOCUMENT_DATA','IMAGE_UPLOAD_REQUIRED']}}},
+    429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
+};
+
 const scopedDocuments = `  FROM perm_tags p
   JOIN scope_bindings b ON (b.company,b.issuer,b.tag)=(p.provider,p.provider,p.tag)
   JOIN scope_actions a ON a.action=b.action
@@ -145,8 +164,10 @@ const schemaProjection = `, (SELECT bool_or(b.action='schema')
   ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema')
 ) AS schema_allowed`;
 
-export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  function handler(operation: 'context' | 'list' | 'detail' | 'versions' | 'schema') {
+export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, renderer?:DocumentJobRenderer) {
+  const renderPublishedPdf=createPublishedPdfRenderer(renderer);
+  let activeRenders=0;
+  function handler(operation: 'context' | 'list' | 'detail' | 'versions' | 'schema' | 'render') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -161,8 +182,8 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
       if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.action='render') ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         SELECT k.company, g.tag_id ${projection}
         FROM ezysuite_keys k
         LEFT JOIN ezysuite_key_tags g
@@ -179,6 +200,17 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
         if (!context) return fail(401,'INVALID_CREDENTIAL');
         if (!validTag) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
+        if(operation==='render'){
+          if(context.render_allowed==null)return fail(404,'TEMPLATE_NOT_FOUND');
+          if(!context.render_allowed)return fail(403,'TEMPLATE_RENDER_DENIED');
+          if(request.validationError)return fail(422,'INVALID_DOCUMENT_DATA');
+          const {templateId}=request.params as {templateId:string};
+          const {versions,pinned}=await documentBaseline(db,templateId,companyConsumer(context.company));
+          const version=pinned??versions[0];
+          if(!version)return fail(409,'NO_PUBLISHED_VERSION');
+          const {rows:[doc]}=await db.query<{doc_key:string}>('SELECT doc_key FROM templates WHERE id=$1',[templateId]);
+          return {renderTarget:{docKey:doc!.doc_key,version}};
+        }
         if (operation === 'schema') {
           if(context.schema_allowed == null) return fail(404,'TEMPLATE_NOT_FOUND');
           if(!context.schema_allowed) return fail(403,'TEMPLATE_SCHEMA_DENIED');
@@ -207,6 +239,22 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
         }
         return operation === 'list' ? {items: context.items} : {company: context.company, tagId: context.tag_id};
       };
+      if(operation==='render'){
+        const grant=await transaction(pool,async client=>{
+          await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          return lookup(client);
+        });
+        if(!('renderTarget' in grant) || !grant.renderTarget)return grant;
+        if(activeRenders>=2)return fail(429,'RENDER_BUSY');
+        activeRenders++;
+        try{
+          const {docKey,version}=grant.renderTarget;
+          const result=await renderPublishedPdf(pool,docKey,version,request.body as Record<string,unknown>);
+          if(!result.bytes)return fail(result.status,result.error);
+          return reply.type('application/pdf').header('X-FlowDoc-Version',version)
+            .header('Content-Disposition','attachment; filename="document.pdf"').send(result.bytes);
+        }finally{activeRenders--;}
+      }
       if (operation === 'versions' || operation === 'schema') return transaction(pool,async client=>{
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         return lookup(client);
@@ -219,4 +267,5 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
   app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
   app.get('/flowdoc/v1/templates/:templateId/versions', {schema: versionsSchema, attachValidation:true}, handler('versions'));
   app.get('/flowdoc/v1/templates/:templateId/schema', {schema:schemaOperation, attachValidation:true}, handler('schema'));
+  app.post('/flowdoc/v1/templates/:templateId/render',{schema:renderSchema,attachValidation:true},handler('render'));
 }
