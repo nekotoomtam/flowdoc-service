@@ -46,6 +46,7 @@ export async function registerLibrary(app,pool,options={}){
           #catalog-start p{margin:32px}</style>`)
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
+        if(req.query.company&&req.query.new==='1')html=html.replace('<head>','<head><meta name="flowdoc-cell-rules" content="1">');
         if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
           html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');
         }

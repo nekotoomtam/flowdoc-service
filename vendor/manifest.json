@@ -1,12 +1,12 @@
 {
   "name": "@flowdoc/core",
-  "version": "0.5.5",
-  "file": "flowdoc-core-0.5.5-candidate-0dd25d3.tgz",
-  "sha256": "0ba36a06f932a244aeab7533ab30f881d8e41ca14159e15442b704f4016f3b08",
-  "sourceCommit": "0dd25d34653e179f1b8b0bdc79a87ca2722cc6d6",
-  "sourceArtifact": "C:\\Users\\nekot\\Documents\\FlowDoc-recovery\\git-055-flowdocmake-20261106\\core\\oracle\\build\\flowdoc-core-0.5.5.tgz",
+  "version": "0.5.6",
+  "file": "flowdoc-core-0.5.6-392fb45.tgz",
+  "sha256": "bcc34ba8a9ab617bc2c0cf1b997a16fd00e1241b97422845db06242f2a52dec0",
+  "sourceCommit": "392fb45758ff7e229707b365034a481f408b3400",
+  "sourceArtifact": "npm pack from compiled Core source; unchanged native resources from e97af79",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
-  "delivery": "Oracle Lab candidate",
+  "delivery": "Service development pin",
   "capabilities": {
     "imageOmissions": "docx-image-omissions/1",
     "nodeModelVersions": [

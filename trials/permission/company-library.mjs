@@ -48,6 +48,7 @@ export function registerCompanyLibrary(app,pool,options={}) {
         return {...draft,readOnly:false,canReview:true};
       });
       const excelPreview=await companyPreviewReady();
+      reply.header('X-FlowDoc-Cell-Rules','1');
       if(excelPreview)reply.header('X-FlowDoc-Working-Preview','1');
       return reply.code(201).send({ok:true,value:{...value,excelPreview,tableMeasurement:await companyMeasurementsAvailable()},warnings:[]});
     }catch(error){
@@ -98,6 +99,7 @@ export function registerCompanyLibrary(app,pool,options={}) {
     const result=save?await service.save(req.params.id,req.body):await service.get(req.params.id);
     if(!result.ok)return reply.code(({TEMPLATE_NOT_FOUND:404,STALE_CURRENT:409,STORAGE_FAILED:503})[result.issues[0]?.code]??422).send(result);
     const excelPreview=scopedLibrary && await companyPreviewReady();
+    if(scopedLibrary && rights.edit)reply.header('X-FlowDoc-Cell-Rules','1');
     if(excelPreview && rights.edit)reply.header('X-FlowDoc-Working-Preview','1');
     return {...result,value:{...result.value,readOnly:!rights.edit,canReview:rights.review,...(scopedLibrary?{excelPreview,tableMeasurement:await companyMeasurementsAvailable()}:{})}};
   }});
