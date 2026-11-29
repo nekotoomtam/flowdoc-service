@@ -25,6 +25,7 @@ app.addHook('onRequest',async(req,reply)=>{
   reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff')
     .header('Content-Security-Policy',(personal?"style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; ":"")+(workerScript?"script-src 'self' 'wasm-unsafe-eval'; ":"")+"default-src 'self'; frame-ancestors "+(personal&&req.url.startsWith('/phase1-editor.html?')?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'");
   if(req.headers.host!=='127.0.0.1:'+port || (!['HEAD','GET'].includes(req.method)&&req.headers.origin!==origin)) return reply.code(403).send();
+  if(personal && req.routeOptions.config.companyApi === true) return;
   if((!personal && req.url==='/') || ['/app.css','/app.js','/login'].includes(req.url)) return;
   const match=new RegExp('(?:^|; *)'+cookieName+'=([a-f0-9]{64})(?:;|$)').exec(req.headers.cookie??'');
   const sessionId=match&&hash(match[1]);
@@ -53,7 +54,12 @@ if(personal){
   await registerLibrary(app,pool);
   registerCompanySpaces(app,pool);
   const {registerGuide}=await import('./guide.mjs');
-  registerGuide(app,pool);
+  const {registerEzySuiteContext}=await import('../../dist/http/ezysuite-context.js');
+  app.register(async routes=>{
+    routes.addHook('onRoute',route=>{route.config={...route.config,companyApi:true};});
+    registerEzySuiteContext(routes,pool);
+  });
+  registerGuide(app,pool,origin);
 }
 if(!personal) for(const [url,file,type] of [['/','index.html','text/html'],['/app.js','app.js','text/javascript'],['/app.css','app.css','text/css']]){
   app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));

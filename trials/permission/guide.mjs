@@ -4,7 +4,7 @@ const file = name => new URL(name,import.meta.url);
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}):'');
 
-export function registerGuide(app,pool) {
+export function registerGuide(app,pool,origin) {
   for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-navigation.js','text/javascript']]){
     app.get('/'+name,async(_,reply)=>reply.type(type).send(await readFile(file(name))));
   }
@@ -17,7 +17,7 @@ export function registerGuide(app,pool) {
   app.get('/guide/openapi.json',async(req,reply)=>{
     const {space}=await context(req);
     if(!space?.canReadGuide)return reply.code(403).send({code:'GUIDE_ACCESS_DENIED'});
-    return reply.type('application/json').send(await spec());
+    return {...JSON.parse(await spec()),servers:[{url:origin,description:'FlowDoc local trial'}]};
   });
   app.get('/guide.html',async(req,reply)=>{
     const {items,company,space}=await context(req);
