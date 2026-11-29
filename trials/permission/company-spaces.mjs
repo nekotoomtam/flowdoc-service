@@ -1,3 +1,4 @@
+import {registerDocumentAccessSummary,verifyDirectRemoval} from './document-access-summary.mjs';
 import {registerDocumentTrash} from './document-trash.mjs';
 import {registerScopeEditor} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
@@ -9,7 +10,7 @@ export function registerCompanySpaces(app, pool) {
     return name.length<=80 && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._&()'-]*$/u.test(name)?name:'';
   }
   const scoped=process.env.PERMISSION_DOCUMENT_SCOPES==='1';
-  if(scoped){registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
+  if(scoped){registerDocumentAccessSummary(app,pool);registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
   app.post('/api/companies',async(req,reply)=>{
     const company=cleanName(req.body?.name);
     if(!company)return reply.code(400).send();
@@ -105,7 +106,8 @@ export function registerCompanySpaces(app, pool) {
     const change=req.method==='DELETE'
       ? 'DELETE FROM perm_company_member_tags USING member,manager WHERE company=$1 AND perm_company_member_tags.account_id=member.account_id AND tag=$2'
       : 'INSERT INTO perm_company_member_tags(company,account_id,tag) SELECT $1,member.account_id,$2 FROM member CROSS JOIN manager ON CONFLICT DO NOTHING';
-    const {rows:[result]}=await pool.query(`
+    const changeTag=async client=>{
+      const {rows:[result]}=await client.query(`
       WITH manager AS (
         SELECT 1 FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
         JOIN perm_tags t ON t.provider=m.company AND t.tag=$2
@@ -120,7 +122,20 @@ export function registerCompanySpaces(app, pool) {
         ${change}
       ) SELECT EXISTS(SELECT FROM manager) AS allowed, EXISTS(SELECT FROM member) AS found`,
       [company,tag,req.webDigest,login]);
-    return reply.code(!result.allowed ? 403 : result.found ? 204 : 404).send();
+      return !result.allowed?403:result.found?204:404;
+    };
+    if(req.method!=='DELETE'||req.body===undefined||req.body===null)return reply.code(await changeTag(pool)).send();
+    if(!scoped)return reply.code(400).send();
+    try{
+      const status=await transaction(pool,async client=>{
+        const valid=await verifyDirectRemoval(client,req);
+        return valid===200?changeTag(client):valid;
+      });
+      return reply.code(status).send();
+    }catch(error){
+      if(error.code==='40001'||error.code==='40P01')return reply.code(409).send();
+      throw error;
+    }
   }});
 
   app.get('/api/invitations', async req => {
