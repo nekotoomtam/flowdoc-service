@@ -25,13 +25,13 @@ const contextSchema = {
   tags: ['สิทธิ์การเชื่อมต่อ'],
   summary: 'ตรวจสิทธิ์ใช้แท็กของบริษัท',
   description: 'ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง',
-  querystring: {type:'object', properties:{workspaceId:{type:'string',minLength:1,description:'Company workspace identifier. When supplied it must match the workspace of the key.'}}},
+  querystring: {type:'object', properties:{workspaceId:{type:'string',format:'uuid',description:'Company workspace identifier. When supplied it must match the workspace of the key.'}}},
   security: [{serviceToken: []}],
   headers: {type: 'object', required: ['x-flowdoc-tag'],
     properties: {'x-flowdoc-tag': {type: 'string', format: 'uuid', description: 'UUID ของแท็กที่มอบให้กุญแจนี้'}}},
   response: {
     200: {description: 'กุญแจใช้แท็กนี้ได้', type: 'object', additionalProperties: false,
-      required: ['company', 'workspaceId', 'tagId'], properties: {workspaceId:{type:'string'}, company: {type: 'string'}, tagId: {type: 'string', format: 'uuid'}}},
+      required: ['company', 'workspaceId', 'tagId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'}, tagId: {type: 'string', format: 'uuid'}}},
     400: errorResponse('ต้องส่ง UUID ของแท็กหนึ่งรายการ', 'INVALID_TAG_HEADER'),
     401: errorResponse('ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า', 'INVALID_CREDENTIAL'),
     403: errorResponse('กุญแจนี้ใช้แท็กที่ระบุไม่ได้', 'TAG_NOT_ALLOWED')
@@ -183,9 +183,9 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       const values = [digest, validTag ? tag : null];
       if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
       const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.action='render') ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
-        SELECT k.company, g.tag_id ${projection}
-        FROM ezysuite_keys k
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+        SELECT k.company, w.workspace_id,w.display_name,g.tag_id ${projection}
+        FROM ezysuite_keys k JOIN workspaces w ON w.workspace_id=k.workspace_id
         LEFT JOIN ezysuite_key_tags g
           ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
         WHERE k.digest = $1
@@ -199,7 +199,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
         const context = (await resolve(db)).rows[0];
         if (!context) return fail(401,'INVALID_CREDENTIAL');
         const requestedWorkspace=(request.query as {workspaceId?:string}).workspaceId;
-        if (requestedWorkspace !== undefined && requestedWorkspace !== context.company) return fail(403,'TAG_NOT_ALLOWED');
+        if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'TAG_NOT_ALLOWED');
         if (!validTag) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
         if(operation==='render'){
@@ -239,7 +239,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
           if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
           return document;
         }
-        return operation === 'list' ? {items: context.items} : {company: context.company, workspaceId:context.company, tagId: context.tag_id};
+        return operation === 'list' ? {items: context.items} : {company: context.display_name, workspaceId:context.workspace_id, tagId: context.tag_id};
       };
       if(operation==='render'){
         const grant=await transaction(pool,async client=>{

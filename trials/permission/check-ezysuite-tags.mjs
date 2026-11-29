@@ -42,8 +42,9 @@ try {
     assert.equal(res.headers.get('cache-control'),'no-store');
     console.log(label, status);
   }
-  await check('A approved',a,reviewer,200,{company:'A',workspaceId:'A',tagId:reviewer});
-  await check('B positive control',b,other,200,{company:'B',workspaceId:'B',tagId:other});
+  const ws = async key => (await pool.query('SELECT workspace_id FROM workspaces WHERE legacy_workspace_key=$1',[key])).rows[0].workspace_id;
+  await check('A approved',a,reviewer,200,{company:'A',workspaceId:await ws('A'),tagId:reviewer});
+  await check('B positive control',b,other,200,{company:'B',workspaceId:await ws('B'),tagId:other});
   await check('A using B tag',a,other,403);
   await check('A unassigned tag',a,viewer,403);
   await check('unknown tag',a,randomUUID(),403);

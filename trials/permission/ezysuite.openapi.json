@@ -28,7 +28,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",
@@ -68,7 +68,8 @@
                   ],
                   "properties": {
                     "workspaceId": {
-                      "type": "string"
+                      "type": "string",
+                      "format": "uuid"
                     },
                     "company": {
                       "type": "string"
@@ -166,7 +167,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",
@@ -332,7 +333,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",
@@ -511,7 +512,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",
@@ -708,7 +709,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",
@@ -985,7 +986,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "format": "uuid"
             },
             "in": "query",
             "name": "workspaceId",

@@ -30,7 +30,7 @@ export function registerGuide(app,pool,origin) {
   app.get('/guide.html',async(req,reply)=>{
     const {items,company,space}=await context(req);
     const denied=!space || (space.kind==='company'&&!space.canReadGuide);
-    const label=s=>s.kind==='personal'?'พื้นที่ส่วนตัว':'บริษัท '+s.company;
+    const label=s=>s.kind==='personal'?'พื้นที่ส่วนตัว':'บริษัท '+s.displayName;
     const menu=items.map(s=>'<option value="'+escape(urlFor('/guide.html',s.company))+'" '+(s===space?'selected':'')+'>'+escape(label(s))+'</option>').join('');
     const library=urlFor('/library.html',company)+(company?'&':'?')+'phase1=1';
     const doc=space?.canReadGuide?JSON.parse(await spec()):null;
