@@ -1,3 +1,4 @@
+import {registerGuideExamples} from './guide-schema-example.mjs';
 import {readFile} from 'node:fs/promises';
 import {postmanCollection} from './postman-collection.mjs';
 import {listWorkspaces} from './company-spaces.mjs';
@@ -6,7 +7,7 @@ const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&
 const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}):'');
 
 export function registerGuide(app,pool,origin) {
-  for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-navigation.js','text/javascript']]){
+  for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-schema.js','text/javascript'],['guide-navigation.js','text/javascript']]){
     app.get('/'+name,async(_,reply)=>reply.type(type).send(await readFile(file(name))));
   }
   async function context(req){
@@ -14,6 +15,7 @@ export function registerGuide(app,pool,origin) {
     const company=req.query.company;
     return {items,company,space:items.find(s=>company===undefined?s.kind==='personal':s.company===company)};
   }
+  registerGuideExamples(app,pool,context);
   const spec=()=>readFile(file('ezysuite.openapi.json'),'utf8');
   for(const format of ['openapi','postman']) {
     app.get('/guide/'+format+'.json',async(req,reply)=>{
@@ -78,6 +80,7 @@ export function registerGuide(app,pool,origin) {
         const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--output','document.pdf']:[])].join(' ');
         const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
         body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><h4>ใช้ทำอะไร</h4><p>'+escape(op['x-overview'])+'</p><p>'+escape(op.description)+'</p>'
+          +(op.operationId==='getTemplateInputSchema'?'<section id="schema-builder"><h2>Body สำหรับออก PDF</h2><label>โครงเอกสาร<select name="template"><option value="">เลือกโครงเอกสาร</option></select></label><p role="status"></p><div class="schema-controls"></div><div class="schema-result" hidden><div class="snippet"><div class="snippet-head"><strong>Body · JSON</strong>'+copy('live-body','คัดลอก Body')+'</div><pre id="'+prefix+'live-body"></pre></div><code></code><h2>ช่องในตัวอย่างนี้</h2><div class="schema-table"><table><thead><tr><th>ตำแหน่ง</th><th>ชนิดค่า</th><th>ต้องส่งเมื่อไหร่</th><th>ตัวอย่างค่า</th></tr></thead><tbody></tbody></table></div></div></section>':'')
           +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(requestUrl)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
           +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
           +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="'+prefix+'command">'+escape(command)+'</pre></div>'
@@ -90,6 +93,6 @@ export function registerGuide(app,pool,origin) {
       body+=download;
     }
     const {rows:[user]}=await pool.query('SELECT login FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);
-    return reply.code(denied?403:200).type('text/html; charset=utf-8').send('<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>คู่มือ API · FlowDoc</title><link rel="stylesheet" href="/guide.css"><header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header><div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'+(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+links:'')+'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div><main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div><script defer src="/guide.js"></script></html>');
+    return reply.code(denied?403:200).type('text/html; charset=utf-8').send('<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>คู่มือ API · FlowDoc</title><link rel="stylesheet" href="/guide.css"><header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header><div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'+(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+links:'')+'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div><main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div><script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
   });
 }
