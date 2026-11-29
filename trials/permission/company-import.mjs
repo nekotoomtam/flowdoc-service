@@ -1,0 +1,158 @@
+import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
+import {transaction} from '../../dist/db/connection.js';
+import {importResult} from '../../runtime/pdf-import/import.mjs';
+import {ownerQuery} from './scope-editor.mjs';
+
+const exec=promisify(execFile);
+const runtime=fileURLToPath(new URL('../../runtime/pdf-import/',import.meta.url));
+const pdfLimit=20*1024*1024;
+const ttl=30*60*1000;
+const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const readJson=async path=>JSON.parse(await readFile(path,'utf8'));
+const owns=async(pool,company,digest)=>(await pool.query(ownerQuery,[company,digest])).rowCount>0;
+let probe,probeExpires=0;
+
+async function runtimeReady(){
+  if(!process.env.PDF_IMPORT_MODEL?.trim()||!process.env.OPENAI_API_KEY?.trim())return false;
+  if(Date.now()>=probeExpires){
+    probeExpires=Date.now()+30000;
+    probe=(async()=>{
+      const python=process.env.PDF_IMPORT_PYTHON||'python';
+      await exec(python,['-B','-c',"import pdfplumber,pymupdf,PIL,shutil; assert all(shutil.which(p) for p in ('pdftohtml','pdftoppm','pdfunite','pdfseparate'))"],{timeout:15000,windowsHide:true});
+      if(process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
+      return true;
+    })().catch(()=>false);
+  }
+  return probe;
+}
+export async function companyImportAvailable(pool,company,digest){
+  return await owns(pool,company,digest)&&await runtimeReady();
+}
+async function prepare(directory,pages,signal){
+  await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),'--pages',pages],{signal,timeout:600000,windowsHide:true});
+}
+async function generate(prepared,signal){
+  await exec(process.execPath,[join(runtime,'run.mjs'),'generate',prepared],{signal,timeout:330000,windowsHide:true});
+}
+async function temporarySample(prepared,identity,sampleRequest){
+  const markers=new Set();
+  JSON.stringify(sampleRequest,(_key,value)=>{if(typeof value==='string')markers.add(value);return value;});
+  const importImages={};
+  for(const [key,id] of Object.entries(identity.assets)){
+    if(/^asset[1-9]\d*$/.test(key)&&markers.has(id))importImages[id]=(await readFile(join(prepared,key+'.png'))).toString('base64');
+  }
+  return {importSample:sampleRequest,importImages};
+}
+export function registerCompanyImport(app,pool,{generateDraft=generate,workerReady=runtimeReady}={}){
+  const jobs=new Map(),samples=new Map();
+  let active=false;
+  const base='/api/companies/:company/pdf-import/:jobId';
+  const sampleRoute='/api/companies/:company/drafts/:id/temporary-data';
+  const available=async(company,digest)=>await owns(pool,company,digest)&&await workerReady();
+  app.addContentTypeParser('application/pdf',{parseAs:'buffer',bodyLimit:pdfLimit},(_req,body,done)=>done(null,body));
+  function update(job,stage,detail){
+    const now=Date.now();
+    job.status={stage,detail,updatedAt:now,stageStartedAt:job.status?.stage===stage?job.status.stageStartedAt:now};
+  }
+  function expire(map,key,value){
+    map.set(key,value);
+    const reference=new WeakRef(value);
+    setTimeout(()=>{if(map.get(key)===reference.deref())map.delete(key);},ttl).unref();
+  }
+  async function run(job,jobKey,file,pages){
+    let dir;
+    const signal=job.controller.signal;
+    try{
+      dir=await mkdtemp(join(tmpdir(),'flowdoc-company-import-'));
+      await writeFile(join(dir,'upload.pdf'),file,{mode:0o600});
+      const prepared=join(dir,'prepared');
+      await prepare(dir,pages,signal);
+      signal.throwIfAborted();
+      if(!await owns(pool,job.company,job.digest))throw Error('access');
+      update(job,'generate','waiting');
+      await generateDraft(prepared,signal);
+      signal.throwIfAborted();
+      update(job,'validate','schema');
+      const identity=await readJson(join(prepared,'identity.json'));
+      const {definition,sampleRequest}=importResult(await readJson(join(prepared,'draft.json')),identity);
+      const authoring=createAuthoring(pool,'company-import:'+job.company,{maxOutstanding:1,imagesEnabled:false});
+      const checked=await authoring.validate({definition,sampleRequest},signal);
+      if(!checked.ok||!checked.value.composed)throw Error('invalid');
+      const sample=await temporarySample(prepared,identity,sampleRequest);
+      signal.throwIfAborted();
+      update(job,'validate','saving');
+      const saved=await transaction(pool,async client=>{
+        const {rows:[owner]}=await client.query(ownerQuery+' FOR SHARE OF o,m',[job.company,job.digest]);
+        if(!owner)throw Error('access');
+        const value=await createInitialInTransaction(client,'company:'+job.company+':'+owner.account_id,{
+          idempotencyKey:'pdf-import-'+job.id,expectedRevision:0,
+          definition:{...definition,docKey:'editor-draft-'+job.id,examples:[]},
+        });
+        await client.query('INSERT INTO perm_owners(template_id,customer) VALUES ($1,$2)',[value.templateId,job.company]);
+        return value;
+      });
+      sample.importSample={...sample.importSample,docKey:saved.docKey};
+      expire(samples,JSON.stringify([job.company,job.digest,saved.templateId]),sample);
+      job.status={stage:'ready',templateId:saved.templateId};
+    }catch{
+      const at=job.status.stage;
+      job.status=signal.aborted?{stage:'stopped'}:{stage:'failed',at,reason:({
+        prepare:'อ่าน PDF หรือหน้าที่เลือกไม่ได้',generate:'สร้างโครงจาก PDF ไม่สำเร็จ',validate:'ตรวจสอบหรือบันทึกโครงเอกสารไม่สำเร็จ',
+      })[at]};
+    }finally{
+      try{if(dir)await rm(dir,{recursive:true,force:true,maxRetries:3});}
+      finally{active=false;expire(jobs,jobKey,job);}
+    }
+  }
+  const key=req=>JSON.stringify([req.params.company,req.webDigest,req.params.jobId]);
+  app.post(base,{bodyLimit:pdfLimit},async(req,reply)=>{
+    const {jobId:id,company}=req.params,digest=req.webDigest;
+    if(!await owns(pool,company,digest))return reply.code(403).send({});
+    const pages=req.headers['x-selected-pages'];
+    if(!uuid.test(id)||typeof pages!=='string'||!/^\d{1,8}(,\d{1,8}){0,29}$/.test(pages)||pages.split(',').some(p=>p[0]==='0')||new Set(pages.split(',')).size!==pages.split(',').length)return reply.code(400).send({reason:'เลือกหน้าที่ถูกต้องสูงสุด 30 หน้า'});
+    if(!Buffer.isBuffer(req.body)||!req.body.subarray(0,5).equals(Buffer.from('%PDF-')))return reply.code(400).send({reason:'กรุณาเลือกไฟล์ PDF'});
+    const fingerprint=createHash('sha256').update(pages+'|').update(req.body).digest('hex');
+    const jobKey=key(req);
+    if(!await workerReady())return reply.code(503).send({reason:'ระบบนำเข้า PDF ยังไม่พร้อม'});
+    const previous=jobs.get(jobKey);
+    if(previous)return previous.fingerprint===fingerprint?previous.status:reply.code(409).send({});
+    if(active)return reply.code(409).send({stage:'busy',reason:'มีงานนำเข้ากำลังทำอยู่'});
+    const job={id,company,digest,fingerprint,controller:new AbortController()};
+    update(job,'prepare','extract');
+    jobs.set(jobKey,job);active=true;
+    void run(job,jobKey,req.body,pages).catch(error=>app.log.error({code:error.code},'Import cleanup failed'));
+    return reply.code(202).send(job.status);
+  });
+  for(const method of ['GET','DELETE'])app.route({method,url:base,async handler(req,reply){
+    if(!await owns(pool,req.params.company,req.webDigest))return reply.code(403).send({});
+    const job=jobs.get(key(req));
+    if(!job)return reply.code(404).send({});
+    if(method==='GET')return job.status;
+    if(!['prepare','generate','validate'].includes(job.status.stage)||job.status.detail==='saving')return reply.code(409).send({});
+    job.controller.abort();
+    return reply.code(202).send({requested:true});
+  }});
+  app.get(sampleRoute,async(req,reply)=>{
+    const {company,id}=req.params;
+    if(!await owns(pool,company,req.webDigest))return reply.code(403).send({});
+    if(!(await pool.query('SELECT FROM perm_owners WHERE customer=$1 AND template_id=$2 AND trashed_at IS NULL',[company,id])).rowCount)return reply.code(404).send({});
+    return samples.get(JSON.stringify([company,req.webDigest,id]))??{};
+  });
+  function clearSample(company,digest,id){
+    samples.delete(JSON.stringify([company,digest,id]));
+  }
+  async function readSample(company,digest,id){
+    const sample=samples.get(JSON.stringify([company,digest,id]));
+    if(!sample||!await owns(pool,company,digest))return {};
+    const live=await pool.query('SELECT FROM perm_owners WHERE customer=$1 AND template_id=$2 AND trashed_at IS NULL',[company,id]);
+    return live.rowCount?sample:{};
+  }
+  return {available,readSample,clearSample};
+}

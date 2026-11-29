@@ -1,3 +1,4 @@
+import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
 import {ownerQuery} from './scope-editor.mjs';
 import {readFile} from 'node:fs/promises';
@@ -5,8 +6,8 @@ import {join} from 'node:path';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
 
-export async function registerLibrary(app,pool){
-  registerCompanyLibrary(app,pool);
+export async function registerLibrary(app,pool,options={}){
+  registerCompanyLibrary(app,pool,options);
   const dist=process.env.PERSONAL_EDITOR_DIST;
   const ui=process.env.PERMISSION_WEB_ROOT;
   async function identity(req){
@@ -45,6 +46,9 @@ export async function registerLibrary(app,pool){
           #catalog-start p{margin:32px}</style>`)
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
+        if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
+          html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');
+        }
         if(req.query.company&&req.query.view==='paper'){
           html=html.replace('<head>','<head><meta name="flowdoc-company-paper-access" content="1">');
         }

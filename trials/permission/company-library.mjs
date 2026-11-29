@@ -1,5 +1,8 @@
 import {transaction} from '../../dist/db/connection.js';
 import {ownerQuery} from './scope-editor.mjs';
+import {registerCompanyImport} from './company-import.mjs';
+import {registerCompanyMeasurements,companyMeasurementsAvailable} from './company-measurements.mjs';
+import {registerCompanyPreview,companyPreviewReady} from './company-preview.mjs';
 import {registerCompanyReleases} from './company-releases.mjs';
 import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
 import {OperationError,failure} from '../../dist/errors.js';
@@ -23,9 +26,14 @@ export function documentAccess(action,id){
   return `EXISTS (SELECT FROM perm_workspace_action_sources WHERE key_digest=$1 AND company=$2 AND action='${legacy}')`;
 }
 
-export function registerCompanyLibrary(app,pool) {
+export function registerCompanyLibrary(app,pool,options={}) {
   const base='/api/companies/:company';
-  if(scopedLibrary)registerCompanyReleases(app,pool);
+  const importer=scopedLibrary?registerCompanyImport(app,pool,options.companyImportOptions):undefined;
+  if(scopedLibrary){
+    registerCompanyReleases(app,pool);
+    registerCompanyMeasurements(app,pool,importer.readSample);
+    registerCompanyPreview(app,pool,importer.clearSample);
+  }
   if(scopedLibrary)app.post(base+'/drafts',async(req,reply)=>{
     const company=req.params.company;
     try{
@@ -39,7 +47,9 @@ export function registerCompanyLibrary(app,pool) {
         if(!live.rowCount)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft unavailable');
         return {...draft,readOnly:false,canReview:true};
       });
-      return reply.code(201).send({ok:true,value,warnings:[]});
+      const excelPreview=await companyPreviewReady();
+      if(excelPreview)reply.header('X-FlowDoc-Working-Preview','1');
+      return reply.code(201).send({ok:true,value:{...value,excelPreview,tableMeasurement:await companyMeasurementsAvailable()},warnings:[]});
     }catch(error){
       const result=error.result??failure(error),code=result.issues[0]?.code;
       return reply.code(({ACCESS_DENIED:403,TEMPLATE_NOT_FOUND:404,IDEMPOTENCY_CONFLICT:409,TEMPLATE_IDENTITY_CONFLICT:409,STORAGE_FAILED:503})[code]??422).send(result);
@@ -55,7 +65,7 @@ export function registerCompanyLibrary(app,pool) {
           'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.id')} THEN c.revision END,'updatedAt',t.updated_at,'readOnly',NOT ${documentAccess('edit','t.id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.id')} THEN ARRAY(SELECT version FROM template_versions v WHERE v.template_id=t.id ORDER BY version DESC) END,'canPublish',${documentAccess('publish','t.id')},'canRead',${documentAccess('read','t.id')})
           FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
           WHERE o.customer=$2 AND ${listAccess} ORDER BY t.updated_at DESC,t.id) AS items`,params);
-    return result.allowed?{items:result.items,isOwner:result.isOwner}:reply.code(403).send();
+    return result.allowed?{items:result.items,isOwner:result.isOwner,canImport:result.isOwner&&Boolean(await importer?.available(req.params.company,req.webDigest))}:reply.code(403).send();
   });
   app.get(base+'/drafts/:id/access',async(req,reply)=>{
     const params=[req.webDigest,req.params.company,req.params.id];
@@ -87,7 +97,9 @@ export function registerCompanyLibrary(app,pool) {
     const service=createAuthoring(pool,'company:'+req.params.company+':'+req.webDigest,{imagesEnabled:false,maxOutstanding:1},authorize);
     const result=save?await service.save(req.params.id,req.body):await service.get(req.params.id);
     if(!result.ok)return reply.code(({TEMPLATE_NOT_FOUND:404,STALE_CURRENT:409,STORAGE_FAILED:503})[result.issues[0]?.code]??422).send(result);
-    return {...result,value:{...result.value,readOnly:!rights.edit,canReview:rights.review}};
+    const excelPreview=scopedLibrary && await companyPreviewReady();
+    if(excelPreview && rights.edit)reply.header('X-FlowDoc-Working-Preview','1');
+    return {...result,value:{...result.value,readOnly:!rights.edit,canReview:rights.review,...(scopedLibrary?{excelPreview,tableMeasurement:await companyMeasurementsAvailable()}:{})}};
   }});
   app.post(base+'/drafts/:id/reviews',async(req,reply)=>{
     const revision=req.body?.revision;
