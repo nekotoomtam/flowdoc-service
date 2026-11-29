@@ -12,14 +12,14 @@ const key = () => randomBytes(32).toString('base64url');
 const digest = value => createHash('sha256').update(value).digest('hex');
 try {
   assert.equal((await pool.query('SELECT current_database() AS db')).rows[0].db, 'permission_lab');
-  await pool.query(await readFile(local('./ezysuite-tags.sql'), 'utf8'));
-  await pool.query("INSERT INTO perm_company_spaces VALUES ('B')");
-  await pool.query("INSERT INTO perm_tags(provider,tag) VALUES ('B','reviewer')");
+  assert.equal((await pool.query("SELECT to_regclass('ezysuite_key_tags') IS NOT NULL AS ready")).rows[0].ready,true,'Migrate the permission lab first');
+  await pool.query("INSERT INTO perm_company_spaces(company) VALUES ('B') ON CONFLICT DO NOTHING");
+  await pool.query("INSERT INTO perm_tags(provider,tag) VALUES ('B','reviewer') ON CONFLICT DO NOTHING");
   const tagId = async (company, name) => (await pool.query(
     'SELECT public_id FROM perm_tags WHERE provider=$1 AND tag=$2', [company,name])).rows[0].public_id;
   const a = key(), b = key();
   const reviewer = await tagId('A','reviewer'), viewer = await tagId('A','viewer'), other = await tagId('B','reviewer');
-  await pool.query('INSERT INTO ezysuite_keys VALUES ($1,$2), ($3,$4)', [digest(a),'A',digest(b),'B']);
+  await pool.query('INSERT INTO ezysuite_keys(digest,company) VALUES ($1,$2), ($3,$4)', [digest(a),'A',digest(b),'B']);
   const grant = (company, token, tag) => pool.query('INSERT INTO ezysuite_key_tags VALUES ($1,$2,$3)', [company,digest(token),tag]);
   await grant('A', a, reviewer);
   await grant('B', b, other);
@@ -42,9 +42,21 @@ try {
     assert.equal(res.headers.get('cache-control'),'no-store');
     console.log(label, status);
   }
-  const ws = async key => (await pool.query('SELECT workspace_id FROM workspaces WHERE legacy_workspace_key=$1',[key])).rows[0].workspace_id;
+  const ws = async key => (await pool.query('SELECT ws_id AS workspace_id FROM workspaces WHERE ws_legacy_workspace_key=$1',[key])).rows[0].workspace_id;
   await check('A approved',a,reviewer,200,{company:'A',workspaceId:await ws('A'),tagId:reviewer});
   await check('B positive control',b,other,200,{company:'B',workspaceId:await ws('B'),tagId:other});
+  const sample='sample-document';
+  for(const [method,route] of [
+    ['GET',path],['GET','/flowdoc/v1/templates'],['GET','/flowdoc/v1/templates/'+sample],
+    ['GET','/flowdoc/v1/templates/'+sample+'/versions'],['GET','/flowdoc/v1/templates/'+sample+'/schema'],
+    ['POST','/flowdoc/v1/templates/'+sample+'/render']
+  ]){
+    const res=await fetch(url+route+'?workspaceId='+await ws('B'),{method,
+      headers:{authorization:'Bearer '+a,'x-flowdoc-tag':reviewer,...(method==='POST'?{'content-type':'application/json'}:{})},
+      ...(method==='POST'?{body:JSON.stringify({data:{}})}:{})});
+    assert.equal(res.status,403,method+' '+route);
+    assert.deepEqual(await res.json(),{code:'TAG_NOT_ALLOWED'});
+  }
   await check('A using B tag',a,other,403);
   await check('A unassigned tag',a,viewer,403);
   await check('unknown tag',a,randomUUID(),403);

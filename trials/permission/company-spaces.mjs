@@ -34,7 +34,7 @@ export function registerCompanySpaces(app, pool) {
       await c.query("INSERT INTO perm_tag_actions VALUES ($1,'viewer','view')",[company]);
       if(!scoped)await c.query("INSERT INTO perm_company_member_tags VALUES ($1,$2,'viewer')",args);
       await c.query("INSERT INTO perm_company_tag_managers VALUES ($1,$2,'viewer')",args);
-      const {rows:[workspace]}=await c.query('SELECT workspace_id FROM workspaces WHERE legacy_workspace_key=$1',[company]);
+      const {rows:[workspace]}=await c.query('SELECT ws_id AS workspace_id FROM workspaces WHERE ws_legacy_workspace_key=$1',[company]);
       return {company,workspaceId:workspace.workspace_id};
     });
     return typeof result==='number'?reply.code(result).send():reply.code(201).send(result);
@@ -190,7 +190,7 @@ export async function listWorkspaces(pool,digest,scoped) {
         WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL
         UNION SELECT company FROM sources
       )
-      SELECT c.company,w.workspace_id AS "workspaceId",w.display_name AS "displayName", (EXISTS (SELECT FROM sources WHERE company=c.company AND action='docs.read')
+      SELECT c.company,w.ws_id AS "workspaceId",w.ws_display_name AS "displayName", (EXISTS (SELECT FROM sources WHERE company=c.company AND action='docs.read')
         OR EXISTS (SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id)
           JOIN perm_web_accounts w USING(account_id) WHERE o.company=c.company AND w.key_digest=$1
           AND m.accepted_at IS NOT NULL)) AS "canReadGuide",
@@ -200,8 +200,8 @@ export async function listWorkspaces(pool,digest,scoped) {
         ARRAY(SELECT DISTINCT action FROM sources WHERE company=c.company ORDER BY action) AS actions,
         ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
               FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
-      FROM companies c JOIN workspaces w ON w.legacy_workspace_key=c.company ORDER BY w.display_name,c.company`, [digest]);
-    const {rows:[person]}=await pool.query('SELECT w.workspace_id FROM workspaces w JOIN perm_web_accounts a ON a.account_id=w.personal_account_id WHERE a.key_digest=$1',[digest]);
+      FROM companies c JOIN workspaces w ON w.ws_legacy_workspace_key=c.company ORDER BY w.ws_display_name,c.company`, [digest]);
+    const {rows:[person]}=await pool.query('SELECT w.ws_id AS workspace_id FROM workspaces w JOIN perm_web_accounts a ON a.account_id=w.ws_personal_account_id WHERE a.key_digest=$1',[digest]);
     return {items:[...(person?[{kind:'personal',workspaceId:person.workspace_id}]:[]),
       ...rows.map(row => ({kind:'company',...row}))]};
   }

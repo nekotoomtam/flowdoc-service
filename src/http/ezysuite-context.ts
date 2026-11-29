@@ -184,8 +184,8 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
       const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.action='render') ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
       const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
-        SELECT k.company, w.workspace_id,w.display_name,g.tag_id ${projection}
-        FROM ezysuite_keys k JOIN workspaces w ON w.workspace_id=k.workspace_id
+        SELECT k.company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.tag_id ${projection}
+        FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.workspace_id
         LEFT JOIN ezysuite_key_tags g
           ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
         WHERE k.digest = $1

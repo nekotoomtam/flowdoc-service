@@ -38,5 +38,11 @@ export async function migrate(pool:Pool,location=directory):Promise<Result<{appl
    if(done.includes('017_font_references_jobs.sql'))await backfillLegacyFontReferences(client);
    return done;
   });return {ok:true,value:{applied},warnings:[]};
- }catch(error){return failure((error as {code?:string})?.code==='FD020'?new OperationError('LEGACY_MODEL_DATA','migration','Legacy data requires explicit conversion into a new model20 namespace'):error);}
+ }catch(error){
+  const code=(error as {code?:string})?.code;
+  if(code==='FD020')return failure(new OperationError('LEGACY_MODEL_DATA','migration','Legacy data requires explicit conversion into a new model20 namespace'));
+  if(code==='FW001')return failure(new OperationError('LEGACY_WORKSPACE_OWNER_UNRESOLVED','migration','A legacy owner has no matching workspace'));
+  if(code==='FW002')return failure(new OperationError('LEGACY_WORKSPACE_A_UNAVAILABLE','migration','Company A workspace is unavailable for legacy adoption'));
+  return failure(error);
+ }
 }

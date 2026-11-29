@@ -5,11 +5,11 @@ DECLARE member_id uuid; private_ws text; personal_id uuid; company_id uuid; prob
 BEGIN
   SELECT account_id INTO STRICT member_id FROM perm_web_accounts WHERE login='May';
   private_ws='personal:'||member_id;
-  SELECT workspace_id INTO STRICT personal_id FROM workspaces WHERE personal_account_id=member_id;
+  SELECT ws_id INTO STRICT personal_id FROM workspaces WHERE ws_personal_account_id=member_id;
   IF NOT EXISTS(SELECT FROM workspace_members WHERE workspace_id=personal_id AND account_id=member_id AND accepted_at IS NOT NULL) THEN RAISE EXCEPTION 'Missing personal membership'; END IF;
   IF EXISTS(SELECT FROM perm_company_access WHERE company=private_ws) THEN RAISE EXCEPTION 'Personal listed as company'; END IF;
   INSERT INTO perm_company_spaces VALUES(probe);
-  SELECT workspace_id INTO STRICT company_id FROM workspaces WHERE legacy_workspace_key=probe;
+  SELECT ws_id INTO STRICT company_id FROM workspaces WHERE ws_legacy_workspace_key=probe;
   INSERT INTO perm_company_access(company,account_id,invited_by) VALUES(probe,member_id,member_id)
     ON CONFLICT(company,account_id) DO NOTHING;
   IF NOT EXISTS(SELECT FROM workspace_members WHERE workspace_id=company_id AND account_id=member_id AND accepted_at IS NULL) THEN RAISE EXCEPTION 'Missing invitation'; END IF;
