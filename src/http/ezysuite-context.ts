@@ -42,24 +42,54 @@ const listSchema = {
   }}
 };
 
-// The grant and its current per-document bindings must be read in the same snapshot.
-const listProjection = `, ARRAY(
-  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
-    'canRead',bool_or(b.action IN ('read','edit')), 'canViewVersions',bool_or(b.action='versions'))
-  FROM perm_tags p
+const detailSchema = {
+  ...contextSchema,
+  tags: listSchema.tags,
+  operationId: 'getTemplate',
+  summary: 'ดูรายละเอียดโครงเอกสาร',
+  description: 'นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)',
+  params: {type: 'object', required: ['templateId'], properties: {templateId: {
+    type: 'string', description: 'รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร'}}},
+  response: {...contextSchema.response,
+    200: {description: 'รายละเอียดโครงที่เปิดอ่านได้', type: 'object',
+      required: ['templateId','docKey','name','draftRevision'],
+      properties: {templateId: {type:'string'}, docKey: {type:'string'}, name: {type:'string'}, draftRevision: {type:'integer', minimum:0}},
+      example: {templateId:'3918cf27-f39a-4988-94d8-813300214abe', docKey:'delivery-note', name:'ใบส่งของ', draftRevision:1}},
+    403: {description:'แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้', type:'object', required:['code'],
+      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_READ_DENIED']}}},
+    404: errorResponse('ไม่พบโครงในขอบเขตของแท็ก', 'TEMPLATE_NOT_FOUND')
+  }
+};
+
+const scopedDocuments = `  FROM perm_tags p
   JOIN scope_bindings b ON (b.company,b.issuer,b.tag)=(p.provider,p.provider,p.tag)
   JOIN scope_actions a ON a.action=b.action
   JOIN perm_tag_actions granted ON (granted.provider,granted.tag,granted.action)=(p.provider,p.tag,a.legacy_action)
   JOIN scope_allowed_docs d ON (d.id,d.company)=(b.scope_id,b.company)
   JOIN perm_owners o ON (o.customer,o.template_id)=(d.company,d.template_id) AND o.trashed_at IS NULL
   JOIN templates t ON t.id=o.template_id
-  WHERE (p.provider,p.public_id)=(k.company,g.tag_id)
+  WHERE (p.provider,p.public_id)=(k.company,g.tag_id)`;
+
+// The grant and its current per-document bindings must be read in the same snapshot.
+const listProjection = `, ARRAY(
+  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
+    'canRead',bool_or(b.action IN ('read','edit')), 'canViewVersions',bool_or(b.action='versions'))
+  ${scopedDocuments}
   GROUP BY t.id,t.doc_key,t.name HAVING bool_or(b.action='list')
   ORDER BY t.name,t.id
 ) AS items`;
 
+const detailProjection = `, (
+  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
+    'draftRevision',COALESCE((SELECT revision FROM template_current WHERE template_id=t.id),0),
+    'readable',bool_or(b.action IN ('read','edit')))
+  ${scopedDocuments}
+    AND t.id=$3 AND b.action IN ('list','read','edit')
+  GROUP BY t.id,t.doc_key,t.name
+) AS detail`;
+
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  function handler(list: boolean) {
+  function handler(operation: 'context' | 'list' | 'detail') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -72,20 +102,30 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
       const validTag = tag !== undefined && uuid.test(tag);
 
       // Resolve the key and its current allowlist in the same database snapshot.
-      const result = await pool.query<{company: string; tag_id: string | null; items?: unknown[]}>(`
-        SELECT k.company, g.tag_id ${list ? listProjection : ''}
+      const values = [digest, validTag ? tag : null];
+      if (operation === 'detail') values.push((request.params as {templateId:string}).templateId);
+      const projection = {context: '', list: listProjection, detail: detailProjection}[operation];
+      const result = await pool.query<{company: string; tag_id: string | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+        SELECT k.company, g.tag_id ${projection}
         FROM ezysuite_keys k
         LEFT JOIN ezysuite_key_tags g
           ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
         WHERE k.digest = $1
-      `, [digest, validTag ? tag : null]);
+      `, values);
       const context = result.rows[0];
       if (!context) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
       if (!validTag) return reply.code(400).send({code: 'INVALID_TAG_HEADER'});
       if (!context.tag_id) return reply.code(403).send({code: 'TAG_NOT_ALLOWED'});
-      return list ? {items: context.items} : {company: context.company, tagId: context.tag_id};
+      if (operation === 'detail') {
+        if (!context.detail) return reply.code(404).send({code:'TEMPLATE_NOT_FOUND'});
+        const {readable, ...document} = context.detail;
+        if (!readable) return reply.code(403).send({code:'TEMPLATE_READ_DENIED'});
+        return document;
+      }
+      return operation === 'list' ? {items: context.items} : {company: context.company, tagId: context.tag_id};
     };
   }
-  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler(false));
-  app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler(true));
+  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler('context'));
+  app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler('list'));
+  app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
 }

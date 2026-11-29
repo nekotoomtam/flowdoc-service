@@ -293,6 +293,174 @@
           }
         }
       }
+    },
+    "/flowdoc/v1/templates/{templateId}": {
+      "get": {
+        "operationId": "getTemplate",
+        "summary": "ดูรายละเอียดโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "รายละเอียดโครงที่เปิดอ่านได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รายละเอียดโครงที่เปิดอ่านได้",
+                  "type": "object",
+                  "required": [
+                    "templateId",
+                    "docKey",
+                    "name",
+                    "draftRevision"
+                  ],
+                  "properties": {
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "docKey": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "draftRevision": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "example": {
+                    "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                    "docKey": "delivery-note",
+                    "name": "ใบส่งของ",
+                    "draftRevision": 1
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_READ_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

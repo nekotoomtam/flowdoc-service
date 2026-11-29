@@ -52,7 +52,9 @@ export function registerScopeEditor(app,pool,cleanName){
     return reply.code(result).send();
   });
   app.put(path,async(req,reply)=>{
-    const {company}=req.params,{name,create,revision:expected,rules}=req.body??{},tag=cleanName(name);
+    const {company}=req.params,{name,create,revision:expected,rules}=req.body??{};
+    // Edits identify an existing tag by its stored name. Only creation names a new tag.
+    const tag=create ? cleanName(name) : (typeof name==='string' ? name : '');
     if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||!(rules.length===actions.length||rules.length===actions.length+1&&rules.some(r=>r?.action==='create'))||
        rules.some(r=>r?.action==='create'&&r.docs?.length)||
        !actions.every(a=>rules.some(r=>r?.action===a))||rules.some(r=>typeof r.all!=='boolean'||!Array.isArray(r.docs)||

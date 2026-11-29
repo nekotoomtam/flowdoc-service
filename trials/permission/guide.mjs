@@ -67,13 +67,14 @@ export function registerGuide(app,pool,origin) {
         }).join('');
         const url = new URL(path, origin);
         for(const p of params.filter(p=>p.in==='query' && p.required)) url.searchParams.set(p.name,p.example??p.schema?.example??'<value>');
+        const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');
         const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
         const content=Object.entries(op.requestBody?.content??{})[0];
         if(content)headers.push('Content-Type: '+content[0]);
-        const command=['curl','-X',method,JSON.stringify(url.href),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary','"@request-body"']:[])].join(' ');
+        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary','"@request-body"']:[])].join(' ');
         const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
         body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><p>'+escape(op.description)+'</p>'
-          +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(url.href)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
+          +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(requestUrl)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
           +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
           +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="'+prefix+'command">'+escape(command)+'</pre></div>'
           +'<h2>ข้อมูลที่ต้องส่ง</h2>'+authHeaders.map(()=>'<div class="row"><code>Authorization</code>ใส่ Bearer ตามด้วยกุญแจของระบบลูกค้าที่ผู้ดูแลออกให้</div>').join('')+fields
