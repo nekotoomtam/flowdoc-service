@@ -31,3 +31,10 @@ it('resolves a baseline only for the matching consumer and rejects stale changes
  expect(await switchTo(6,6,5)).toBe('updated');
  expect(await documentBaseline(db.pool,fixture.templateId,consumer)).toEqual({pinned:5,versions:[6,5]});
 });
+
+it('stores baseline values under the columns prefixed for their owning table',async()=>{
+ const cols=(await db.pool.query(`SELECT column_name FROM information_schema.columns
+  WHERE table_schema=current_schema() AND table_name='document_baselines'
+  ORDER BY ordinal_position`)).rows.map(row=>row.column_name);
+ expect(cols).toEqual(['db_owner_key','db_principal_id','db_template_id','db_version']);
+});

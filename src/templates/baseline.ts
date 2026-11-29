@@ -10,9 +10,9 @@ export function companyConsumer(company:string){
 
 export async function documentBaseline(db:Pool|PoolClient,id:string,consumer:DocumentConsumer){
  const rows=await db.query<{version:number;pinned:boolean}>(`
-   SELECT v.version,b.version IS NOT NULL AS pinned
+   SELECT v.version,b.db_version IS NOT NULL AS pinned
    FROM template_versions v LEFT JOIN document_baselines b
-     ON b.template_id=v.template_id AND b.version=v.version AND b.owner_key=$2 AND b.principal_id=$3
+     ON b.db_template_id=v.template_id AND b.db_version=v.version AND b.db_owner_key=$2 AND b.db_principal_id=$3
    WHERE v.template_id=$1 ORDER BY v.version DESC`,[id,consumer.ownerKey,consumer.principalId]);
  return {pinned:rows.rows.find(row=>row.pinned)?.version??null,versions:rows.rows.map(row=>row.version)};
 }
@@ -28,8 +28,8 @@ export async function setDocumentBaselineInTransaction(client:PoolClient,id:stri
    const state=await documentBaseline(client,id,consumer);
    if(state.pinned!==expected.pinned || state.versions[0]!==expected.latest)return 'stale';
    if(!state.versions.includes(target))return 'invalid';
-   await client.query(`INSERT INTO document_baselines(owner_key,principal_id,template_id,version) VALUES ($1,$2,$3,$4)
-     ON CONFLICT(owner_key,principal_id,template_id) DO UPDATE SET version=EXCLUDED.version`,
+   await client.query(`INSERT INTO document_baselines(db_owner_key,db_principal_id,db_template_id,db_version) VALUES ($1,$2,$3,$4)
+     ON CONFLICT(db_owner_key,db_principal_id,db_template_id) DO UPDATE SET db_version=EXCLUDED.db_version`,
      [consumer.ownerKey,consumer.principalId,id,target]);
    return 'updated';
 }

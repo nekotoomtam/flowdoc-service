@@ -31,7 +31,7 @@ export async function loadTemplate(pool:Pool,docKey:string,version?:number,consu
   const found=await pool.query<{id:string|null;definition_json:unknown;fingerprint:string}>(`SELECT v.id,v.definition_json,v.fingerprint FROM templates t LEFT JOIN LATERAL
    (SELECT v0.id,v0.definition_json,v0.fingerprint FROM template_versions v0
     WHERE v0.template_id=t.id AND v0.version=COALESCE($2::integer,
-      (SELECT b.version FROM document_baselines b WHERE b.template_id=t.id AND b.owner_key=$3 AND b.principal_id=$4),v0.version)
+      (SELECT b.db_version FROM document_baselines b WHERE b.db_template_id=t.id AND b.db_owner_key=$3 AND b.db_principal_id=$4),v0.version)
     ORDER BY v0.version DESC LIMIT 1) v ON true WHERE t.doc_key=$1`,[docKey,version??null,consumer?.ownerKey??null,consumer?.principalId??null]);
   if(!found.rows.length)throw new OperationError('TEMPLATE_NOT_FOUND','docKey','Template not found');
   const row=found.rows[0]!;if(!row.id)throw new OperationError('VERSION_NOT_FOUND','version','Template version not found');
