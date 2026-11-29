@@ -17,6 +17,6 @@ try{
  const pdf=ok(await renderPinnedJob(ok(prepareGeneration(template,input)),template.definition));
  const files=await createPdfFiles('/app/output');await files.writePdf(running.jobId,Buffer.from('%PDF-orphan'));await utimes('/app/output/'+running.jobId+'.pdf',new Date(0),new Date(0));const output=await files.writePdf(succeeded.jobId,pdf.bytes);
  await pool.query("UPDATE generation_jobs SET status='succeeded',finished_at=now() WHERE id=$1",[succeeded.jobId]);
- await pool.query("INSERT INTO document_outputs(id,job_id,path,media_type,byte_size,retain) VALUES(uuidv7(),$1,$2,'application/pdf',$3,true)",[succeeded.jobId,output.path,output.byteSize]);
+ await pool.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain) VALUES(uuidv7(),$1,$2,'application/pdf',$3,true)",[succeeded.jobId,output.path,output.byteSize]);
  console.log(JSON.stringify({queued:queued.jobId,running:running.jobId,succeeded:succeeded.jobId}));
 }finally{await pool.end();}

@@ -19,8 +19,8 @@ try {
     'SELECT public_id FROM perm_tags WHERE provider=$1 AND tag=$2', [company,name])).rows[0].public_id;
   const a = key(), b = key();
   const reviewer = await tagId('A','reviewer'), viewer = await tagId('A','viewer'), other = await tagId('B','reviewer');
-  await pool.query('INSERT INTO ezysuite_keys(digest,company) VALUES ($1,$2), ($3,$4)', [digest(a),'A',digest(b),'B']);
-  const grant = (company, token, tag) => pool.query('INSERT INTO ezysuite_key_tags VALUES ($1,$2,$3)', [company,digest(token),tag]);
+  await pool.query('INSERT INTO ezysuite_keys(ek_digest,ek_company) VALUES ($1,$2), ($3,$4)', [digest(a),'A',digest(b),'B']);
+  const grant = (company, token, tag) => pool.query('INSERT INTO ezysuite_key_tags(ekt_company,ekt_digest,ekt_tag_id) VALUES ($1,$2,$3)', [company,digest(token),tag]);
   await grant('A', a, reviewer);
   await grant('B', b, other);
   await assert.rejects(grant('A',a,other), {code:'23503'});
@@ -65,7 +65,7 @@ try {
   await check('multiple tags',a,reviewer+','+other,400);
   await check('UUID only',null,reviewer,401);
   await check('unknown key',key(),reviewer,401);
-  await pool.query('DELETE FROM ezysuite_key_tags WHERE digest=$1',[digest(a)]);
+  await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(a)]);
   await check('revoked grant',a,reviewer,403);
   await pool.query("DELETE FROM perm_tags WHERE provider='B' AND tag='reviewer'");
   await check('deleted tag',b,other,403);

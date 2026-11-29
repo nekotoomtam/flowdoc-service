@@ -42,8 +42,8 @@ export async function createTaskIntake(deps:Dependencies){
   const workspace=await files.workspace(id,false);
   try{await clearWorkspace(workspace);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')retry=true;}
   let actual=0;try{actual=await workspaceSize(workspace);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}for(const key of await files.names(id))actual+=await files.size(key);
-  const outputs=(await pool.query('SELECT o.id,o.path FROM document_outputs o JOIN generation_jobs j ON j.id=o.job_id WHERE j.task_id=$1 AND o.deleted_at IS NULL',[id])).rows;
-  for(const out of outputs){const name=out.path.split(/[\\/]/).at(-1);if(!await files.size(id+'/output/'+name))await pool.query("UPDATE document_outputs SET availability='expired',deleted_at=clock_timestamp() WHERE id=$1",[out.id]);}
+  const outputs=(await pool.query('SELECT o.do_id AS id,o.do_path AS path FROM document_outputs o JOIN generation_jobs j ON j.id=o.do_job_id WHERE j.task_id=$1 AND o.do_deleted_at IS NULL',[id])).rows;
+  for(const out of outputs){const name=out.path.split(/[\\/]/).at(-1);if(!await files.size(id+'/output/'+name))await pool.query("UPDATE document_outputs SET do_availability='expired',do_deleted_at=clock_timestamp() WHERE do_id=$1",[out.id]);}
   // A missing file also becomes a tombstone; file disappearance never implies send success.
   for(const f of all)if(f.storage_key&&!(await files.size(f.storage_key))&&!keep.has(f.storage_key))await pool.query("UPDATE task_files SET state='deleted',storage_key=NULL,stored_bytes=0,deleted_at=clock_timestamp(),updated_at=now() WHERE id=$1",[f.id]);
   if(!actual&&!retry)try{if(!await files.removeEmptyDirectories(id))retry=true;}catch{retry=true;}

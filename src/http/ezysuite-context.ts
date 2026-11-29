@@ -136,7 +136,7 @@ const scopedDocuments = `  FROM perm_tags p
   JOIN scope_allowed_docs d ON (d.id,d.company)=(b.scope_id,b.company)
   JOIN perm_owners o ON (o.customer,o.template_id)=(d.company,d.template_id) AND o.trashed_at IS NULL
   JOIN templates t ON t.id=o.template_id
-  WHERE (p.provider,p.public_id)=(k.company,g.tag_id)`;
+  WHERE (p.provider,p.public_id)=(k.ek_company,g.ekt_tag_id)`;
 
 // The grant and its current per-document bindings must be read in the same snapshot.
 const listProjection = `, ARRAY(
@@ -184,11 +184,11 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
       const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.action='render') ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
       const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
-        SELECT k.company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.tag_id ${projection}
-        FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.workspace_id
+        SELECT k.ek_company AS company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.ekt_tag_id AS tag_id ${projection}
+        FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.ek_workspace_id
         LEFT JOIN ezysuite_key_tags g
-          ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
-        WHERE k.digest = $1
+          ON g.ekt_company = k.ek_company AND g.ekt_digest = k.ek_digest AND g.ekt_tag_id = $2
+        WHERE k.ek_digest = $1
       `, values);
       // Keep permissions, published versions and the company's pin in one read snapshot.
       function fail(status:number, code:string) {

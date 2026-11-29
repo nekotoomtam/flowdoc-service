@@ -25,9 +25,9 @@ it('processes serially, keeps status responsive, survives render error, rejects 
 it('storage and metadata failures fail the job without publishing partial output',async()=>{
  for(const kind of ['write','metadata']){
   const receipt=unwrap(await submitJob(pool,input));
-  if(kind==='metadata')await pool.query("ALTER TABLE document_outputs ADD CONSTRAINT r4_reject CHECK (byte_size<>17)");
+  if(kind==='metadata')await pool.query("ALTER TABLE document_outputs ADD CONSTRAINT r4_reject CHECK (do_byte_size<>17)");
   const processor=await api.startProcessor({pool,policy:{retain:false,ttlHours:24,tempHours:24},files:{writePdf:async id=>{if(kind==='write')throw Error('disk path secret');return {path:id+'.pdf',byteSize:17};}},render:async()=>({ok:true,value:{bytes:Buffer.from('%PDF'),mediaType:'application/pdf',pageCount:1},warnings:[]}),pollMs:5});
-  try{let view;for(let n=0;n<100;n++){view=unwrap(await getJob(pool,receipt.jobId));if(view.status==='failed')break;await new Promise(r=>setTimeout(r,10));}expect(view.status).toBe('failed');expect((await pool.query('SELECT 1 FROM document_outputs WHERE job_id=$1',[receipt.jobId])).rowCount).toBe(0);}
+  try{let view;for(let n=0;n<100;n++){view=unwrap(await getJob(pool,receipt.jobId));if(view.status==='failed')break;await new Promise(r=>setTimeout(r,10));}expect(view.status).toBe('failed');expect((await pool.query('SELECT 1 FROM document_outputs WHERE do_job_id=$1',[receipt.jobId])).rowCount).toBe(0);}
   finally{await processor.stop();if(kind==='metadata')await pool.query('ALTER TABLE document_outputs DROP CONSTRAINT r4_reject');}
  }
 });
@@ -35,6 +35,6 @@ it('uncertain commit does not overwrite a successful job; lost lock stops readin
  const receipt=unwrap(await submitJob(pool,input));let ambiguous=true,lock;
  const wrapped={query:(...args)=>pool.query(...args),connect:async()=>{const client=await pool.connect();if(!lock)lock=client;return new Proxy(client,{get(target,key){if(key==='query')return async(...args)=>{const result=await target.query(...args);if(args[0]==='COMMIT'&&ambiguous){ambiguous=false;throw Error('ack lost after commit');}return result;};const value=target[key];return typeof value==='function'?value.bind(target):value;}});}};
  const processor=await api.startProcessor({pool:wrapped,files:{writePdf:async id=>({path:id+'.pdf',byteSize:4})},policy:{retain:false,ttlHours:24,tempHours:24},render:async()=>({ok:true,value:{bytes:Buffer.from('%PDF'),mediaType:'application/pdf'},warnings:[]}),pollMs:5});
- try{let view;for(let n=0;n<100;n++){view=unwrap(await getJob(pool,receipt.jobId));if(view.status==='succeeded')break;await new Promise(r=>setTimeout(r,10));}expect(view.status).toBe('succeeded');expect((await pool.query('SELECT 1 FROM document_outputs WHERE job_id=$1',[receipt.jobId])).rowCount).toBe(1);lock.emit('error',Error('connection lost'));expect(processor.isReady()).toBe(false);}
+ try{let view;for(let n=0;n<100;n++){view=unwrap(await getJob(pool,receipt.jobId));if(view.status==='succeeded')break;await new Promise(r=>setTimeout(r,10));}expect(view.status).toBe('succeeded');expect((await pool.query('SELECT 1 FROM document_outputs WHERE do_job_id=$1',[receipt.jobId])).rowCount).toBe(1);lock.emit('error',Error('connection lost'));expect(processor.isReady()).toBe(false);}
  finally{await processor.stop();}
 });

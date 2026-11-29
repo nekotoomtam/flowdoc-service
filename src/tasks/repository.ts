@@ -28,7 +28,7 @@ export function taskRepository(pool:Pool,policy:TaskPolicy,freeBytes:()=>Promise
   await capacity(c,target-held,p);if(target>held)await c.query('UPDATE task_resource_reservations SET storage_held_bytes=$2,updated_at=now() WHERE task_id=$1',[r.id,target]);return target;
  }
  async function finishLocked(c:PoolClient,r:any,reason:string,facts:Record<string,unknown>={}){const id=r.id;
-   const observed=(await c.query('SELECT j.status,o.byte_size,o.page_count,o.sha256,o.output_format,o.media_type FROM generation_jobs j LEFT JOIN document_outputs o ON o.job_id=j.id WHERE j.task_id=$1',[id])).rows[0];
+   const observed=(await c.query('SELECT j.status,o.do_byte_size AS byte_size,o.do_page_count AS page_count,o.do_sha256 AS sha256,o.do_output_format AS output_format,o.do_media_type AS media_type FROM generation_jobs j LEFT JOIN document_outputs o ON o.do_job_id=j.id WHERE j.task_id=$1',[id])).rows[0];
    const status=r.due?'expired':'failed',code=r.due?'TASK_EXPIRED':reason;
    const n=(await c.query("UPDATE tasks SET status=$2,terminal_at=clock_timestamp(),terminal_reason=$3,lease_token=NULL,lease_expires_at=NULL,writer_pid=NULL,writer_host=NULL,cleanup_status='pending',state_version=state_version+1,updated_at=now() WHERE id=$1 RETURNING *",[id,status,code])).rows[0];
    await c.query("UPDATE generation_jobs SET status='failed',finished_at=clock_timestamp(),errors_json=$2 WHERE task_id=$1 AND status IN ('queued','running')",[id,JSON.stringify([{code,path:'task',message:'Task stopped'}])]);

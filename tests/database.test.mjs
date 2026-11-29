@@ -51,9 +51,9 @@ it('DB enforces immutable versions, stable identity, FK, output uniqueness and j
  const newVersion=unwrap(await loadTemplate(pool,t.docKey)).versionId;
  await expect(pool.query('UPDATE generation_jobs SET template_version_id=$1 WHERE id=$2',[newVersion,job])).rejects.toMatchObject({code:'55000'});
  await expect(pool.query("UPDATE generation_jobs SET original_input='{}' WHERE id=$1",[job])).rejects.toMatchObject({code:'55000'});
- await expect(pool.query('INSERT INTO document_outputs(id,job_id,path,media_type,byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),randomUUID(),'x.pdf','application/pdf',1])).rejects.toMatchObject({code:'23503'});
- await pool.query('INSERT INTO document_outputs(id,job_id,path,media_type,byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'sample.pdf','application/pdf',10]);
- await expect(pool.query('INSERT INTO document_outputs(id,job_id,path,media_type,byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'duplicate.pdf','application/pdf',10])).rejects.toMatchObject({code:'23505'});
+ await expect(pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),randomUUID(),'x.pdf','application/pdf',1])).rejects.toMatchObject({code:'23503'});
+ await pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'sample.pdf','application/pdf',10]);
+ await expect(pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'duplicate.pdf','application/pdf',10])).rejects.toMatchObject({code:'23505'});
  const bad=structuredClone(p);bad.template.version=2;
  await expect(pool.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input) VALUES($1,$2,$3,$4)',[randomUUID(),reg.versionId,JSON.stringify(input),JSON.stringify(bad)])).rejects.toMatchObject({code:'23514'});
 });

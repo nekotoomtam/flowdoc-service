@@ -40,7 +40,7 @@ it('recovers a killed processor without rerunning its interrupted job or losing 
   processor=await startProcessor({pool,files,policy,initialize:()=>uploads.recover(),pollMs:10});
   await until(async()=>ok(await getJob(pool,next.job.jobId)).status==='succeeded');
   expect(ok(await getJob(pool,first.job.jobId))).toMatchObject({status:'failed',errors:[{code:'PROCESS_INTERRUPTED'}],processing:{stage:'failed'}});
-  expect((await pool.query('SELECT job_id FROM document_outputs WHERE job_id=ANY($1::uuid[])',[[first.job.jobId,next.job.jobId]])).rows.map(r=>r.job_id)).toEqual([next.job.jobId]);
+  expect((await pool.query('SELECT do_job_id AS job_id FROM document_outputs WHERE do_job_id=ANY($1::uuid[])',[[first.job.jobId,next.job.jobId]])).rows.map(r=>r.job_id)).toEqual([next.job.jobId]);
   for(const item of keys)expect(await resources.exists(item.storage_key,3)).toBe(true);
   expect(processor.isReady()).toBe(true);
  }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}await processor?.stop();}
@@ -48,7 +48,7 @@ it('recovers a killed processor without rerunning its interrupted job or losing 
 it('a real renderer timeout fails only that job and cleans temporary output before the next succeeds',async()=>{
  const first=ok(await submitJob(pool,input)),next=ok(await submitJob(pool,input)),temp=join(root,'render');let count=0;
  const processor=await startProcessor({pool,files,policy,initialize:()=>cleanupRenderTemps(temp),render:(p,t,s,images)=>renderPinnedJob(p,t,s,++count===1?1:120000,52428800,temp,images),pollMs:10});
- try{await until(async()=>ok(await getJob(pool,next.jobId)).status==='succeeded');expect(ok(await getJob(pool,first.jobId))).toMatchObject({status:'failed',errors:[{code:'RENDER_FAILED'}]});expect((await pool.query('SELECT id FROM document_outputs WHERE job_id=$1',[first.jobId])).rowCount).toBe(0);expect(await readdir(temp)).toEqual([]);expect(count).toBe(2);}finally{await processor.stop();}
+ try{await until(async()=>ok(await getJob(pool,next.jobId)).status==='succeeded');expect(ok(await getJob(pool,first.jobId))).toMatchObject({status:'failed',errors:[{code:'RENDER_FAILED'}]});expect((await pool.query('SELECT do_id AS id FROM document_outputs WHERE do_job_id=$1',[first.jobId])).rowCount).toBe(0);expect(await readdir(temp)).toEqual([]);expect(count).toBe(2);}finally{await processor.stop();}
 },30000);
 it('actual coordinator connection loss closes admission and health without consuming a slot',async()=>{
  let lockPid;

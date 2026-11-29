@@ -40,7 +40,7 @@ export async function startProcessor(deps:Dependencies){
     try{await transaction(pool,async c=>{
      const updated=await c.query("UPDATE generation_jobs SET status='succeeded',finished_at=now() WHERE id=$1 AND status='running' RETURNING id",[job.id]);if(updated.rowCount!==1)throw Error('Job transition conflict');
      await c.query("UPDATE job_processing SET stage='complete',warnings_json=warnings_json||$2::jsonb,updated_at=now() WHERE job_id=$1",[job.id,JSON.stringify(result.warnings)]);
-     await c.query("INSERT INTO document_outputs(id,job_id,path,media_type,byte_size,retain,expires_at) VALUES(uuidv7(),$1,$2,'application/pdf',$3,$4 OR EXISTS(SELECT 1 FROM generation_jobs WHERE id=$1 AND preview_template_id IS NOT NULL),now()+($5 * interval '1 hour'))",[job.id,output.path,output.byteSize,deps.policy.retain,deps.policy.ttlHours]);
+     await c.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain,do_expires_at) VALUES(uuidv7(),$1,$2,'application/pdf',$3,$4 OR EXISTS(SELECT 1 FROM generation_jobs WHERE id=$1 AND preview_template_id IS NOT NULL),now()+($5 * interval '1 hour'))",[job.id,output.path,output.byteSize,deps.policy.retain,deps.policy.ttlHours]);
     });}finally{output.release?.();}
    }catch(e){if((e as any)?.code==='WORKER_STOP_UNCONFIRMED'){confirmed=false;lost();}await failJob(pool,job.id,[{code:'RENDER_FAILED',path:'job',message:'Document processing failed'}]);}
    }catch(e){if((e as any)?.code==='WORKER_STOP_UNCONFIRMED'){confirmed=false;lost();}throw e;}finally{if(confirmed)grant.release();}

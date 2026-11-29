@@ -17,7 +17,7 @@ try{
   const job=ok(await submitJob(pool,input));
   ok(await registerTemplate(pool,JSON.stringify(make('pinned',2))));
   // Metadata/FK persistence only; this row is not a rendered-PDF acceptance claim.
-  await pool.query("INSERT INTO document_outputs(id,job_id,path,media_type,byte_size) VALUES(uuidv7(),$1,'persistence-metadata-only.pdf','application/pdf',10)",[job.jobId]);
+  await pool.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES(uuidv7(),$1,'persistence-metadata-only.pdf','application/pdf',10)",[job.jobId]);
   console.log(JSON.stringify({status:'PASS',mode:'write',jobId:job.jobId}));
  }else{
  const v1=await loadTemplate(pool,'versions',1),v2=await loadTemplate(pool,'versions');assert.equal(v1.ok,true);assert.equal(v2.ok,true);assert.equal(v1.value.template.definition.version,1);assert.equal(v2.value.template.definition.version,2);

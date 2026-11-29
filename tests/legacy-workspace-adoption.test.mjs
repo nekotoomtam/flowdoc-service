@@ -9,13 +9,14 @@ import {migrate} from '../dist/db/migrate.js';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 
 const migration='033_adopt_legacy_workspaces.sql';
+const outputMigration='034_output_and_integration_columns.sql';
 
 async function withPreviousSchema(check){
  const db=isolatedDatabase();
  const directory=await mkdtemp(join(tmpdir(),'flowdoc-workspaces-032-'));
  await db.setup();
  try{
-  await cp('migrations',directory,{recursive:true,filter:file=>!file.endsWith(migration)});
+  await cp('migrations',directory,{recursive:true,filter:file=>!file.endsWith(migration)&&!file.endsWith(outputMigration)});
   expect((await migrate(db.pool,directory)).ok).toBe(true);
   await check(db.pool);
  }finally{
@@ -35,7 +36,7 @@ function insertUpload(db,key,principal=null){
 it('assigns legacy unowned templates and uploads to A only during migration',()=>withPreviousSchema(async db=>{
  await insertTemplate(db,'historic-template');
  await insertUpload(db,'historic-upload');
- expect(await migrate(db)).toMatchObject({ok:true,value:{applied:[migration]}});
+ expect(await migrate(db)).toMatchObject({ok:true,value:{applied:[migration,outputMigration]}});
  const {workspace_id:a}= (await db.query("SELECT ws_id AS workspace_id FROM workspaces WHERE ws_legacy_workspace_key='A' AND ws_kind='company'")).rows[0];
  expect((await db.query("SELECT workspace_id FROM templates WHERE id='historic-template'")).rows).toEqual([{workspace_id:a}]);
  expect((await db.query("SELECT workspace_id FROM upload_sessions WHERE request_key='historic-upload'")).rows).toEqual([{workspace_id:a}]);

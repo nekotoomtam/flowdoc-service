@@ -16,7 +16,7 @@ for(const format of ['pdf','docx'])for(const [label,extra,name] of [['override',
  expect(file.headers).toContain("filename*=UTF-8''"+encodeURIComponent(name+'.'+format));
  expect(file.bytes.subarray(0,format==='pdf'?5:2).toString()).toBe(format==='pdf'?'%PDF-':'PK');
  const id=all.toString().match(/"taskId":"([^"]+)"/)[1];
- const stored=(await f.pool.query('SELECT t.file_name,o.sha256,o.page_count FROM tasks t JOIN generation_jobs j ON j.task_id=t.id JOIN document_outputs o ON o.job_id=j.id WHERE t.id=$1',[id])).rows[0];
+ const stored=(await f.pool.query('SELECT t.file_name,o.do_sha256 AS sha256,o.do_page_count AS page_count FROM tasks t JOIN generation_jobs j ON j.task_id=t.id JOIN document_outputs o ON o.do_job_id=j.id WHERE t.id=$1',[id])).rows[0];
  expect(stored.file_name).toBe(name);expect(stored.sha256).toBe(createHash('sha256').update(file.bytes).digest('hex'));expect(format==='pdf'?Number(stored.page_count)>0:stored.page_count===null).toBe(true);
  const lookup=await fetch(url+'/documents',{method:'POST',headers:{authorization:auth,'content-type':'application/json'},body:JSON.stringify({taskId:id})});const status=await lookup.json();
  expect(status.task).toMatchObject({fileName:name,output:{fileName:name,outputFormat:format}});

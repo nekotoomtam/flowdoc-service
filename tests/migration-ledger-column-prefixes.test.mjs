@@ -9,6 +9,7 @@ import {isolatedDatabase} from './isolatedDatabase.mjs';
 
 const migration='032_prefixed_columns.sql';
 const adoption='033_adopt_legacy_workspaces.sql';
+const outputs='034_output_and_integration_columns.sql';
 
 it.each([false,true])('replays a prefixed migration ledger (existing=%s)',async existing=>{
  const db=isolatedDatabase();
@@ -18,7 +19,7 @@ it.each([false,true])('replays a prefixed migration ledger (existing=%s)',async 
   let previous=[],docKey;
   const consumer={ownerKey:'legacy-company',principalId:'test-pin'};
   if(existing){
-   await cp('migrations',oldMigrations,{recursive:true,filter:path=>!path.endsWith(migration)&&!path.endsWith(adoption)});
+   await cp('migrations',oldMigrations,{recursive:true,filter:path=>!path.endsWith(migration)&&!path.endsWith(adoption)&&!path.endsWith(outputs)});
    const old=await migrate(db.pool,oldMigrations);
    expect(old.ok).toBe(true);
    previous=(await db.pool.query('SELECT name,checksum,applied_at FROM schema_migrations ORDER BY name')).rows;
@@ -33,10 +34,10 @@ it.each([false,true])('replays a prefixed migration ledger (existing=%s)',async 
   }
   const upgraded=await migrate(db.pool);
   expect(upgraded.ok).toBe(true);
-  expect(upgraded.value.applied.slice(-2)).toEqual([migration,adoption]);
-  if(existing)expect(upgraded.value.applied).toEqual([migration,adoption]);
+  expect(upgraded.value.applied.slice(-3)).toEqual([migration,adoption,outputs]);
+  if(existing)expect(upgraded.value.applied).toEqual([migration,adoption,outputs]);
   const after=(await db.pool.query('SELECT sm_name AS name,sm_checksum AS checksum,sm_applied_at AS applied_at FROM schema_migrations ORDER BY sm_name')).rows;
-  expect(after).toHaveLength(33);
+  expect(after).toHaveLength(34);
   if(existing){
    expect(after.slice(0,31)).toEqual(previous);
    const pinned=await loadTemplate(db.pool,docKey,undefined,consumer);

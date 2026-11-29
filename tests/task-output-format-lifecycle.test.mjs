@@ -12,7 +12,7 @@ it('pins a separate trusted DOCX bound while retaining PDF and queue policy iden
 describe('real DOCX failure lifecycle',()=>{
  const f=fixture();beforeAll(()=>f.setup());beforeEach(()=>f.reset());afterAll(()=>f.close());
  async function noArtifact(id){
-  const rows=(await f.pool.query('SELECT o.* FROM document_outputs o JOIN generation_jobs j ON j.id=o.job_id WHERE j.task_id=$1 AND o.deleted_at IS NULL',[id])).rows;expect(rows).toHaveLength(0);
+  const rows=(await f.pool.query('SELECT o.do_id FROM document_outputs o JOIN generation_jobs j ON j.id=o.do_job_id WHERE j.task_id=$1 AND o.do_deleted_at IS NULL',[id])).rows;expect(rows).toHaveLength(0);
   const entries=await readdir(join(f.root,id,'output')).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
   expect(entries).toEqual([]);expect((await f.intake.inspect(auth,id)).outputFormat).toBe('docx');
   const stored=(await f.pool.query('SELECT role,stored_bytes FROM task_files WHERE task_id=$1 AND storage_key IS NOT NULL',[id])).rows,q=(await f.pool.query('SELECT storage_used_bytes FROM task_resource_reservations WHERE task_id=$1',[id])).rows[0];

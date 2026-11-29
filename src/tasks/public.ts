@@ -13,7 +13,7 @@ export async function taskSnapshot(pool:Pool,intake:Awaited<ReturnType<typeof cr
  if(!Number.isInteger(limit)||Number(limit)<1||Number(limit)>100)throw taskError('INVALID_REQUEST');
  const scope=createHash('sha256').update(i.ownerKey+'\0'+id).digest('hex');let after=0;
  if(cursor!==undefined){try{if(typeof cursor!=='string'||cursor.length>512)throw Error();const c=JSON.parse(Buffer.from(cursor,'base64url').toString());if(c.scope!==scope||!Number.isSafeInteger(c.after)||c.after<0)throw Error();after=c.after;}catch{throw taskError('INVALID_REQUEST');}}
- const job=(await pool.query('SELECT j.status,j.task_warning_count,p.warnings_json,o.byte_size,o.sha256,o.page_count,o.media_type FROM generation_jobs j LEFT JOIN job_processing p ON p.job_id=j.id LEFT JOIN document_outputs o ON o.job_id=j.id WHERE j.task_id=$1',[id])).rows[0];
+ const job=(await pool.query('SELECT j.status,j.task_warning_count,p.warnings_json,o.do_byte_size AS byte_size,o.do_sha256 AS sha256,o.do_page_count AS page_count,o.do_media_type AS media_type FROM generation_jobs j LEFT JOIN job_processing p ON p.job_id=j.id LEFT JOIN document_outputs o ON o.do_job_id=j.id WHERE j.task_id=$1',[id])).rows[0];
  const usage=r.terminal_at?(await pool.query('SELECT facts FROM task_usage WHERE task_id=$1 ORDER BY revision DESC LIMIT 1',[id])).rows[0]?.facts:undefined;
  const norm=r.normalization_summary,gen=r.generation_summary;
  const observed=(await pool.query("SELECT detail FROM task_events WHERE task_id=$1 AND event_type='preparation-finding' ORDER BY sequence DESC LIMIT 1",[id])).rows[0]?.detail;

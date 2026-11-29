@@ -181,7 +181,7 @@ export async function createTaskProcessing(deps: Dependencies) {
             if (!pdf)
                 throw taskError('RENDER_FAILED');
             generation = 'succeeded';
-            const output = (await pool.query('SELECT o.* FROM document_outputs o JOIN generation_jobs j ON j.id=o.job_id WHERE j.task_id=$1 AND o.deleted_at IS NULL', [id])).rows[0];
+            const output = (await pool.query('SELECT o.do_output_format AS output_format,o.do_media_type AS media_type,o.do_page_count AS page_count,o.do_sha256 AS sha256,o.do_byte_size AS byte_size FROM document_outputs o JOIN generation_jobs j ON j.id=o.do_job_id WHERE j.task_id=$1 AND o.do_deleted_at IS NULL', [id])).rows[0];
             if (!output || output.output_format !== row.output_format || output.media_type !== artifactSpec(row.output_format).mediaType || output.page_count !== pdf.receipt.pageCount || output.sha256 !== pdf.receipt.sha256 || Number(output.byte_size) !== pdf.receipt.byteLength)
                 throw taskError('STORAGE_IO');
             const snapshot=await taskSnapshot(pool,intake,request.authorization,id,undefined,10);
@@ -306,7 +306,7 @@ export async function createTaskProcessing(deps: Dependencies) {
                             if(r.status!=='processing'||r.stop_requested_at||r.lease_due||r.lease_token!==execution.leaseToken)throw taskError('WORKER_INTERRUPTED');
                             await c.query("UPDATE generation_jobs SET status='succeeded',finished_at=clock_timestamp(),task_warning_count=$2 WHERE id=$1",[job.id,receipt.warningCount]);
                             await c.query("INSERT INTO job_processing(job_id,stage,completed,total,warnings_json) VALUES($1,'complete',1,1,$2)",[job.id,JSON.stringify(receipt.warnings)]);
-                            await c.query("INSERT INTO document_outputs(id,job_id,path,media_type,byte_size,retain,expires_at,sha256,page_count,output_format) VALUES(uuidv7(),$1,$2,$3,$4,false,$5,$6,$7,$8)",[job.id,await files.path(receipt.output),receipt.mediaType,receipt.receipt.byteLength,r.expires_at,receipt.receipt.sha256,receipt.receipt.pageCount,row.output_format]);
+                            await c.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain,do_expires_at,do_sha256,do_page_count,do_output_format) VALUES(uuidv7(),$1,$2,$3,$4,false,$5,$6,$7,$8)",[job.id,await files.path(receipt.output),receipt.mediaType,receipt.receipt.byteLength,r.expires_at,receipt.receipt.sha256,receipt.receipt.pageCount,row.output_format]);
                             const n=(await c.query("UPDATE tasks SET status='sending',state_version=state_version+1,updated_at=now() WHERE id=$1 RETURNING *",[r.id])).rows[0];await repo.event(c,n,'sending',r.status);
                         });
                         execution.waitReason='send_slot';

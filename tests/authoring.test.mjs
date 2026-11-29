@@ -64,7 +64,7 @@ it('renders pinned preview identically to direct rendering, permits repeat downl
   const one=await call('GET','/authoring/previews/'+jobId+'/pdf'),two=await call('GET','/authoring/previews/'+jobId+'/pdf');
   expect(one.statusCode).toBe(200);expect(two.statusCode).toBe(200);expect(one.rawPayload.equals(two.rawPayload)).toBe(true);
   expect(one.rawPayload.equals(Buffer.from(direct.value.bytes))).toBe(true);
-  await pool.query("UPDATE document_outputs SET expires_at=now()-interval '1 second' WHERE job_id=$1",[jobId]);await outputs.cleanup();
+  await pool.query("UPDATE document_outputs SET do_expires_at=now()-interval '1 second' WHERE do_job_id=$1",[jobId]);await outputs.cleanup();
   expect((await call('GET','/authoring/previews/'+jobId+'/pdf')).statusCode).toBe(410);
   expect((await call('GET','/authoring/previews/'+jobId)).json().value.outputAvailable).toBe(false);
  }finally{await processor.stop();}

@@ -67,7 +67,7 @@ it('losing the sole leader stops both workers and fences their outputs and relea
  renderer=heldRenderer;await setup();const ids=[await input(1),await input(2)],calls=[await queue(ids[0]),await queue(ids[1])];let lock;
  const wrapped={query:(...a)=>pool.query(...a),connect:async()=>{const c=await pool.connect();lock??=c;return c;}};
  await start({pool:wrapped});await until(()=>entered.length===2);lock.emit('error',Error('leader lost'));expect(processor.isReady()).toBe(false);const results=await Promise.all(calls.map(c=>c.done));expect(results.map(r=>r.code)).toEqual(['WORKER_INTERRUPTED','WORKER_INTERRUPTED']);expect(live).toBe(0);expect(intake.queueSnapshot()).toMatchObject({workers:0,senders:0});
- expect((await pool.query('SELECT count(*) n FROM document_outputs o JOIN generation_jobs j ON j.id=o.job_id WHERE j.task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('0');expect((await pool.query('SELECT count(*) n FROM task_usage WHERE task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('2');
+ expect((await pool.query('SELECT count(*) n FROM document_outputs o JOIN generation_jobs j ON j.id=o.do_job_id WHERE j.task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('0');expect((await pool.query('SELECT count(*) n FROM task_usage WHERE task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('2');
 });
 it('holds scheduling during foreign-group quarantine and resumes safely without restarting the processor',async()=>{
  renderer=heldRenderer;await setup();const id=await input(0),{spawn}=await import('node:child_process'),{once}=await import('node:events'),{hostname}=await import('node:os');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});await once(child,'spawn');let closed=false;child.once('close',()=>closed=true);
