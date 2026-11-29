@@ -1,45 +1,53 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "FlowDoc EzySuite integration trial",
-    "version": "0.1.0-trial"
+    "title": "FlowDoc · EzySuite API",
+    "version": "0.1.0-trial",
+    "description": "คู่มือ API สำหรับเรียกจากระบบหลังบ้านของ EzySuite ในชุดทดลอง"
   },
   "components": {
     "securitySchemes": {
       "serviceToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Server-side company integration credential."
+        "description": "กุญแจของระบบลูกค้า ส่งผ่าน Authorization header"
       }
-    }
+    },
+    "schemas": {}
   },
   "paths": {
     "/flowdoc/v1/context": {
       "get": {
         "operationId": "getIntegrationContext",
-        "description": "Checks a single company key and current tag grant. No document action or user identity is asserted.",
+        "summary": "ตรวจสิทธิ์ใช้แท็กของบริษัท",
+        "tags": [
+          "สิทธิ์การเชื่อมต่อ"
+        ],
+        "description": "ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
         "security": [
           {
             "serviceToken": []
           }
         ],
-        "parameters": [
-          {
-            "in": "header",
-            "name": "X-FlowDoc-Tag",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
         "responses": {
           "200": {
-            "description": "Active grant for this company credential.",
+            "description": "กุญแจใช้แท็กนี้ได้",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "กุญแจใช้แท็กนี้ได้",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -60,10 +68,11 @@
             }
           },
           "400": {
-            "description": "A single UUID tag header is required.",
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -82,10 +91,11 @@
             }
           },
           "401": {
-            "description": "Invalid or missing company credential.",
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -104,10 +114,11 @@
             }
           },
           "403": {
-            "description": "Tag is unavailable to this credential.",
+            "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [

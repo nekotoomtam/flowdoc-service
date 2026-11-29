@@ -5,7 +5,7 @@ import {withRequestSignal} from './request-signal.js';
 import {createFontPreflightGate} from '../fonts/preflight-gate.js';
 import {rendererIdentity} from '../fonts/snapshot.js';
 import {readFileSync} from 'node:fs';
-import {registerEzySuiteContext} from './ezysuite-context.js';
+import {registerEzySuiteApi} from './ezysuite-api.js';
 import {registerDocuments,type Documents} from './documents.js';
 import {registerFontsAdmin,checkFontAdminAccess,type FontAdminAccess} from './fonts-admin.js';
 import {fontRoot} from '../fonts/snapshot.js';
@@ -31,7 +31,7 @@ export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean
  const maxOutstanding=validateMaxOutstanding(deps.maxOutstanding??DEFAULT_MAX_OUTSTANDING);
  const preflight=deps.preflight??createFontPreflightGate(deps.tasks?.intake.processingContext.resources),ready=()=>deps.isReady()&&preflight.isReady()&&(!deps.workerLauncher||deps.workerLauncher.isReady())&&(!deps.fontInspector||deps.fontInspector.isReady());
  const app=Fastify({logger:false,forceCloseConnections:true,bodyLimit:deps.bodyLimit??2097152});
- if(process.env.FLOWDOC_TRIAL_EZYSUITE_TAGS==='1')registerEzySuiteContext(app,deps.pool);
+ if(process.env.FLOWDOC_TRIAL_EZYSUITE_TAGS==='1')app.register(registerEzySuiteApi,{pool:deps.pool});
  if(deps.authoring)app.register(async routes=>registerAuthoring(routes,{pool:deps.pool,outputs:deps.outputs,isReady:ready,preflight,maxOutstanding,imagesEnabled:deps.imagesEnabled??false,access:deps.authoring!,documents:deps.tasks?{version:1,route:'/documents',input:'section-assets-multipart-v1',response:'task-v1',lookup:'exact-record-only',queue:deps.tasks.intake.queueCapability(),serviceVersion:JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8')).version,coreVersion:rendererIdentity.version,coreSha256:rendererIdentity.sha256}:null,...(deps.uploads?{uploads:deps.uploads}:{})}));
  app.addContentTypeParser('application/json',{parseAs:'string'},(_req,body,done)=>{
   const r=readGenerationJson(body as string);if(!r.ok){done(Object.assign(new Error('Invalid JSON'),{statusCode:400}));return;}

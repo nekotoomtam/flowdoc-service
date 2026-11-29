@@ -6,7 +6,6 @@ import {createServer} from '../../dist/http/server.js';
 
 const pool = new Pool({connectionString: process.env.PERMISSION_TRIAL_DATABASE_URL});
 const local = name => new URL(name, import.meta.url);
-const spec = JSON.parse(await readFile(local('./ezysuite.openapi.json'), 'utf8'));
 const path = '/flowdoc/v1/context';
 const app = createServer({pool, outputs: {}, isReady: () => true});
 const key = () => randomBytes(32).toString('base64url');
@@ -26,6 +25,9 @@ try {
   await grant('B', b, other);
   await assert.rejects(grant('A',a,other), {code:'23503'});
   const url = await app.listen({host:'127.0.0.1',port:0});
+  const spec = await (await fetch(url+'/flowdoc/v1/docs/json')).json();
+  assert.deepEqual(Object.keys(spec.paths), [path]);
+  assert.equal(spec.paths[path].get.operationId, 'getIntegrationContext');
   async function check(label, token, tag, status, expected) {
     const headers = {};
     if (token) headers.Authorization = 'Bearer '+token;

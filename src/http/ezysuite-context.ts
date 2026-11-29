@@ -4,8 +4,31 @@ import type {Pool} from 'pg';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function errorResponse(description: string, code: string) {
+  return {description, type: 'object', additionalProperties: false, required: ['code'],
+    properties: {code: {type: 'string', enum: [code]}}};
+}
+
+const contextSchema = {
+  operationId: 'getIntegrationContext',
+  tags: ['สิทธิ์การเชื่อมต่อ'],
+  summary: 'ตรวจสิทธิ์ใช้แท็กของบริษัท',
+  description: 'ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง',
+  security: [{serviceToken: []}],
+  headers: {type: 'object', required: ['x-flowdoc-tag'],
+    properties: {'x-flowdoc-tag': {type: 'string', format: 'uuid', description: 'UUID ของแท็กที่มอบให้กุญแจนี้'}}},
+  response: {
+    200: {description: 'กุญแจใช้แท็กนี้ได้', type: 'object', additionalProperties: false,
+      required: ['company', 'tagId'], properties: {company: {type: 'string'}, tagId: {type: 'string', format: 'uuid'}}},
+    400: errorResponse('ต้องส่ง UUID ของแท็กหนึ่งรายการ', 'INVALID_TAG_HEADER'),
+    401: errorResponse('ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า', 'INVALID_CREDENTIAL'),
+    403: errorResponse('กุญแจนี้ใช้แท็กที่ระบุไม่ได้', 'TAG_NOT_ALLOWED')
+  }
+};
+
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  app.get('/flowdoc/v1/context', async (request, reply) => {
+  // Authenticate before reporting malformed tag headers, including duplicate raw headers.
+  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const headers = request.raw.headersDistinct;
     const auth = headers.authorization;
