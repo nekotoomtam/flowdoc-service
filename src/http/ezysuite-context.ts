@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {FastifyInstance} from 'fastify';
+import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import type {Pool} from 'pg';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -26,31 +26,66 @@ const contextSchema = {
   }
 };
 
-export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  // Authenticate before reporting malformed tag headers, including duplicate raw headers.
-  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, async (request, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    const headers = request.raw.headersDistinct;
-    const auth = headers.authorization;
-    const token = auth?.length === 1 && /^Bearer ([A-Za-z0-9_-]{32,200})$/i.exec(auth[0] ?? '');
-    if (!token) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
-    const digest = createHash('sha256').update(token[1]!).digest('hex');
-    const tags = headers['x-flowdoc-tag'];
-    const tag = tags?.length === 1 ? tags[0] : undefined;
-    const validTag = tag !== undefined && uuid.test(tag);
+const listSchema = {
+  ...contextSchema,
+  operationId: 'listTemplates',
+  tags: ['โครงเอกสาร'],
+  summary: 'ดูรายการโครงเอกสาร',
+  description: 'แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ เมื่อแท็กใช้ได้แต่ไม่มีโครงที่ดูรายการได้ จะได้ 200 พร้อม items ว่าง สิทธิ์เปิดอ่านและดูรุ่นแสดงแยกสำหรับแต่ละใบ',
+  response: {...contextSchema.response, 200: {
+    description: 'รายการโครงที่แท็กเห็นได้', type: 'object', required: ['items'],
+    example: {items: [{templateId: '3918cf27-f39a-4988-94d8-813300214abe', docKey: 'delivery-note', name: 'ใบส่งของ', canRead: false, canViewVersions: false}]},
+    properties: {items: {type: 'array', items: {type: 'object',
+      required: ['templateId','docKey','name','canRead','canViewVersions'],
+      properties: {templateId: {type: 'string'}, docKey: {type: 'string'}, name: {type: 'string'},
+        canRead: {type: 'boolean'}, canViewVersions: {type: 'boolean'}}}}}
+  }}
+};
 
-    // Resolve the key and its current allowlist in the same database snapshot.
-    const result = await pool.query<{company: string; tag_id: string | null}>(`
-      SELECT k.company, g.tag_id
-      FROM ezysuite_keys k
-      LEFT JOIN ezysuite_key_tags g
-        ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
-      WHERE k.digest = $1
-    `, [digest, validTag ? tag : null]);
-    const context = result.rows[0];
-    if (!context) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
-    if (!validTag) return reply.code(400).send({code: 'INVALID_TAG_HEADER'});
-    if (!context.tag_id) return reply.code(403).send({code: 'TAG_NOT_ALLOWED'});
-    return {company: context.company, tagId: context.tag_id};
-  });
+// The grant and its current per-document bindings must be read in the same snapshot.
+const listProjection = `, ARRAY(
+  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
+    'canRead',bool_or(b.action IN ('read','edit')), 'canViewVersions',bool_or(b.action='versions'))
+  FROM perm_tags p
+  JOIN scope_bindings b ON (b.company,b.issuer,b.tag)=(p.provider,p.provider,p.tag)
+  JOIN scope_actions a ON a.action=b.action
+  JOIN perm_tag_actions granted ON (granted.provider,granted.tag,granted.action)=(p.provider,p.tag,a.legacy_action)
+  JOIN scope_allowed_docs d ON (d.id,d.company)=(b.scope_id,b.company)
+  JOIN perm_owners o ON (o.customer,o.template_id)=(d.company,d.template_id) AND o.trashed_at IS NULL
+  JOIN templates t ON t.id=o.template_id
+  WHERE (p.provider,p.public_id)=(k.company,g.tag_id)
+  GROUP BY t.id,t.doc_key,t.name HAVING bool_or(b.action='list')
+  ORDER BY t.name,t.id
+) AS items`;
+
+export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
+  function handler(list: boolean) {
+    return async (request: FastifyRequest, reply: FastifyReply) => {
+      reply.header('Cache-Control', 'no-store');
+      const headers = request.raw.headersDistinct;
+      const auth = headers.authorization;
+      const token = auth?.length === 1 && /^Bearer ([A-Za-z0-9_-]{32,200})$/i.exec(auth[0] ?? '');
+      if (!token) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
+      const digest = createHash('sha256').update(token[1]!).digest('hex');
+      const tags = headers['x-flowdoc-tag'];
+      const tag = tags?.length === 1 ? tags[0] : undefined;
+      const validTag = tag !== undefined && uuid.test(tag);
+
+      // Resolve the key and its current allowlist in the same database snapshot.
+      const result = await pool.query<{company: string; tag_id: string | null; items?: unknown[]}>(`
+        SELECT k.company, g.tag_id ${list ? listProjection : ''}
+        FROM ezysuite_keys k
+        LEFT JOIN ezysuite_key_tags g
+          ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
+        WHERE k.digest = $1
+      `, [digest, validTag ? tag : null]);
+      const context = result.rows[0];
+      if (!context) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
+      if (!validTag) return reply.code(400).send({code: 'INVALID_TAG_HEADER'});
+      if (!context.tag_id) return reply.code(403).send({code: 'TAG_NOT_ALLOWED'});
+      return list ? {items: context.items} : {company: context.company, tagId: context.tag_id};
+    };
+  }
+  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler(false));
+  app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler(true));
 }

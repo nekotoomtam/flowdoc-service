@@ -138,6 +138,161 @@
           }
         }
       }
+    },
+    "/flowdoc/v1/templates": {
+      "get": {
+        "operationId": "listTemplates",
+        "summary": "ดูรายการโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ เมื่อแท็กใช้ได้แต่ไม่มีโครงที่ดูรายการได้ จะได้ 200 พร้อม items ว่าง สิทธิ์เปิดอ่านและดูรุ่นแสดงแยกสำหรับแต่ละใบ",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "รายการโครงที่แท็กเห็นได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รายการโครงที่แท็กเห็นได้",
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "example": {
+                    "items": [
+                      {
+                        "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                        "docKey": "delivery-note",
+                        "name": "ใบส่งของ",
+                        "canRead": false,
+                        "canViewVersions": false
+                      }
+                    ]
+                  },
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "templateId",
+                          "docKey",
+                          "name",
+                          "canRead",
+                          "canViewVersions"
+                        ],
+                        "properties": {
+                          "templateId": {
+                            "type": "string"
+                          },
+                          "docKey": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "canRead": {
+                            "type": "boolean"
+                          },
+                          "canViewVersions": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
