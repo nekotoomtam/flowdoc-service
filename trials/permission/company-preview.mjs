@@ -1,0 +1,142 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {rendererIdentity} from '../../dist/fonts/snapshot.js';
+import {resolve,join} from 'node:path';
+import {validateTemplate} from '@flowdoc/core';
+import {readReferences,verifyReferences} from '../../dist/fonts/retention.js';
+import {resolveFontReadiness} from '../../dist/fonts/readiness.js';
+import {createAuthoring} from '../../dist/authoring/service.js';
+import {OperationError} from '../../dist/errors.js';
+import {documentAccess} from './company-library.mjs';
+import {ownerQuery} from './scope-editor.mjs';
+
+const notFound=()=>new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft unavailable');
+const lifetime=5*60*1000;
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+const inspect=promisify(execFile);
+let probe;
+async function rendererImage(){
+  const name=process.env.FLOWDOC_COMPANY_PREVIEW_IMAGE||'flowdoc-company-preview:local';
+  if(probe?.name===name&&probe.until>Date.now())return probe.result;
+  const result=inspect('docker',['image','inspect',name,'--format','{{json .}}'],{windowsHide:true,timeout:5000})
+    .then(({stdout})=>{
+      const image=JSON.parse(stdout);
+      return image.Config?.Labels?.['org.flowdoc.preview.core-sha256']===rendererIdentity.sha256?image.Id:null;
+    }).catch(()=>null);
+  probe={name,until:Date.now()+10000,result};return result;
+}
+export async function companyPreviewReady(){return Boolean(await rendererImage());}
+async function render(input){
+  const image=await rendererImage();
+  if(!image)throw Error('Renderer unavailable');
+  const args=['run','--pull=never','--rm','-i','--network=none','--read-only','--cap-drop=ALL',
+    '--security-opt=no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=384m','--memory=1g','--cpus=2','--pids-limit=96'];
+  if(input.snapshot.bindings.length){
+    const assets=process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets');
+    args.push('--mount','type=bind,readonly,src='+resolve(assets)+',dst=/fonts',
+      '-e','FLOWDOC_PREVIEW_FONT_DIR=/fonts');
+  }
+  return new Promise((yes,no)=>{
+    const child=execFile('docker',[...args,image],{windowsHide:true,timeout:110000,maxBuffer:48*1024*1024},(error,stdout)=>{
+      if(error)return no(error);
+      try{yes(JSON.parse(stdout));}catch(error){no(error);}
+    });
+    child.stdin.on('error',no);
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+export function registerCompanyPreview(app,pool,clearSample){
+  const base='/api/companies/:company/drafts/:id',runs=new Map();
+  let active=0,cacheBytes=0;
+  const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
+  const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
+  app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
+  const canStart=async req=>(await pool.query(ownerQuery,[req.params.company,req.webDigest])).rowCount>0;
+  const grant=(req,action)=>async client=>{
+    const {rows:[doc]}=await client.query(`SELECT t.doc_key FROM templates t JOIN perm_owners o ON o.template_id=t.id
+      WHERE o.customer=$2 AND o.trashed_at IS NULL AND t.id=$3 AND ${documentAccess(action,'$3')} FOR SHARE OF o,t`,
+      [req.webDigest,req.params.company,req.params.id]);
+    if(!doc)throw notFound();
+    return doc;
+  };
+  async function permitted(req,action){
+    if(req.params.id==='unsaved')return canStart(req);
+    if(!uuid.test(req.params.id))return false;
+    try{await grant(req,action)(pool);return true;}catch(error){if(error.code==='TEMPLATE_NOT_FOUND')return false;throw error;}
+  }
+  function retain(req,id,action,assets){
+    if(!assets?.length)return;
+    const files=new Map(assets.map(a=>[a.id,{type:a.type,bytes:Buffer.from(a.bytes,'base64')}]));
+    const size=[...files.values()].reduce((n,f)=>n+f.bytes.length,0);
+    while(runs.size&&(runs.size>=48||cacheBytes+size>64*1024*1024))drop(runs.keys().next().value);
+    const timer=setTimeout(()=>drop(id),lifetime);timer.unref();
+    runs.set(id,{scope:scope(req),action,files,size,timer});cacheBytes+=size;
+  }
+  app.get(base+'/preview-runs/:run/assets/:asset',async(req,reply)=>{
+    const entry=runs.get(req.params.run),file=entry?.files.get(req.params.asset);
+    if(!file||entry.scope!==scope(req)||!await permitted(req,entry.action))return reply.code(404).send();
+    return reply.header('Cache-Control','no-store').type(file.type).send(file.bytes);
+  });
+  app.delete(base+'/temporary-data',async(req,reply)=>{
+    if(!await permitted(req,'read'))return reply.code(404).send();
+    for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
+    await clearSample?.(req.params.company,req.webDigest,req.params.id);
+    return reply.code(204).send();
+  });
+  for(const operation of ['preview','working-preview','export']){
+    const working=operation==='working-preview',action=working?'edit':'read';
+    app.post(base+'/'+operation,{bodyLimit:8*1024*1024},async(req,reply)=>{
+      const {company,id}=req.params,body=req.body??{};
+      let draft;
+      if(id==='unsaved'){
+        if(!working||!await canStart(req))return reply.code(404).send();
+        if(!uuid.test(body.definition?.templateId)||typeof body.definition?.docKey!=='string')return reply.code(422).send({error:'invalid_definition'});
+        draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
+      }else{
+        if(!uuid.test(id))return reply.code(404).send();
+        const service=createAuthoring(pool,'company:'+company+':'+req.webDigest,{imagesEnabled:false,maxOutstanding:1},grant(req,action));
+        const result=await service.get(id);
+        if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
+        draft=result.value;
+      }
+      if(body.expectedRevision!==draft.revision||(id!=='unsaved'&&body.fingerprint!==draft.fingerprint))
+        return reply.code(409).send({error:'STALE_CURRENT'});
+      if(body.trialPatch)return reply.code(409).send({error:'trial_base_unavailable'});
+      if(!body.trial?.data||typeof body.trial.data!=='object'||Array.isArray(body.trial.data)||
+        !Array.isArray(body.trial.images)||!Array.isArray(body.trial.sections))return reply.code(422).send({error:'invalid_trial'});
+      const savedDefinition=draft.definition;
+      if(working){
+        if(body.definition?.templateId!==draft.templateId||body.definition.docKey!==draft.docKey)return reply.code(422).send({error:'invalid_definition'});
+        draft={...draft,definition:body.definition};
+      }
+      const validation=validateTemplate(draft.definition);
+      if(!validation.ok)return reply.code(422).send({issues:validation.issues.map(({code,path})=>({code,path}))});
+      let refs=null;
+      if(id!=='unsaved'){
+        refs=await readReferences(pool,id,draft.revision);
+        try{verifyReferences(savedDefinition,draft.fingerprint,refs);}
+        catch{return reply.code(422).send({error:'font_not_ready'});}
+        if(refs&&working)refs={...refs,definitionFingerprint:validation.value.fingerprint};
+      }
+      const {snapshot}=await resolveFontReadiness(pool,draft.definition,validation.value.fingerprint,refs,undefined,undefined,{deferFiles:true});
+      if(!snapshot)return reply.code(422).send({error:'font_not_ready'});
+      if(active>=2)return reply.code(429).send({error:'lab_busy'});
+      active++;
+      try{
+        const output=await render({operation,draft,body,snapshot});
+        reply.header('Cache-Control','no-store');
+        if(output.status!==200)return reply.code(output.status).send(output.body);
+        if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
+        retain(req,output.body.previewId,action,output.assets);
+        if(operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length){
+          const faces=new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
+            [faceId,{releaseId,weight,style,faceId,sha256}]));
+          return {...output.body,workerFonts:[...faces.values()]};
+        }
+        return output.body;
+      }catch{return reply.code(503).send({error:'renderer_unavailable'});}
+      finally{active--;}
+    });
+  }
+}

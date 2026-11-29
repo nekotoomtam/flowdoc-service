@@ -8,7 +8,7 @@ import type {Pool,PoolClient} from 'pg';
 import {validateTemplate,prepareGeneration,composeDocument} from '@flowdoc/core';
 import {transaction} from '../db/connection.js';
 import {assemble} from '../templates/assembly.js';
-import {readRecord,writeCurrent} from '../templates/storage.js';
+import {readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
 import {imageNodes} from '../images/nodes.js';
@@ -44,7 +44,7 @@ const audit=(c:PoolClient,id:string,p:string,r:number,op:string,summary:unknown)
 async function writeDraft(c:PoolClient,id:string,principal:string,definition:any,before:any){
  const v=validateTemplate(definition);if(!v.ok)throw new AuthoringIssues(v);
  const previous=before.revision?await readRecord(c,id):undefined;
- await writeCurrent(c,reconcileDefinition(v.value.definition,previous));
+ await writeDraftCurrent(c,reconcileDefinition(v.value.definition,previous),previous);
  await c.query('UPDATE templates SET name=$2,updated_at=now() WHERE id=$1',[id,v.value.definition.name]);
  const after=await view(c,id),difference=definitionDiff(before.definition,after.definition);await audit(c,id,principal,after.revision,'save',difference);return {...after,...difference};
 }
@@ -63,7 +63,26 @@ export function definitionDiff(before:any,after:any){
  };
  visit(before,after,'');return {diff:diff.slice(0,200),diffLimit:200,diffTruncated:diff.length>200};
 }
-export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}){
+async function createIdentity(c:PoolClient, principal:string, name:string, docKey:string){
+  const id=randomUUID();const created=await c.query('INSERT INTO templates(id,doc_key,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[id,docKey,name]);
+    if(!created.rowCount)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','docKey','Document key already exists');
+    await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});
+  return id;
+}
+export async function createInitialInTransaction(c:PoolClient,principal:string,raw:unknown){
+   const input=fields(raw,['definition','expectedRevision','idempotencyKey']);
+   revision(input.expectedRevision,0);
+   return receipt(c,principal,'create-initial','',input,async()=>{
+    const def=object(input.definition);
+    if(typeof def.docKey!=='string'||!/^editor-draft-[a-z0-9-]{1,42}$/.test(def.docKey)||
+       typeof def.name!=='string'||!def.name.trim()||def.name.length>128||def.nodeModelVersion!==20||def.version!==1)invalid('definition');
+    const key=def.docKey+'-'+createHash('sha256').update(principal).digest('hex').slice(0,24);
+    const id=await createIdentity(c,principal,def.name,key);
+    if(!Array.isArray(def.sections)||def.sections.some((section:any)=>section?.origin!==undefined))invalid('origin');
+    return writeDraft(c,id,principal,{...def,templateId:id,docKey:key},await view(c,id));
+   });
+}
+export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
  return {
   ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
@@ -71,14 +90,13 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    const input=fields(raw,['name','docKey','idempotencyKey']);
    if(typeof input.name!=='string'||!input.name.trim()||input.name.length>200||typeof input.docKey!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(input.docKey))invalid('name/docKey');
    return receipt(c,principal,'create','',input,async()=>{
-    const id=randomUUID();const created=await c.query('INSERT INTO templates(id,doc_key,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[id,input.docKey,input.name]);
-    if(!created.rowCount)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','docKey','Document key already exists');
-    await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});return view(c,id);
+    const id=await createIdentity(c,principal, input.name,input.docKey);return view(c,id);
    });
   })),
-  get:(id:string)=>safe(()=>transaction(pool,async c=>{await owned(c,principal,id);return view(c,id);})),
+  createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
+  get:(id:string)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id);})),
   save:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
-   const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=await owned(c,principal,id);
+   const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=draftAccess?await draftAccess(c,id,"edit"):await owned(c,principal,id);
    return receipt(c,principal,'save',id,input,async()=>{
     const before=await view(c,id);revision(input.expectedRevision,before.revision);
     const v=validateTemplate(input.definition);if(!v.ok)throw new AuthoringIssues(v);
