@@ -22,7 +22,7 @@ RUN pip install --no-cache-dir -r runtime/python/requirements.txt
 COPY --from=build /app/dist ./dist
 COPY migrations ./migrations
 COPY examples ./examples
-RUN mkdir /app/temp /app/output /app/staging && chown -R 10001:10001 /app
+RUN ln -s /app /candidate && mkdir /app/temp /app/output /app/staging && chown -R 10001:10001 /app
 USER 10001:10001
 ENTRYPOINT ["node","dist/cli.js"]
 CMD ["--help"]

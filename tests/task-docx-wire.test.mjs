@@ -26,3 +26,45 @@ it('rejects corrupt or mismatched DOCX metadata before artifact headers',async()
  await expect(wire.artifact(path,{outputFormat:'docx',bytes:5,sha256:'b'.repeat(64),pageCount:null,fieldRefresh:'required',wordVerified:false,buffered:true},new AbortController().signal)).rejects.toHaveProperty('code','STORAGE_IO');
  expect(Buffer.concat(chunks).length).toBe(0);
 });
+it('downloads only the Word artifact after validation with a safe name and bounded writes',async()=>{
+ const bytes=Buffer.alloc(150000,7);bytes.write('PK\x03\x04');
+ const path=join(await mkdtemp(join(tmpdir(),'docx-download-')),'owned.bin');await writeFile(path,bytes);
+ const chunks=[];
+ const starts=[];
+ const wire=taskWire({start(...args){starts.push(args);},async write(b){expect(b.length).toBeLessThanOrEqual(65536);chunks.push(Buffer.from(b));},async end(){},async abort(){throw Error('Unexpected abort');}},'task',true);
+ await wire.event('task','processing',{});
+ expect(starts).toHaveLength(0);
+ await wire.artifact(path,{...api.docxDisclosure,outputFormat:'docx',fileName:'ทดสอบ',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),pageCount:null,completeness:'complete'},new AbortController().signal);
+ expect(starts).toEqual([[mime,expect.objectContaining({'Content-Length':bytes.length,'Content-Disposition':'attachment; filename="document.docx"; filename*=UTF-8\'\'%E0%B8%97%E0%B8%94%E0%B8%AA%E0%B8%AD%E0%B8%9A.docx'})]]);
+ expect(Buffer.concat(chunks)).toEqual(bytes);
+ expect(wire.ended).toBe(true);
+});
+it('leaves early Word errors unwritten so HTTP can send the JSON status',async()=>{
+ const unexpected=()=>{throw Error('Unexpected transport use');};
+ const wire=taskWire({start:unexpected,write:unexpected,end:unexpected,abort:unexpected},'task',true);
+ await wire.event('progress','processing',{});
+ await wire.error('RENDER_FAILED','composing','failed');
+ expect(wire.started).toBe(false);
+ expect(wire.ended).toBe(true);
+});
+it('downloads PDF bytes directly with PDF headers and no Word disclosure',async()=>{
+ const bytes=Buffer.from('%PDF-1.7\nfixture\n%%EOF\n');
+ const path=join(await mkdtemp(join(tmpdir(),'pdf-download-')),'owned.bin');
+ await writeFile(path,bytes);
+ const chunks=[],starts=[];
+ const digest=createHash('sha256').update(bytes).digest('hex');
+ const wire=taskWire({
+  start(...args){starts.push(args);},
+  async write(chunk){chunks.push(Buffer.from(chunk));},
+  async end(){},
+  async abort(){throw Error('Unexpected abort');},
+ },'task',true);
+ await wire.event('task','processing',{});
+ await wire.artifact(path,{outputFormat:'pdf',bytes:bytes.length,sha256:digest,pageCount:1,completeness:'complete'},new AbortController().signal);
+ expect(starts).toEqual([['application/pdf',{
+  'Content-Disposition':'attachment; filename="document.pdf"','Content-Length':bytes.length,
+  'X-FlowDoc-SHA256':digest,'X-FlowDoc-Task-Id':'task','X-FlowDoc-Completeness':'complete',
+ }]]);
+ expect(Buffer.concat(chunks)).toEqual(bytes);
+ expect(wire.ended).toBe(true);
+});

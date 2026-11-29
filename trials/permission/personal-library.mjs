@@ -1,0 +1,103 @@
+import {companyPreviewReady} from './company-preview.mjs';
+import {fontCatalog} from '../../dist/fonts/catalog.js';
+import {ownerQuery,createGrant} from './scope-editor.mjs';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {createAuthoring} from '../../dist/authoring/service.js';
+import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
+
+export async function registerLibrary(app,pool,options={}){
+  registerCompanyLibrary(app,pool,options);
+  const dist=process.env.PERSONAL_EDITOR_DIST;
+  const ui=process.env.PERMISSION_WEB_ROOT;
+  async function identity(req){
+    const {rows:[user]}=await pool.query('SELECT account_id,login FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);
+    return user && {principal:'personal:'+user.account_id,login:user.login};
+  }
+  for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/permission-history.mjs','permission-history.mjs','text/javascript'],['/team-tag-removal.js','team-tag-removal.js','text/javascript'],['/app.css','app.css','text/css'],['/company-offboarding.js','company-offboarding.js','text/javascript']]){
+    app.get(url,async(_,reply)=>reply.type(type).send(await readFile(join(ui,file))));
+  }
+  app.get('/api/personal/me',async(req,reply)=>{
+    const user=await identity(req);return user?{login:user.login}:reply.code(401).send();
+  });
+  for(const page of ['library.html','phase1-editor.html']){
+    app.get('/'+page,async(req,reply)=>{
+      const user=await identity(req);if(!user)return reply.code(401).send();
+      if(page==='library.html' && req.query.phase1!=='1'){
+        const url=new URL(req.url,'http://localhost');url.searchParams.set('phase1','1');
+        return reply.redirect(url.pathname+url.search);
+      }
+      if(page==='phase1-editor.html'&&req.query.company&&req.query.new==='1'){
+        if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||(!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount&&!(await pool.query(createGrant,[req.webDigest,req.query.company])).rowCount))return reply.code(403).send();
+      }
+      if(page==='phase1-editor.html' && req.query.id!==undefined){
+        const allowed=req.query.company!==undefined
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
+            [req.webDigest,req.query.company,req.query.id])
+          : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
+        if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
+      }
+      let html=await readFile(join(dist,page),'utf8');
+      if(page==='library.html'){
+        html=html.replace('<head>',`<head><meta name="flowdoc-account" content="${encodeURIComponent(user.login)}">
+          <style>html:has(#catalog-start) body>:not(#catalog-start){display:none!important}
+          #catalog-start{margin:0;color:var(--ink);font:inherit}
+          #catalog-start header{padding:16px 22px;background:var(--header,#123e35);color:white;font:bold 22px system-ui}
+          #catalog-start p{margin:32px}</style>`)
+          .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
+      }else{
+        if(req.query.company&&req.query.new==='1')html=html.replace('<head>','<head><meta name="flowdoc-cell-rules" content="1">');
+        if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
+          html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');
+        }
+        if(req.query.company&&req.query.view==='paper'){
+          html=html.replace('<head>','<head><meta name="flowdoc-company-paper-access" content="1">');
+        }
+        html=html.replace('จัดการโครง UAT · FlowDoc','โครงเอกสาร · FlowDoc')
+          .replace('UAT · ฉบับทดสอบ · จัดโครง','กำลังเปิดโครงเอกสาร');
+      }
+      return reply.type('text/html').send(html.replace('</body>','<script type="module" src="/app.js"></script></body>'));
+    });
+  }
+  const types={js:'text/javascript',css:'text/css',woff2:'font/woff2',ttf:'font/ttf',png:'image/png',wasm:'application/wasm'};
+  for(const folder of ['assets','wasm','library-covers']){
+    app.get('/'+folder+'/:file',async(req,reply)=>{
+      const file=req.params.file,ext=file.split('.').pop();
+      if(!/^[A-Za-z0-9._-]+$/.test(file)||!Object.hasOwn(types,ext))return reply.code(404).send();
+      try{return reply.type(types[ext]).send(await readFile(join(dist,folder,file)));}catch{return reply.code(404).send();}
+    });
+  }
+  const workerAssets=new Map([
+    ['THIRD-PARTY-NOTICES.txt','text/plain'],['core.mjs','text/javascript'],['flowdoc_text_engine.js','text/javascript'],
+    ['flowdoc_text_engine_bg.wasm','application/wasm'],['outlines.json','application/json'],
+  ]);
+  app.get('/worker-engine/:file',async(req,reply)=>{
+    const type=workerAssets.get(req.params.file);
+    if(!type)return reply.code(404).send();
+    try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
+    catch{return reply.code(404).send();}
+  });
+  for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf']){
+    app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
+  }
+  const api='/api/editor-phase1';
+  app.get(api+'/fonts',async(_,reply)=>process.env.PERMISSION_DOCUMENT_SCOPES==='1'
+    ? {ok:true,value:await fontCatalog(pool)}
+    : reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
+  app.get(api+'/catalog',async(req,reply)=>{
+    const user=await identity(req);if(!user)return reply.code(401).send();
+    const {rows}=await pool.query(`SELECT t.id AS "templateId", t.doc_key AS "docKey",t.name,NULL::text AS description,
+      c.revision,t.updated_at AS "updatedAt" FROM authoring_templates a JOIN templates t ON t.id=a.template_id
+      JOIN template_current c ON c.template_id=t.id WHERE a.principal=$1 ORDER BY t.updated_at DESC,t.id`,[user.principal]);
+    return {items:rows};
+  });
+  for(const [method,path,operation] of [['POST','/drafts','createInitial'],['GET','/drafts/:id','get'],['PUT','/drafts/:id/structure','save']]){
+    app.route({method,url:api+path,async handler(req,reply){
+      const user=await identity(req);if(!user)return reply.code(401).send();
+      const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
+      const result=operation==='createInitial'?await service.createInitial(req.body):await service[operation](req.params.id,req.body);
+      const code=result.issues?.[0]?.code;
+      return reply.code(result.ok?(method==='POST'?201:200):code==='TEMPLATE_NOT_FOUND'?404:code==='STORAGE_FAILED'?503:code==='STALE_CURRENT'||code==='TEMPLATE_IDENTITY_CONFLICT'?409:422).send(result);
+    }});
+  }
+}
