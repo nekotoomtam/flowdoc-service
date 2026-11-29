@@ -1,6 +1,8 @@
 # คู่มือใช้งาน FlowDoc Service 0.6.0
 
-Service `0.6.0` uses Core `0.5.6` from commit `db89351`, the source used by the browser Preview Worker.
+Service `0.6.0` uses Core `0.6.0` from commit `b2efe07`, the source used by the browser Preview Worker.
+
+The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check the archive checksum in `vendor/manifest.json` when rebuilding an existing installation.
 
 ## Authority Boundary
 
@@ -11,7 +13,7 @@ Project Control governs those claims.
 
 ## ชุดส่งมอบ Service 0.6.0
 
-ชุดนี้ใช้ Core `db89351` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
+ชุดนี้ใช้ Core `b2efe07` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
 ก่อนเปลี่ยนอิมเมจ ให้หยุดรับงานใหม่และให้อิมเมจเดิมทำงานในคิวให้จบ รวมถึงงานตรวจฟอนต์ที่ยังค้าง
 งานเดิมเก็บ checksum ของ Core ตอนรับงานไว้ แม้เลขรุ่น Core ตรงกัน การสลับไปใช้ไฟล์คนละชุดอาจทำให้งานเดิมจบด้วย `RENDERER_PIN_MISMATCH`
 สำรองฐานข้อมูล ไฟล์ และการตั้งค่าไว้ด้วยกัน เมื่อติดตั้งให้ตรวจ checksum กับอิมเมจที่ใช้จริงแล้วลอง Preview และออก PDF จากโครงเดียวกัน
@@ -201,7 +203,7 @@ validation ครบ การจำกัดคอลัมน์ไม่ใ�
 ถ้าต้องบังคับขอบเขตดังกล่าวที่ฐานข้อมูล ต้องทบทวนแบบ write gateway/policy แยก
 ก่อนให้สิทธิ์จริง รอบตรวจสิทธิ์นี้ไม่ได้เพิ่ม gateway หรือเปลี่ยน runtime
 
-Service 0.6.0 ชุดนี้ตรึง Core `0.5.6` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
+Service 0.6.0 ชุดนี้ตรึง Core `0.6.0` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
 build. รองรับ DOCX เซลล์รวม, border none, Area สุดท้ายชิดล่าง และการปรับ
 ขอบเซลล์ native โดยคง line height. ชุดทดสอบ Service รวมและคู่มือ/plugin ต้อง
 ผ่านก่อนเรียกพร้อม release; ไม่ใช่ผลติดตั้งจริง. ดูข้อจำกัด DOCX ด้านท้าย.
@@ -262,7 +264,7 @@ vendor/source identity ของ candidate นี้ให้ครบถึง0
 รอบเตรียมนี้ตรวจเฉพาะ migration/API ในฐานทดสอบแยก ยังไม่ใช่ผล deploy
 หรือผลการติดตั้งจริง
 
-รุ่นนี้มีทางประมวลผล task (migration024) ใช้ Core0.5.6 จาก
+รุ่นนี้มีทางประมวลผล task (migration024) ใช้ Core0.6.0 จาก
 vendor/manifest.json อ่านข้อมูลที่ normalize แล้วจากไฟล์ เตรียมภาพทีละรายการ
 และส่ง feedback กับ PDF แบบ multipart โดยไม่รวม PDF ทั้งก้อนใน RAM.
 มี `/documents` และ FlowDocMake manage_document_task เมื่อเปิด task credentials
@@ -318,7 +320,7 @@ Owner: flowdoc-service. คู่มือนี้อธิบาย CLI, HTTP 
 `docs/domains/flowdoc-page-system-roadmap-2026-10-10.md`
 รูปแบบแม่แบบเป็นอำนาจของ Core ดู [คู่มือสร้างแม่แบบ](../../flowdoc-core/docs/template-guide.md)
 
-คู่มือนี้ตาม Service 0.6.0/Core 0.5.6; ตัวตนรุ่นที่ออกใช้อ้าง snapshot และ
+คู่มือนี้ตาม Service 0.6.0/Core 0.6.0; ตัวตนรุ่นที่ออกใช้อ้าง snapshot และ
 annotated tag หลังผ่านเกณฑ์ออกรุ่น ไม่อนุมานจากชื่อ image. candidate นี้รองรับ model20 ทั้ง font schemaVersion 1
 (Sarabun เดิม) และ 2 (คลังฟอนต์). เลข schema, รุ่นฟอนต์, รุ่นแม่แบบ และรุ่น Service
 เป็นคนละค่า. คำสั่ง publish ด้านล่างคือเผยแพร่เวอร์ชันแม่แบบ ไม่ใช่ Git release;
@@ -764,7 +766,7 @@ job ตรึงฟอนต์/ไฟล์/license ที่รับไว้
 ส่วนนี้อธิบายโค้ดช่วง 1 ที่ยังไม่ออก tag/ติดตั้ง; ไม่ใช่คำสั่งของ release 0.4.0 เดิม.
 ข้อตกลงร่วมอยู่ Project Control
 `docs/domains/flowdoc-font-height-adjustment-design-plan-2026-10-16.md` ข้อ 7.
-ชุดพัฒนาปัจจุบันตรึง Core `0.5.6` และใช้ constant วิธีวัดจากแพ็กเกจจริง.
+ชุดพัฒนาปัจจุบันตรึง Core `0.6.0` และใช้ constant วิธีวัดจากแพ็กเกจจริง.
 Core export `calculateFontHeightAdjustment` เป็น pure API รับ pt และ metric ต้นทาง/ปลายทาง
 แล้วคืน pt ที่ปัด half-up หกตำแหน่ง หรือ error; ไม่เขียน draft และไม่เปลี่ยน renderer.
 เครื่องมือ propose/confirm ของช่วง 3 มีแล้วตามข้อ 8.2; ต้องยืนยันก่อนเปลี่ยน pt.
@@ -1073,7 +1075,7 @@ Control ไม่ใช่คำสั่งติดตั้ง release. ใ�
 DOCX มี pageCount:null และต้องอัปเดตฟิลด์/สารบัญใน Word; ห้ามอนุมานว่าตรวจ Word แล้ว
 จากการสร้างไฟล์สำเร็จ. ตัวเขียนเก็บข้อมูลระหว่างสร้างและจำกัดไฟล์32MiB.
 บางความสัมพันธ์ข้อความ/ภาพที่เกินกรอบยังเป็นข้อจำกัดชัดเจน. Candidate ที่ตรึง
-`flowdoc-core-0.5.6-db89351.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
+`flowdoc-core-0.6.0-b2efe07.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
 ใช้ไม่ได้แล้ว: บันทึก diagnostics ก่อนส่งตำแหน่งภาพให้ Core ผ่านสัญญา
 `docx-image-omissions/1` แล้วสร้าง DOCX ที่ส่งสำเร็จแต่ completeness เป็น partial.
 คงกรอบภาพเดิม ข้อความและภาพตำแหน่งอื่น ไม่มีภาพสมมติหรือ PDF fallback.
