@@ -27,7 +27,7 @@ try {
   const url = await app.listen({host:'127.0.0.1',port:0});
   assert.equal((await fetch(url+'/flowdoc/v1/docs/json')).status,404);
   const spec = JSON.parse(await readFile(local('./ezysuite.openapi.json'),'utf8'));
-  assert.deepEqual(Object.keys(spec.paths), [path, '/flowdoc/v1/templates', '/flowdoc/v1/templates/{templateId}']);
+  assert.deepEqual(Object.keys(spec.paths), [path, '/flowdoc/v1/templates', '/flowdoc/v1/templates/{templateId}', '/flowdoc/v1/templates/{templateId}/versions']);
   assert.equal(spec.paths[path].get.operationId, 'getIntegrationContext');
   async function check(label, token, tag, status, expected) {
     const headers = {};

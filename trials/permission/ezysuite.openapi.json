@@ -461,6 +461,192 @@
           }
         }
       }
+    },
+    "/flowdoc/v1/templates/{templateId}/versions": {
+      "get": {
+        "operationId": "listTemplateVersions",
+        "summary": "ดูรุ่นที่เผยแพร่",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "รุ่นที่เผยแพร่และรุ่นที่ API ใช้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รุ่นที่เผยแพร่และรุ่นที่ API ใช้",
+                  "type": "object",
+                  "required": [
+                    "templateId",
+                    "versions",
+                    "latestPublishedVersion",
+                    "pinnedVersion",
+                    "apiVersion"
+                  ],
+                  "properties": {
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "latestPublishedVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true
+                    },
+                    "pinnedVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true,
+                      "description": "รุ่นที่บริษัทปักไว้ หรือ null"
+                    },
+                    "apiVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true
+                    }
+                  },
+                  "example": {
+                    "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                    "versions": [
+                      2,
+                      1
+                    ],
+                    "latestPublishedVersion": 2,
+                    "pinnedVersion": 1,
+                    "apiVersion": 1
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_VERSIONS_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

@@ -4,7 +4,7 @@ import {validateTemplate} from '@flowdoc/core';
 import {transaction} from '../../dist/db/connection.js';
 import {OperationError} from '../../dist/errors.js';
 import {assemble} from '../../dist/templates/assembly.js';
-import {documentBaseline,setDocumentBaselineInTransaction} from '../../dist/templates/baseline.js';
+import {companyConsumer,documentBaseline,setDocumentBaselineInTransaction} from '../../dist/templates/baseline.js';
 import {publishLockedCurrent} from '../../dist/templates/publish.js';
 import {readRecord} from '../../dist/templates/storage.js';
 import {ownerQuery} from './scope-editor.mjs';
@@ -12,9 +12,7 @@ import {ownerQuery} from './scope-editor.mjs';
 const hash=value=>createHash('sha256').update(value).digest();
 const positive=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
-export function companyConsumer(company){
-  return {ownerKey:'company:'+hash(company).toString('hex'),principalId:'document-api',label:'API บริษัท '+company};
-}
+export {companyConsumer} from '../../dist/templates/baseline.js';
 
 // The trial provisions one API consumer per company. Resolve its grants at intake,
 // since drafts can be created, published or trashed while the credential is active.

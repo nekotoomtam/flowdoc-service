@@ -2,6 +2,10 @@ import {createHash} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import type {Pool} from 'pg';
 
+import {transaction} from '../db/connection.js';
+import {companyConsumer, documentBaseline} from '../templates/baseline.js';
+import type {PoolClient} from 'pg';
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function errorResponse(description: string, code: string) {
@@ -61,6 +65,23 @@ const detailSchema = {
   }
 };
 
+const versionNumber = {type:'integer', minimum:1, nullable:true};
+const versionsSchema = {
+  ...detailSchema,
+  operationId:'listTemplateVersions',
+  summary:'ดูรุ่นที่เผยแพร่',
+  description:'ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null',
+  response:{...detailSchema.response,
+    200:{description:'รุ่นที่เผยแพร่และรุ่นที่ API ใช้',type:'object',
+      required:['templateId','versions','latestPublishedVersion','pinnedVersion','apiVersion'],
+      properties:{templateId:{type:'string'}, versions:{type:'array',items:{type:'integer',minimum:1}},
+        latestPublishedVersion:versionNumber, pinnedVersion:{...versionNumber,description:'รุ่นที่บริษัทปักไว้ หรือ null'}, apiVersion:versionNumber},
+      example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',versions:[2,1],latestPublishedVersion:2,pinnedVersion:1,apiVersion:1}},
+    403:{description:'กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น',type:'object',required:['code'],
+      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_VERSIONS_DENIED']}}}
+  }
+};
+
 const scopedDocuments = `  FROM perm_tags p
   JOIN scope_bindings b ON (b.company,b.issuer,b.tag)=(p.provider,p.provider,p.tag)
   JOIN scope_actions a ON a.action=b.action
@@ -88,8 +109,12 @@ const detailProjection = `, (
   GROUP BY t.id,t.doc_key,t.name
 ) AS detail`;
 
+const versionsProjection = `, (SELECT bool_or(b.action='versions')
+  ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions')
+) AS versions_allowed`;
+
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
-  function handler(operation: 'context' | 'list' | 'detail') {
+  function handler(operation: 'context' | 'list' | 'detail' | 'versions') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -103,29 +128,50 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
 
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
-      if (operation === 'detail') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context: '', list: listProjection, detail: detailProjection}[operation];
-      const result = await pool.query<{company: string; tag_id: string | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      if (operation === 'detail' || operation === 'versions') values.push((request.params as {templateId:string}).templateId);
+      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; tag_id: string | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         SELECT k.company, g.tag_id ${projection}
         FROM ezysuite_keys k
         LEFT JOIN ezysuite_key_tags g
           ON g.company = k.company AND g.digest = k.digest AND g.tag_id = $2
         WHERE k.digest = $1
       `, values);
-      const context = result.rows[0];
-      if (!context) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
-      if (!validTag) return reply.code(400).send({code: 'INVALID_TAG_HEADER'});
-      if (!context.tag_id) return reply.code(403).send({code: 'TAG_NOT_ALLOWED'});
-      if (operation === 'detail') {
-        if (!context.detail) return reply.code(404).send({code:'TEMPLATE_NOT_FOUND'});
-        const {readable, ...document} = context.detail;
-        if (!readable) return reply.code(403).send({code:'TEMPLATE_READ_DENIED'});
-        return document;
+      // Keep permissions, published versions and the company's pin in one read snapshot.
+      function fail(status:number, code:string) {
+        reply.code(status);
+        return {code};
       }
-      return operation === 'list' ? {items: context.items} : {company: context.company, tagId: context.tag_id};
+      const lookup = async (db: Pool | PoolClient) => {
+        const context = (await resolve(db)).rows[0];
+        if (!context) return fail(401,'INVALID_CREDENTIAL');
+        if (!validTag) return fail(400,'INVALID_TAG_HEADER');
+        if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
+        if (operation === 'versions') {
+          if (context.versions_allowed == null) return fail(404,'TEMPLATE_NOT_FOUND');
+          if (!context.versions_allowed) return fail(403,'TEMPLATE_VERSIONS_DENIED');
+          const {templateId} = request.params as {templateId:string};
+          const {versions,pinned} = await documentBaseline(db,templateId,companyConsumer(context.company));
+          const latestPublishedVersion = versions[0] ?? null;
+          return {templateId,versions,latestPublishedVersion,pinnedVersion:pinned,apiVersion:pinned ?? latestPublishedVersion};
+        }
+        if (operation === 'detail') {
+          if (!context.detail) return fail(404,'TEMPLATE_NOT_FOUND');
+          const {readable, ...document} = context.detail;
+          if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
+          return document;
+        }
+        return operation === 'list' ? {items: context.items} : {company: context.company, tagId: context.tag_id};
+      };
+      if (operation === 'versions') return transaction(pool,async client=>{
+        await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        return lookup(client);
+      });
+      return lookup(pool);
     };
   }
   app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler('context'));
   app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler('list'));
   app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
+  app.get('/flowdoc/v1/templates/:templateId/versions', {schema: versionsSchema, attachValidation:true}, handler('versions'));
 }

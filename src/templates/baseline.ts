@@ -1,7 +1,12 @@
+import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {transaction} from '../db/connection.js';
 
 export interface DocumentConsumer {ownerKey:string;principalId:string}
+
+export function companyConsumer(company:string){
+  return {ownerKey:'company:'+createHash('sha256').update(company).digest().toString('hex'),principalId:'document-api',label:'API บริษัท '+company};
+}
 
 export async function documentBaseline(db:Pool|PoolClient,id:string,consumer:DocumentConsumer){
  const rows=await db.query<{version:number;pinned:boolean}>(`
