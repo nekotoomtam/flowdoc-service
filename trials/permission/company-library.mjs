@@ -31,10 +31,32 @@ export function documentAccess(action,id){
   return `EXISTS (SELECT FROM perm_workspace_action_sources WHERE key_digest=$1 AND company=$2 AND action='${legacy}')`;
 }
 
+const blockedReview=scopedLibrary?`perm_review_blocked($3,(SELECT revision FROM template_current WHERE template_id=$3),
+  (SELECT account_id FROM perm_web_accounts WHERE key_digest=$1))`:'FALSE';
+
 export function registerCompanyLibrary(app,pool,options={}) {
   const base='/api/companies/:company';
   const importer=scopedLibrary?registerCompanyImport(app,pool,options.companyImportOptions):undefined;
   if(scopedLibrary){
+    for(const method of ['GET','PUT'])app.route({method,url:base+'/review-rules',async handler(req,reply){
+      const company=req.params.company;
+      const [code,body]=await transaction(pool,async c=>{
+        if(!(await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return [403];
+        const {rows:[rule]}=await c.query('SELECT independent_review AS independent FROM perm_company_spaces WHERE company=$1 FOR UPDATE',[company]);
+        if(method==='GET')return [200,rule];
+        const next=req.body?.independent;
+        if(typeof next!=='boolean')return [400];
+        if(next!==rule.independent){
+          await c.query('UPDATE perm_company_spaces SET independent_review=$2 WHERE company=$1',[company,next]);
+          const fact=value=>JSON.stringify([{kind:'independentReview',value}]);
+          await c.query(`INSERT INTO permission_audit_events(company,actor_id,actor_name,action,subject,before_rows,after_rows,member_names,document_ids)
+            SELECT $1,account_id::text,login,'company.review-rules','{"documents":[]}'::jsonb,$3,$4,'{}','{}' FROM perm_web_accounts WHERE key_digest=$2`,
+            [company,req.webDigest,fact(rule.independent),fact(next)]);
+        }
+        return [200,{independent:next}];
+      });
+      return reply.code(code).send(body);
+    }});
     registerCompanyReleases(app,pool);
     registerCompanyMeasurements(app,pool,importer.readSample);
     registerCompanyPreview(app,pool,importer.clearSample);
@@ -51,8 +73,8 @@ export function registerCompanyLibrary(app,pool,options={}) {
         await client.query('INSERT INTO perm_owners(template_id,customer) VALUES ($1,$2) ON CONFLICT(template_id) DO NOTHING',[draft.templateId,company]);
         const live=await client.query('SELECT FROM perm_owners WHERE template_id=$1 AND customer=$2 AND trashed_at IS NULL FOR SHARE',[draft.templateId,company]);
         if(!live.rowCount)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft unavailable');
-        const {rows:[rights]}=await client.query(`SELECT ${documentAccess('review','$3')} AS review`,[req.webDigest,company,draft.templateId]);
-        return {...draft,readOnly:false,canReview:rights.review};
+        const {rows:[rights]}=await client.query(`SELECT ${documentAccess('review','$3')} AS review,${blockedReview} AS blocked`,[req.webDigest,company,draft.templateId]);
+        return {...draft,readOnly:false,canReview:rights.review,reviewBlocked:rights.blocked};
       });
       const excelPreview=await companyPreviewReady();
       reply.header('X-FlowDoc-Cell-Rules','1');
@@ -79,7 +101,7 @@ export function registerCompanyLibrary(app,pool,options={}) {
   app.get(base+'/drafts/:id/access',async(req,reply)=>{
     const params=[req.webDigest,req.params.company,req.params.id];
     const {rows:[rights]}=await pool.query(`SELECT ${documentAccess('read','$3')} AS "canRead",
-      NOT ${documentAccess('edit','$3')} AS "readOnly",${documentAccess('review','$3')} AS "canReview",
+      NOT ${documentAccess('edit','$3')} AS "readOnly",${documentAccess('review','$3')} AS "canReview",${blockedReview} AS "reviewBlocked",
       ${documentAccess('versions','$3')} AS "canViewVersions"
       FROM perm_owners o WHERE o.customer=$2 AND o.template_id=$3`,params);
     if(!rights||(!rights.canRead&&!rights.canViewVersions))return reply.code(404).send();
@@ -97,7 +119,7 @@ export function registerCompanyLibrary(app,pool,options={}) {
     const params=[req.webDigest,req.params.company,req.params.id];
     let rights;
     const authorize=async client=>{
-      const {rows:[row]}=await client.query(`SELECT t.doc_key,${documentAccess('edit','$3')} AS edit,${documentAccess('review','$3')} AS review
+      const {rows:[row]}=await client.query(`SELECT t.doc_key,${documentAccess('edit','$3')} AS edit,${blockedReview} AS blocked,${documentAccess('review','$3')} AS review
         FROM perm_owners o JOIN templates t ON t.id=o.template_id
         WHERE customer=$2 AND template_id=$3 AND ${documentAccess(save?'edit':'read','$3')} FOR UPDATE OF t FOR SHARE OF o`,params);
       if(!row)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');
@@ -106,16 +128,22 @@ export function registerCompanyLibrary(app,pool,options={}) {
     const service=createAuthoring(pool,'company:'+req.params.company+':'+req.webDigest,{imagesEnabled:false,maxOutstanding:1},authorize);
     const result=save?await service.save(req.params.id,req.body):await service.get(req.params.id);
     if(!result.ok)return reply.code(({TEMPLATE_NOT_FOUND:404,STALE_CURRENT:409,STORAGE_FAILED:503})[result.issues[0]?.code]??422).send(result);
+    if(scopedLibrary&&save){
+      const {rows:[policy]}=await pool.query(`SELECT ${blockedReview} AS blocked FROM perm_owners WHERE customer=$2 AND template_id=$3`,params);
+      rights.blocked=policy?.blocked??true;
+    }
     const excelPreview=scopedLibrary && await companyPreviewReady();
     if(scopedLibrary && rights.edit)reply.header('X-FlowDoc-Cell-Rules','1');
     if(excelPreview && rights.edit)reply.header('X-FlowDoc-Working-Preview','1');
-    return {...result,value:{...result.value,readOnly:!rights.edit,canReview:rights.review,...(scopedLibrary?{excelPreview,tableMeasurement:await companyMeasurementsAvailable()}:{})}};
+    return {...result,value:{...result.value,readOnly:!rights.edit,canReview:rights.review,reviewBlocked:rights.blocked,...(scopedLibrary?{excelPreview,tableMeasurement:await companyMeasurementsAvailable()}:{})}};
   }});
   app.post(base+'/drafts/:id/reviews',async(req,reply)=>{
     const revision=req.body?.revision;
     if(!Number.isSafeInteger(revision)||revision<1)return reply.code(400).send();
-    const {rows:[result]}=await pool.query(`
-      WITH allowed AS (SELECT ${documentAccess('read','$3')} AND ${documentAccess('review','$3')} AS ok),
+    const record=async client=>{
+      if(scopedLibrary)await client.query('SELECT FROM perm_company_spaces WHERE company=$1 FOR SHARE',[req.params.company]);
+      return client.query(`
+      WITH allowed AS (SELECT ${documentAccess('read','$3')} AND ${documentAccess('review','$3')} AND NOT ${blockedReview} AS ok),
       draft AS (SELECT c.template_id,c.revision FROM perm_owners o JOIN template_current c USING(template_id)
         WHERE o.customer=$2 AND o.template_id=$3 AND (SELECT ok FROM allowed) FOR SHARE OF o,c),
       saved AS (INSERT INTO perm_draft_reviews(template_id,revision,reviewer)
@@ -123,6 +151,8 @@ export function registerCompanyLibrary(app,pool,options={}) {
         WHERE w.key_digest=$1 AND d.revision=$4 ON CONFLICT DO NOTHING RETURNING 1)
       SELECT (SELECT ok FROM allowed) AS allowed,(SELECT revision FROM draft) AS revision,
         EXISTS(SELECT FROM saved) AS created`,[req.webDigest,req.params.company,req.params.id,revision]);
+    };
+    const {rows:[result]}=scopedLibrary?await transaction(pool,record):await record(pool);
     return reply.code(!result.allowed?403:result.revision==null?404:result.revision!==revision?409:result.created?201:200).send();
   });
 }

@@ -44,7 +44,7 @@ async function reviewState(client,id){
   const {rows:[state]}=await client.query(`SELECT o.review_required AS required,
     (SELECT json_build_object('revision',r.revision,'by',w.login)
      FROM perm_draft_reviews r JOIN perm_web_accounts w ON w.account_id=r.reviewer
-     WHERE r.template_id=o.template_id ORDER BY r.revision DESC,r.reviewed_at DESC,r.reviewer LIMIT 1) AS last
+     WHERE r.template_id=o.template_id AND NOT perm_review_blocked(r.template_id,r.revision,r.reviewer) ORDER BY r.revision DESC,r.reviewed_at DESC,r.reviewer LIMIT 1) AS last
     FROM perm_owners o WHERE o.template_id=$1`,[id]);
   return state;
 }
@@ -62,6 +62,7 @@ export function registerCompanyReleases(app,pool){
             const grant=await client.query("SELECT FROM scope_paths WHERE key_digest=$1 AND company=$2 AND template_id=$3 AND action='publish'",[req.webDigest,company,id]);
             if(!grant.rowCount)return [403];
           }
+          if(path==='/publish-baseline')await client.query('SELECT FROM perm_company_spaces WHERE company=$1 FOR SHARE',[company]);
           const doc=await client.query(`SELECT t.id FROM templates t JOIN perm_owners o ON o.template_id=t.id
             WHERE o.customer=$1 AND o.trashed_at IS NULL AND t.id=$2 FOR UPDATE OF t FOR SHARE OF o`,[company,id]);
           if(!doc.rowCount)return [404];
@@ -113,6 +114,7 @@ export function registerCompanyReleases(app,pool){
     const review=await reviewState(client,id);
     if(review.required&&review.last?.revision!==snapshot.revision)return [409,{error:'review_required'}];
     const published=await publishLockedCurrent(client,{templateId:id,requestId:receipt});
+    await client.query('INSERT INTO perm_publication_boundaries VALUES ($1,$2) ON CONFLICT DO NOTHING',[id,snapshot.revision]);
     return [201,{version:published.version}];
   });
 }

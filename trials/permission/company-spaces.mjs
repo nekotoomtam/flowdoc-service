@@ -67,7 +67,7 @@ export function registerCompanySpaces(app, pool) {
         WHERE m.is_owner OR EXISTS (SELECT FROM perm_company_tag_managers g
           WHERE g.company=m.company AND g.account_id=m.account_id AND g.tag=t.tag)
       )
-      SELECT ${scoped} AS "documentScopes",m.company,m.is_owner AS "isOwner",
+      SELECT ${scoped} AS "documentScopes",${scoped} AS "companyReviewRules",m.company,m.is_owner AS "isOwner",
         (m.is_owner OR m.can_invite) AS "canInvite",m.is_owner AS "canCreateTag",
         (SELECT json_object_agg(g.tag, ARRAY(
           ${scoped ? 'SELECT b.action FROM scope_bindings b WHERE b.company=g.company AND b.issuer=g.company AND b.tag=g.tag ORDER BY b.action' : 'SELECT t.action FROM perm_tag_actions t WHERE t.provider=g.company AND t.tag=g.tag ORDER BY t.action'}
