@@ -1,3 +1,4 @@
+import {fontAssetsRead,fontFacesRead,fontReleasesRead} from '../dist/fonts/column-projections.js';
 import {migrateThrough028,legacyModule,legacyTemplate} from './helpers/historical-service.mjs';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {mkdtemp,readFile,writeFile,rm,cp,readdir} from 'node:fs/promises';
@@ -47,7 +48,7 @@ for kind in ['curve','composite','missing']:
  expect((await inspectFont(join(root,'curve.ttf'))).heightMetric).toBeUndefined();
 });
 it('stores immutable hash-bound profiles; retries reuse results, approval and assignments use CAS',async()=>{
- const p=manager(),f=await stageSet(pool,root),before=await pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id]);
+ const p=manager(),f=await stageSet(pool,root),before=await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.id]);
  const input=m(f.revision,{manifestDigest:f.manifestDigest}),a=await p.measure(f.id,input),again=await p.measure(f.id,input);
  expect(again).toEqual(a);expect(a).toMatchObject({releaseId:f.id,releaseManifestDigest:f.manifestDigest,outcome:'measured',topDesign:'586',unitsPerEm:1000});
  expect((await p.measure(f.id,m(f.revision,{manifestDigest:f.manifestDigest}))).id).toBe(a.id);
@@ -56,13 +57,13 @@ it('stores immutable hash-bound profiles; retries reuse results, approval and as
  await p.approve(a.id,m(f.revision,{profileDigest:a.profileDigest}));
  const assigned=await p.assign(f.id,m(0,{profileId:a.id,profileDigest:a.profileDigest}));expect(assigned.revision).toBe(1);
  await expect(p.assign(f.id,m(0,{profileId:a.id,profileDigest:a.profileDigest}))).rejects.toMatchObject({code:'STALE_CURRENT'});
- await expect(pool.query("UPDATE font_height_profiles SET top_design='123' WHERE id=$1",[a.id])).rejects.toThrow();
- await expect(pool.query('DELETE FROM font_height_profiles WHERE id=$1',[a.id])).rejects.toThrow();
- await expect(pool.query('DELETE FROM font_height_profile_reviews WHERE profile_id=$1',[a.id])).rejects.toThrow();
+ await expect(pool.query("UPDATE font_height_profiles SET fhp_top_design='123' WHERE fhp_id=$1",[a.id])).rejects.toThrow();
+ await expect(pool.query('DELETE FROM font_height_profiles WHERE fhp_id=$1',[a.id])).rejects.toThrow();
+ await expect(pool.query('DELETE FROM font_height_profile_reviews WHERE fhpr_profile_id=$1',[a.id])).rejects.toThrow();
  await p.revoke(a.id,m(f.revision,{profileDigest:a.profileDigest}));
  expect((await p.get(a.id)).reviewStatus).toBe('revoked');
  await expect(p.assign(f.id,m(1,{profileId:a.id,profileDigest:a.profileDigest}))).rejects.toMatchObject({code:'FONT_HEIGHT_PROFILE_UNREVIEWED'});
- expect((await pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows).toEqual(before.rows);
+ expect((await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.id])).rows).toEqual(before.rows);
  // A new service instance reads persisted data rather than process memory.
  expect((await manager().get(a.id)).id).toBe(a.id);
 });
@@ -84,7 +85,7 @@ it('accepts custom provenance with licenses; keeps Google imports and rejects fo
  await expect(customImport(lib,{provenance:{sourceName:'x',sourceVersion:'1',obtainedFrom:'C:/private/file.ttf',rightsNote:'x'}})).rejects.toMatchObject({code:'INVALID_FONT_INPUT'});
  const google=(await stageSet(pool,root)).candidate;
  await expect(lib.stageRelease({...request,requestId:randomUUID(),familyId:google.familyId,version:2})).rejects.toMatchObject({code:'FONT_BINDING_CONFLICT'});
- const assetCount=await pool.query("SELECT count(*) FROM font_assets WHERE sha256=$1",[face.sha256]);expect(assetCount.rows[0].count).toBe('1');
+ const assetCount=await pool.query(`SELECT count(*) FROM ${fontAssetsRead} AS font_assets WHERE sha256=$1`,[face.sha256]);expect(assetCount.rows[0].count).toBe('1');
  const withNull=await customImport(lib,{sourceWeight:null});
  const x=withNull.inspection.files[0];const pending=await lib.stageRelease({...request,requestId:randomUUID(),version:2,importId:withNull.inspection.id,faceBindings:[{assetId:x.assetId,sourceEvidenceId:x.sourceEvidenceId,sourceWeight:null,approvedWeight:400,style:'normal'}]});
  expect(pending.issues.some(i=>i.code==='FONT_WEIGHT_REVIEW_REQUIRED')).toBe(true);
@@ -96,7 +97,7 @@ it('invalidates profiles after preparing manifest changes, rejects tampered byte
  const lib=await createFontLibrary({pool,root,principal:'font-test-admin'});
  await lib.stageRelease({...a.candidate,requestId:randomUUID(),languageScope:['th']},{id:a.id,expectedRevision:a.revision});
  await expect(p.approve(profile.id,m(1,{profileDigest:profile.profileDigest}))).rejects.toMatchObject({code:'FONT_HEIGHT_PROFILE_STALE'});
- const separateRoot=await mkdtemp(join(root,'tampered-')),c=await stageSet(pool,separateRoot),asset=(await pool.query('SELECT a.storage_key FROM font_faces f JOIN font_assets a ON a.id=f.asset_id WHERE f.release_id=$1',[c.id])).rows[0];
+ const separateRoot=await mkdtemp(join(root,'tampered-')),c=await stageSet(pool,separateRoot),asset=(await pool.query(`SELECT a.storage_key FROM ${fontFacesRead} f JOIN ${fontAssetsRead} a ON a.id=f.asset_id WHERE f.release_id=$1`,[c.id])).rows[0];
  // Shared global asset content is deduplicated, so copy the valid bytes into this fixture root first.
  const keys=await readdir(join(separateRoot,'assets'));expect(keys.length).toBeGreaterThan(0);
  await writeFile(join(separateRoot,'assets',asset.storage_key),'tampered');
@@ -124,7 +125,7 @@ it('keeps new profile routes administrator-only and binds actor to authenticatio
   expect(await client.execute('height-assign',{id:f.id,...m(0,{profileId:id,profileDigest:created.json().value.profileDigest})})).toMatchObject({ok:true,value:{revision:1}});
   expect(await client.execute('height-show',{id})).toMatchObject({ok:true,value:{id,reviewStatus:'approved'}});
   expect(await client.execute('height-revoke',{...request,requestId:randomUUID()})).toMatchObject({ok:true,value:{reviewStatus:'revoked'}});
-  expect((await pool.query("SELECT actor FROM font_audit_events WHERE action='height-measure' AND summary->>'profileId'=$1",[id])).rows).toEqual([{actor:'route-admin'}]);
+  expect((await pool.query("SELECT fae_actor AS actor FROM font_audit_events WHERE fae_action='height-measure' AND fae_summary->>'profileId'=$1",[id])).rows).toEqual([{actor:'route-admin'}]);
  }finally{await app.close();}
 });
 it('stores missing-Regular diagnostics without making them approvable',async()=>{
@@ -138,7 +139,8 @@ it('upgrades a populated 018 database without changing assets, releases or legac
  await old.setup();try{
   for(const name of (await readdir('migrations')).filter(n=>/^\d{3}_.*\.sql$/.test(n)&&Number(n.slice(0,3))<=18))await cp(join('migrations',name),join(folder,name));
   expect((await migrate(old.pool,folder)).ok).toBe(true);
-  const f=await stageSet(old.pool,root),assets=(await old.pool.query('SELECT * FROM font_assets ORDER BY id')).rows,release=(await old.pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows;
+  const {createFontLibrary:oldLibrary}=await legacyModule('fonts/service');
+  const f=await stageSet(old.pool,root,{libraryFactory:oldLibrary}),assets=(await old.pool.query('SELECT * FROM font_assets ORDER BY id')).rows,release=(await old.pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows;
   const {createServer:oldServer}=await legacyModule('http/server');const app=oldServer({pool:old.pool,outputs:{},isReady:()=>true,authoring:{token:'d'.repeat(40),principal:'legacy-writer'},fontStorageRoot:root});await app.ready();
   let draft;
   try{
@@ -154,7 +156,8 @@ it('upgrades a populated 018 database without changing assets, releases or legac
   }finally{await app.close();}
   expect((await old.pool.query('SELECT * FROM font_assets ORDER BY id')).rows).toEqual(assets);
   expect((await old.pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows).toEqual(release);
-  const p=api.createFontHeightProfiles({pool:old.pool,root,principal:'font-test-admin'}),profile=await p.measure(f.id,m(f.revision,{manifestDigest:f.manifestDigest}));
+  const {createFontHeightProfiles:oldProfiles}=await legacyModule('fonts/heightProfiles');
+  const p=oldProfiles({pool:old.pool,root,principal:'font-test-admin'}),profile=await p.measure(f.id,m(f.revision,{manifestDigest:f.manifestDigest}));
   expect(profile.topDesign).toBe('586');
  }finally{await old.close();}
 });

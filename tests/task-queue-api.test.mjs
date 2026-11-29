@@ -1,3 +1,5 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
+import {taskColumns} from '../dist/tasks/task-column-projections.js';
 import{readQueueMemory}from'../dist/tasks/queue-resources.js';
 import{unitQueueResources}from'./helpers/unit-queue-headroom.mjs';
 import{beforeAll,beforeEach,afterAll,it,expect}from'vitest';import{Readable}from'node:stream';import{readFileSync}from'node:fs';import{mkdtemp,writeFile,readFile}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';import{pathToFileURL}from'node:url';import{request}from'node:http';import{createHash}from'node:crypto';
@@ -22,7 +24,7 @@ it('delivers terminal metric-loss feedback through HTTP and FlowDocMake for two 
  const cap=await capability(),events=[[],[]],calls=[];for(let n=0;n<2;n++){const path=join(root,'metric-'+n+'.json');await writeFile(path,JSON.stringify(payload(n)));calls.push(generateDocumentTask({baseUrl:base,token,docKey:'queue-api',payloadPath:path,outputPath:join(root,'metric-'+n+'.pdf'),queueMode:true,queueCapability:cap,onFeedback:e=>events[n].push(e)}).catch(e=>e));}
  processor=await startProcessor({pool,tasks:manager,files:{writePdf:async()=>{throw Error('unexpected legacy');}},policy:{retain:false,ttlHours:1,tempHours:1},pollMs:10});paused=false;
  await until(()=>entered===2);fault=true;const results=await Promise.all(calls);expect(results.every(r=>!r.ok)).toBe(true);
- for(const es of events){expect(es.some(e=>e.type==='error'&&e.detail.code==='UNAVAILABLE')).toBe(true);expect(es.some(e=>e.type==='artifact')).toBe(false);const id=es.find(e=>e.type==='task').taskId;expect((await pool.query('SELECT terminal_reason FROM tasks WHERE id=$1',[id])).rows[0].terminal_reason).toBe('UNAVAILABLE');expect((await pool.query('SELECT count(*) n FROM task_usage WHERE task_id=$1',[id])).rows[0].n).toBe('1');}
+ for(const es of events){expect(es.some(e=>e.type==='error'&&e.detail.code==='UNAVAILABLE')).toBe(true);expect(es.some(e=>e.type==='artifact')).toBe(false);const id=es.find(e=>e.type==='task').taskId;expect((await pool.query('SELECT task_terminal_reason AS terminal_reason FROM tasks WHERE task_id=$1',[id])).rows[0].terminal_reason).toBe('UNAVAILABLE');expect((await pool.query('SELECT count(*) n FROM task_usage WHERE tu_task_id=$1',[id])).rows[0].n).toBe('1');}
  expect(intake.queueSnapshot()).toMatchObject({workers:0,intakes:0,senders:0});
 });
 it('fails closed for old mode during transient metric loss while two queue pipelines hold grants, then recovers',async()=>{
@@ -38,22 +40,22 @@ it('fails closed for old mode during transient metric loss while two queue pipel
  expect(intake.queueSnapshot()).toMatchObject({intakes:0,waiters:0});
 });
 it('advertises opt-in duplex queue capacity and actual bounded two-worker count',async()=>{expect(await capability()).toMatchObject({mode:'queue-v1',earlyResponse:true,continuedUpload:true,maxOutstanding:10,maxOwnerTasks:10,maxIntakes:2,maxProcessing:2});expect(intake.queueSnapshot()).toMatchObject({memoryStat:{anon:expect.any(Number),file:expect.any(Number),kernel:expect.any(Number)},memoryEvents:{oom:0,oom_kill:0},memoryPeakBytes:expect.any(Number)});});
-it('emits taskId while upload is incomplete and terminates disconnect without consuming a whole body',async()=>{let ended=false,id;const req=request(base+'/documents',{method:'POST',headers:{...headers,'task-mode':'queue-v1'}},res=>{res.on('data',b=>{const text=b.toString();if(text.includes('"type":"task"')){expect(ended).toBe(false);id=text.match(/"taskId":"([^"]+)"/)?.[1];req.destroy();}});res.on('error',()=>{});});req.on('error',()=>{});req.write('--api-queue\r\n');await until(()=>id);await until(async()=>{const t=(await pool.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];return t?.status==='failed'&&t.cleanup_status==='done';});expect((await pool.query('SELECT terminal_reason FROM tasks WHERE id=$1',[id])).rows[0].terminal_reason).toBe('CONNECTION_LOST');expect(intake.queueSnapshot()).toMatchObject({intakes:0,waiters:0});});
+it('emits taskId while upload is incomplete and terminates disconnect without consuming a whole body',async()=>{let ended=false,id;const req=request(base+'/documents',{method:'POST',headers:{...headers,'task-mode':'queue-v1'}},res=>{res.on('data',b=>{const text=b.toString();if(text.includes('"type":"task"')){expect(ended).toBe(false);id=text.match(/"taskId":"([^"]+)"/)?.[1];req.destroy();}});res.on('error',()=>{});});req.on('error',()=>{});req.write('--api-queue\r\n');await until(()=>id);await until(async()=>{const t=(await pool.query(`SELECT ${taskColumns} FROM tasks WHERE task_id=$1`,[id])).rows[0];return t?.status==='failed'&&t.cleanup_status==='done';});expect((await pool.query('SELECT task_terminal_reason AS terminal_reason FROM tasks WHERE task_id=$1',[id])).rows[0].terminal_reason).toBe('CONNECTION_LOST');expect(intake.queueSnapshot()).toMatchObject({intakes:0,waiters:0});});
 it('accepts nine HTTP uploads fully into the server queue before releasing serial processing',async()=>{
  const cap=await capability(),events=[],calls=[];
  for(let n=0;n<9;n++){const path=join(root,'input-'+n+'.json');await writeFile(path,JSON.stringify(payload(n)));calls.push(generateDocumentTask({baseUrl:base,token,docKey:'queue-api',payloadPath:path,outputPath:join(root,'result-'+n+'.pdf'),queueMode:true,queueCapability:cap,onFeedback:e=>events.push(e)}));}
  const all=Promise.all(calls);all.catch(()=>{});
- await until(async()=>Number((await pool.query("SELECT count(*) n FROM tasks WHERE status='queued'")).rows[0].n)===9);
+ await until(async()=>Number((await pool.query("SELECT count(*) n FROM tasks WHERE task_status='queued'")).rows[0].n)===9);
  expect(new Set(events.filter(e=>e.type==='task').map(e=>e.taskId)).size).toBe(9);
- expect((await pool.query("SELECT count(*) n FROM generation_jobs WHERE status='running'")).rows[0].n).toBe('0');
- const held=(await pool.query('SELECT max(storage_held_bytes) n FROM task_resource_reservations WHERE queue_slot_held')).rows[0].n;expect(Number(held)).toBe(8*1048576);
+ expect((await pool.query(`SELECT count(*) n FROM ${generationJobsRead} AS generation_jobs WHERE status='running'`)).rows[0].n).toBe('0');
+ const held=(await pool.query('SELECT max(trr_storage_held_bytes) n FROM task_resource_reservations WHERE trr_queue_slot_held')).rows[0].n;expect(Number(held)).toBe(8*1048576);
  processor=await startProcessor({pool,tasks:manager,files:{writePdf:async()=>{throw Error('legacy unexpected');}},policy:{retain:false,ttlHours:1,tempHours:1},pollMs:5});paused=false;
  const results=await all;expect(results).toHaveLength(9);
  for(let n=0;n<9;n++){const r=results[n],b=await readFile(r.path);expect(b.subarray(0,5).toString()).toBe('%PDF-');expect(createHash('sha256').update(b).digest('hex')).toBe(r.sha256);if(process.env.FLOWDOC_TASK_PROOF_DIR)await writeFile(join(process.env.FLOWDOC_TASK_PROOF_DIR,'queue-nine-'+n+'.pdf'),b);}
  const ids=results.map(r=>r.taskId);
- await until(async()=>Number((await pool.query("SELECT count(*) n FROM tasks WHERE id=ANY($1::uuid[]) AND status='succeeded' AND cleanup_status='done'",[ids])).rows[0].n)===9);
- expect((await pool.query('SELECT count(*) n FROM task_usage WHERE task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('9');
- expect(Number((await pool.query('SELECT sum(storage_held_bytes) n FROM task_resource_reservations WHERE task_id=ANY($1::uuid[])',[ids])).rows[0].n)).toBe(0);
+ await until(async()=>Number((await pool.query("SELECT count(*) n FROM tasks WHERE task_id=ANY($1::uuid[]) AND task_status='succeeded' AND task_cleanup_status='done'",[ids])).rows[0].n)===9);
+ expect((await pool.query('SELECT count(*) n FROM task_usage WHERE tu_task_id=ANY($1::uuid[])',[ids])).rows[0].n).toBe('9');
+ expect(Number((await pool.query('SELECT sum(trr_storage_held_bytes) n FROM task_resource_reservations WHERE trr_task_id=ANY($1::uuid[])',[ids])).rows[0].n)).toBe(0);
  expect(intake.queueSnapshot()).toMatchObject({intakes:0,waiters:0,creditsMiB:128});
 },60000);
 it('rejects unknown/duplicate queue selectors and unauthorized requests before creating tasks',async()=>{const before=Number((await pool.query('SELECT count(*) n FROM tasks')).rows[0].n);for(const[extra,code]of[[{'task-mode':'unknown'},400],[{'task-mode':'queue-v1',authorization:'Bearer bad'},401]]){const r=await fetch(base+'/documents',{method:'POST',headers:{...headers,...extra},body:multipart(0)});expect(r.status).toBe(code);}const status=await new Promise(resolve=>{const r=request(base+'/documents',{method:'POST',headers:{...headers,'task-mode':['queue-v1','queue-v1']}},res=>{res.resume();resolve(res.statusCode);});r.end(multipart(0));});expect(status).toBe(400);expect(Number((await pool.query('SELECT count(*) n FROM tasks')).rows[0].n)).toBe(before);});
@@ -67,8 +69,8 @@ it('shares intake slots with old mode, reports receive waiting and expires the w
   await until(()=>intake.queueSnapshot().intakes===2);
   const third=request(base+'/documents',{method:'POST',headers:{...headers,'task-mode':'queue-v1'}},res=>{res.on('data',b=>{thirdText+=b;thirdId??=thirdText.match(/"taskId":"([^"]+)"/)?.[1];});res.on('end',()=>thirdEnded=true);res.on('error',()=>{});});third.on('error',()=>{});requests.push(third);third.write('--api-queue\r\n');
   await until(()=>thirdId&&intake.queueSnapshot().waiters===1);expect(oldResponse).toBe(false);expect(thirdText).toContain('"waitReason":"receive_slot"');
-  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[thirdId])).rows[0].status).toBe('awaiting_input');
-  await pool.query('ALTER TABLE tasks DISABLE TRIGGER task_identity_guard');try{await pool.query("UPDATE tasks SET created_at=now()-interval '4 hours',expires_at=now()-interval '1 hour' WHERE id=$1",[thirdId]);}finally{await pool.query('ALTER TABLE tasks ENABLE TRIGGER task_identity_guard');}
+  expect((await pool.query('SELECT task_status AS status FROM tasks WHERE task_id=$1',[thirdId])).rows[0].status).toBe('awaiting_input');
+  await pool.query('ALTER TABLE tasks DISABLE TRIGGER task_identity_guard');try{await pool.query("UPDATE tasks SET task_created_at=now()-interval '4 hours',task_expires_at=now()-interval '1 hour' WHERE task_id=$1",[thirdId]);}finally{await pool.query('ALTER TABLE tasks ENABLE TRIGGER task_identity_guard');}
   await intake.sweep();await until(()=>thirdEnded);expect(thirdText).toContain('"code":"TASK_EXPIRED"');expect(thirdText).toContain('"status":"expired"');expect(thirdText).not.toContain('Content-Type: application/pdf');
  }finally{for(const r of requests)r.destroy();await until(()=>intake.queueSnapshot().intakes===0&&intake.queueSnapshot().waiters===0);}
 });

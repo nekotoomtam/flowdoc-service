@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp} from 'node:fs/promises';
@@ -42,7 +43,7 @@ it('renders actual area images and retains image warnings',async()=>{
  const r={...request([0,0,1].map((index,i)=>({photo:u.items[index].resourceId,caption:'AREA-'+i+'\n'+'ตรวจสอบหลักฐาน\n'.repeat(8)}))),uploadId:u.uploadId};
  const result=await finish(r);expect(result.pdf.statusCode).toBe(200);expect(result.pdf.rawPayload.subarray(0,5).toString()).toBe('%PDF-');expect(result.view.warnings.some(w=>w.code==='IMAGE_UNUSABLE')).toBe(true);
  const raw=result.pdf.rawPayload.toString('latin1');expect((raw.match(/\/Subtype \/Image/g)??[]).length).toBe(1);
- expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[result.job.jobId])).rows[0].original_input).toEqual(r);
+ expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[result.job.jobId])).rows[0].original_input).toEqual(r);
 });
 it('renders empty Area values without upload, rejects accepted foreign resource',async()=>{
  for(const details of [[]]){const r=request([]);r.sections[0].data.details=details;expect((await finish(r)).pdf.statusCode).toBe(200);}

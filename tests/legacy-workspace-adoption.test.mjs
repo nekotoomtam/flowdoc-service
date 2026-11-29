@@ -1,22 +1,22 @@
-import {cp,mkdtemp,readFile,rm} from 'node:fs/promises';
+import {cp,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {expect,it} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {prepareGeneration,validateTemplate} from '@flowdoc/core';
-import {registerTemplate} from '../dist/templates/registry.js';
+import {legacyModule} from './helpers/historical-service.mjs';
 import {migrate} from '../dist/db/migrate.js';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 
 const migration='033_adopt_legacy_workspaces.sql';
-const outputMigration='034_output_and_integration_columns.sql';
+const upgrades=(await readdir('migrations')).filter(name=>/^\d{3}_.*\.sql$/.test(name)&&name>=migration).sort();
 
 async function withPreviousSchema(check){
  const db=isolatedDatabase();
  const directory=await mkdtemp(join(tmpdir(),'flowdoc-workspaces-032-'));
  await db.setup();
  try{
-  await cp('migrations',directory,{recursive:true,filter:file=>!file.endsWith(migration)&&!file.endsWith(outputMigration)});
+  await cp('migrations',directory,{recursive:true,filter:file=>!upgrades.includes(basename(file))});
   expect((await migrate(db.pool,directory)).ok).toBe(true);
   await check(db.pool);
  }finally{
@@ -36,16 +36,17 @@ function insertUpload(db,key,principal=null){
 it('assigns legacy unowned templates and uploads to A only during migration',()=>withPreviousSchema(async db=>{
  await insertTemplate(db,'historic-template');
  await insertUpload(db,'historic-upload');
- expect(await migrate(db)).toMatchObject({ok:true,value:{applied:[migration,outputMigration]}});
+ expect(await migrate(db)).toMatchObject({ok:true,value:{applied:upgrades}});
  const {workspace_id:a}= (await db.query("SELECT ws_id AS workspace_id FROM workspaces WHERE ws_legacy_workspace_key='A' AND ws_kind='company'")).rows[0];
- expect((await db.query("SELECT workspace_id FROM templates WHERE id='historic-template'")).rows).toEqual([{workspace_id:a}]);
- expect((await db.query("SELECT workspace_id FROM upload_sessions WHERE request_key='historic-upload'")).rows).toEqual([{workspace_id:a}]);
+ expect((await db.query("SELECT tpl_workspace_id AS workspace_id FROM templates WHERE tpl_id='historic-template'")).rows).toEqual([{workspace_id:a}]);
+ expect((await db.query("SELECT us_workspace_id AS workspace_id FROM upload_sessions WHERE us_request_key='historic-upload'")).rows).toEqual([{workspace_id:a}]);
 
- await insertTemplate(db,'post-migration-template');
- await insertUpload(db,'post-migration-upload');
+ await db.query("INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name) VALUES ('post-migration-template','post-migration-template','Post migration')");
+ await db.query(`INSERT INTO upload_sessions(us_request_key,us_manifest_digest,us_reserved_bytes,us_last_progress_at,us_expires_at,us_absolute_expires_at)
+  VALUES ('post-migration-upload','fixture',0,now(),now()+interval '1 hour',now()+interval '2 hours')`);
  expect(await migrate(db)).toMatchObject({ok:true,value:{applied:[]}});
- expect((await db.query("SELECT workspace_id FROM templates WHERE id='post-migration-template'")).rows).toEqual([{workspace_id:null}]);
- expect((await db.query("SELECT workspace_id FROM upload_sessions WHERE request_key='post-migration-upload'")).rows).toEqual([{workspace_id:null}]);
+ expect((await db.query("SELECT tpl_workspace_id AS workspace_id FROM templates WHERE tpl_id='post-migration-template'")).rows).toEqual([{workspace_id:null}]);
+ expect((await db.query("SELECT us_workspace_id AS workspace_id FROM upload_sessions WHERE us_request_key='post-migration-upload'")).rows).toEqual([{workspace_id:null}]);
 }));
 
 it('keeps an already assigned workspace and resolves an explicit legacy company owner',()=>withPreviousSchema(async db=>{
@@ -71,7 +72,7 @@ it('keeps an already assigned workspace and resolves an explicit legacy company 
  await db.query("UPDATE upload_sessions SET workspace_id=$1 WHERE request_key='assigned'",[b.workspace_id]);
  await insertUpload(db,'linked');
  const template=JSON.parse(await readFile('examples/srs-template.json','utf8'));
- const registered=await registerTemplate(db,JSON.stringify(template));
+ const registered=await (await legacyModule('templates/registry')).registerTemplate(db,JSON.stringify(template));
  expect(registered.ok).toBe(true);
  await db.query('UPDATE templates SET workspace_id=$2 WHERE id=$1',[template.templateId,b.workspace_id]);
  const valid=validateTemplate(template);
@@ -84,10 +85,10 @@ it('keeps an already assigned workspace and resolves an explicit legacy company 
   [jobId,registered.value.versionId,request,prepared.value,JSON.stringify(prepared.value.warnings),JSON.stringify(prepared.value.skippedContentIndices)]);
  await db.query("INSERT INTO upload_job_claims(upload_id,job_id,resource_ids) SELECT id,$1,'[]' FROM upload_sessions WHERE request_key='linked'",[jobId]);
  expect((await migrate(db)).ok).toBe(true);
- expect((await db.query('SELECT id,workspace_id FROM templates WHERE id<>$1 ORDER BY id',[template.templateId])).rows).toEqual([
+ expect((await db.query('SELECT tpl_id AS id,tpl_workspace_id AS workspace_id FROM templates WHERE tpl_id<>$1 ORDER BY tpl_id',[template.templateId])).rows).toEqual([
   {id:'assigned',workspace_id:b.workspace_id},{id:'legacy-owner',workspace_id:b.workspace_id},{id:'legacy-unowned',workspace_id:a.workspace_id},{id:'permission-owner',workspace_id:b.workspace_id},
  ]);
- expect((await db.query('SELECT request_key,workspace_id FROM upload_sessions ORDER BY request_key')).rows).toEqual([
+ expect((await db.query('SELECT us_request_key AS request_key,us_workspace_id AS workspace_id FROM upload_sessions ORDER BY us_request_key')).rows).toEqual([
   {request_key:'assigned',workspace_id:b.workspace_id},{request_key:'legacy-owner',workspace_id:b.workspace_id},{request_key:'legacy-unowned',workspace_id:a.workspace_id},{request_key:'linked',workspace_id:b.workspace_id},
  ]);
 }));

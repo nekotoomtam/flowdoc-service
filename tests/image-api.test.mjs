@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,readdir,writeFile,stat} from 'node:fs/promises';
@@ -38,15 +39,15 @@ it('uploads JPEG/alpha PNG, exports repeated sizes with warnings/progress and im
  const placements=[...pdf.rawPayload.toString('latin1').matchAll(/q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im/g)];expect(placements).toHaveLength(3);
  // Prepared dimensions are rounded; placement still centers the image inside the right-aligned 225pt frame.
  const smallWidth=Number(placements[1][1]);expect(Number(placements[1][3])).toBeCloseTo(190*72/25.4-225+(225-smallWidth)/2);
- const saved=(await db.pool.query('SELECT original_input,warnings_json FROM generation_jobs WHERE id=$1',[job.jobId])).rows[0];expect(saved.original_input).toEqual(request);expect(saved.warnings_json).toEqual([]);
+ const saved=(await db.pool.query(`SELECT original_input,warnings_json FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job.jobId])).rows[0];expect(saved.original_input).toEqual(request);expect(saved.warnings_json).toEqual([]);
  expect((await readdir(join(root,'staging','jobs',job.jobId))).length).toBeGreaterThan(0);
  if(process.env.FLOWDOC_IMAGE_ARTIFACT)await writeFile(process.env.FLOWDOC_IMAGE_ARTIFACT,pdf.rawPayload);
  const directory=resources.jobDirectory(job.jobId);let size=bytes.reduce((n,b)=>n+b.length,0);for(const name of await readdir(directory))size+=(await stat(join(directory,name))).size;
- expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(size);
+ expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(size);
  await uploads.recover();expect((await readdir(directory)).length).toBeGreaterThan(0);
- const finish=+(await db.pool.query('SELECT finished_at FROM generation_jobs WHERE id=$1',[job.jobId])).rows[0].finished_at;
+ const finish=+(await db.pool.query(`SELECT finished_at FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job.jobId])).rows[0].finished_at;
  const later=createUploads({pool:db.pool,files:resources,config:readUploadConfig({}),clock:()=>finish+3599999});await later.cleanup();expect((await readdir(directory)).length).toBeGreaterThan(0);
- const expired=createUploads({pool:db.pool,files:resources,config:readUploadConfig({}),clock:()=>finish+3600000});await expired.cleanup();await expect(stat(directory)).rejects.toMatchObject({code:'ENOENT'});expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(0);
+ const expired=createUploads({pool:db.pool,files:resources,config:readUploadConfig({}),clock:()=>finish+3600000});await expired.cleanup();await expect(stat(directory)).rejects.toMatchObject({code:'ENOENT'});expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(0);
 },60000);
 it('rejects missing/wrong references and turns a blocked URL into a persisted warning',async()=>{
  const s=ok((await app.inject({method:'POST',url:'/uploads',payload:{requestKey:'blocked-url',items:[{key:'url',source:'url',url:'https://127.0.0.1/private'}]}})).json());
@@ -57,7 +58,7 @@ it('rejects missing/wrong references and turns a blocked URL into a persisted wa
  const job=ok((await app.inject({method:'POST',url:'/jobs',payload:{docKey:'uat-images',data:{},uploadId:s.uploadId,sections:[{sectionKey:'S0001',instanceKey:'I0001',...({data:{content:content}})}]}})).json());
  let view;for(let n=0;n<500;n++){view=ok((await app.inject({method:'GET',url:'/jobs/'+job.jobId})).json());if(['failed','succeeded'].includes(view.status))break;await new Promise(r=>setTimeout(r,20));}
  expect(view.status).toBe('succeeded');expect(view.warnings.some(w=>w.code==='IMAGE_UNUSABLE')).toBe(true);expect(JSON.stringify(view)).not.toContain('127.0.0.1');
- const item=(await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0];expect(Number(item.reserved_bytes)).toBe(0);
+ const item=(await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0];expect(Number(item.reserved_bytes)).toBe(0);
 },30000);
 it('keeps exporting with a warning when preparation capacity is exhausted without leaking bytes',async()=>{
  await processor.stop();const config=readUploadConfig({UPLOAD_FILE_BYTES:'1048576',UPLOAD_SET_BYTES:'1048576',UPLOAD_STAGING_BYTES:'1048576'});
@@ -68,5 +69,5 @@ it('keeps exporting with a warning when preparation capacity is exhausted withou
  const job=ok((await app.inject({method:'POST',url:'/jobs',payload:{docKey:'uat-images',data:{},uploadId:s.uploadId,sections:[{sectionKey:'S0001',instanceKey:'I0001',...({data:{content:[{format:'photo',data:{photo:s.items[0].resourceId}}]}})}]}})).json());
  let view;for(let n=0;n<500;n++){view=ok((await app.inject({method:'GET',url:'/jobs/'+job.jobId})).json());if(['failed','succeeded'].includes(view.status))break;await new Promise(r=>setTimeout(r,20));}
  expect(view.status).toBe('succeeded');expect(view.warnings.some(w=>w.code==='IMAGE_UNUSABLE')).toBe(true);expect(await readdir(resources.jobDirectory(job.jobId))).toEqual([]);
- expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(bytes.length);
+ expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(bytes.length);
 },30000);

@@ -1,3 +1,4 @@
+import {fontReleasesRead} from '../dist/fonts/column-projections.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {calculateFontHeightAdjustment,FONT_HEIGHT_METHOD} from '@flowdoc/core';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
@@ -36,12 +37,12 @@ it.runIf(!!process.env.HEIGHT_SUPPLIED_DIR)('imports the supplied TH custom set 
   const imported=await lib.createImport({requestId:randomUUID(),reason:'Supplied verification',files:bytes.map((b,i)=>({clientKey:'f'+i,byteLength:b.length,sha256:sha(b)})),licenseFiles:[{clientKey:'license',byteLength:license.length,sha256:sha(license)}],sourceEvidence:evidence});
   for(const [i,b] of bytes.entries())await lib.receive(imported.id,'f'+i,(async function*(){yield b;})());await lib.receive(imported.id,'license',(async function*(){yield license;})());
   const inspected=await lib.inspectImport(imported.id,m(0)),release=await lib.stageRelease({requestId:randomUUID(),reason:'Supplied verification',familyId:family.id,version:1,importId:imported.id,languageScope:['th','en'],faceBindings:inspected.files.map(f=>{const meta=metadata[Number(f.clientKey.slice(1))];return {assetId:f.assetId,sourceEvidenceId:f.sourceEvidenceId,sourceWeight:null,approvedWeight:meta.rawWeight,style:meta.style,conflictResolution:{reason:'Approve file-declared weight; upstream weight unavailable',sourceWeight:null,approvedWeight:meta.rawWeight}};})});
-  expect(release.issues).toEqual([]);const before=(await pool.query('SELECT * FROM font_releases WHERE id=$1',[release.id])).rows;
+  expect(release.issues).toEqual([]);const before=(await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[release.id])).rows;
   const profile=await profiles.measure(release.id,m(release.revision,{manifestDigest:release.manifestDigest}));
   expect(profile.outcome).toBe('measured');if(set.top)expect(profile.topDesign).toBe(set.top);
   if(custom)expect(profile.referenceId).toBe('th-sarabun-new-1.35-regular');
   await profiles.approve(profile.id,m(release.revision,{profileDigest:profile.profileDigest}));await profiles.assign(release.id,m(0,{profileId:profile.id,profileDigest:profile.profileDigest}));
-  expect((await pool.query('SELECT * FROM font_releases WHERE id=$1',[release.id])).rows).toEqual(before);
+  expect((await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[release.id])).rows).toEqual(before);
   const adjusted=calculateFontHeightAdjustment({fontSizePt:16,sourceMetric:{methodId:FONT_HEIGHT_METHOD,unitsPerEm:1000,topDesign:'400'},targetMetric:{methodId:profile.methodId,unitsPerEm:profile.unitsPerEm,topDesign:profile.topDesign}});
   const expected={thsarabunnew:16,sarabun:10.921502,'ibm-plex-sans-thai':11.721612,pridi:11.764706,'noto-sans-thai-looped':11.3879,'noto-serif-thai':11.552347,prompt:11.962617};
   expect(adjusted).toEqual({ok:true,value:{fontSizePt:expected[set.key],methodId:FONT_HEIGHT_METHOD}});
@@ -53,9 +54,9 @@ it('adds profiles to real active and retired releases without changing lifecycle
  const f=await releaseSet(pool,root,await stageSet(pool,root)),profiles=createFontHeightProfiles({pool,root,principal:'font-test-admin'}),life=createFontLifecycle({pool,root,principal:'font-test-admin'});
  for(const state of ['active','retired']){
   if(state==='retired')await life.retire(f.id,m(f.revision));
-  const before=(await pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows[0];
+  const before=(await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.id])).rows[0];
   const p=await profiles.measure(f.id,m(before.revision,{manifestDigest:f.manifestDigest}));
   await profiles.approve(p.id,m(before.revision,{profileDigest:p.profileDigest}));
-  expect((await pool.query('SELECT * FROM font_releases WHERE id=$1',[f.id])).rows[0]).toEqual(before);
+  expect((await pool.query(`SELECT * FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.id])).rows[0]).toEqual(before);
  }
 },120000);

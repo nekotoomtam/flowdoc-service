@@ -1,3 +1,4 @@
+import {fontAssetsRead,fontFacesRead} from './column-projections.js';
 import {OperationError} from '../errors.js';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -14,9 +15,9 @@ export const specimen={version:1,en:'Font review ABCDEFGHIJKLMNOPQRSTUVWXYZ abcd
 export const suiteDigest=fingerprint(specimen);
 export const bytesHash=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
 export async function reviewSnapshot(c:PoolClient,r:any){
- const rows=(await c.query('SELECT f.id,f.asset_id,f.source_evidence_id,f.raw_weight,f.source_weight,f.approved_weight,f.style,f.conflict_resolution,a.sha256,a.storage_key,a.byte_length,a.parsed_metadata,e.metadata AS source FROM font_faces f JOIN font_assets a ON a.id=f.asset_id JOIN font_source_evidence e ON e.id=f.source_evidence_id WHERE f.release_id=$1 ORDER BY f.id',[r.id])).rows;
+ const rows=(await c.query(`SELECT f.id,f.asset_id,f.source_evidence_id,f.raw_weight,f.source_weight,f.approved_weight,f.style,f.conflict_resolution,a.sha256,a.storage_key,a.byte_length,a.parsed_metadata,e.fse_metadata AS source FROM ${fontFacesRead} f JOIN ${fontAssetsRead} a ON a.id=f.asset_id JOIN font_source_evidence e ON e.fse_id=f.source_evidence_id WHERE f.release_id=$1 ORDER BY f.id`,[r.id])).rows;
  const faces=[];
- for(const f of rows){const licenses=[];for(const id of f.source.licenseAssetIds??[]){const a=(await c.query("SELECT id,sha256,storage_key,byte_length FROM font_assets WHERE id=$1 AND format='license-text'",[id])).rows[0];if(!a)fontError('FONT_LICENSE_UNAVAILABLE');licenses.push(a);}faces.push({...f,licenses});}
+ for(const f of rows){const licenses=[];for(const id of f.source.licenseAssetIds??[]){const a=(await c.query(`SELECT id,sha256,storage_key,byte_length FROM ${fontAssetsRead} AS font_assets WHERE id=$1 AND format='license-text'`,[id])).rows[0];if(!a)fontError('FONT_LICENSE_UNAVAILABLE');licenses.push(a);}faces.push({...f,licenses});}
  return {releaseId:r.id,manifestDigest:r.manifest_digest,languageScope:r.language_scope,issues:r.issues,faces};
 }
 export async function verifySnapshot(root:string,snapshot:any){

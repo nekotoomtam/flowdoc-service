@@ -31,8 +31,8 @@ export async function snapshotResources(snapshot:FontSnapshot,tempRoot:string,ro
  const resources=await loadLibraryFonts(base.value,[...inputs.values()]);if(!resources.ok)return fontError(resources.issues[0]?.code??'FONT_CHECK_UNAVAILABLE');return resources.value;
 }
 export async function persistJobFonts(c:PoolClient,jobId:string,snapshot:FontSnapshot){
- const inserted=await c.query('INSERT INTO job_font_snapshots(job_id,snapshot) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING job_id',[jobId,JSON.stringify(snapshot)]);
+ const inserted=await c.query('INSERT INTO job_font_snapshots(jfs_job_id,jfs_snapshot) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING jfs_job_id',[jobId,JSON.stringify(snapshot)]);
  if(!inserted.rowCount)return; // An upload replay retains its original immutable snapshot.
  const ids=[...new Set(snapshot.bindings.flatMap(f=>[f.assetId,...f.licenses.map(l=>l.id)]))];
- for(const id of ids)await c.query('INSERT INTO job_font_assets(job_id,asset_id) VALUES($1,$2)',[jobId,id]);
+ for(const id of ids)await c.query('INSERT INTO job_font_assets(jfa_job_id,jfa_asset_id) VALUES($1,$2)',[jobId,id]);
 }

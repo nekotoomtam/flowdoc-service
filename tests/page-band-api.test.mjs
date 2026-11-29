@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
@@ -40,9 +41,9 @@ it('exposes schemas without layout graph and preserves version after current lab
  const contract=ok((await app.inject('/templates/page-bands/contract?version=1')).json());expect(contract.globalSchema.fields.photo.type).toBe('image');expect(contract.sections[0].header.fields.logo.type).toBe('image');expect(contract.sections[0].footer.fields.contact.type).toBe('string');expect(contract).toHaveProperty('sections');expect(contract).not.toHaveProperty('pageLayouts');expect(JSON.stringify(contract)).not.toContain('rootIds');
 });
 it('rejects invalid data before creating a job',async()=>{
- const before=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+ const before=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
  expect((await app.inject({method:'POST',url:'/jobs',payload:{docKey:'page-bands',data:{},sections:[{sectionKey:"main",instanceKey:"unknown-main",...({data:{content:[]}})}]}})).statusCode).toBe(422);
- expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(before);
+ expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(before);
 });
 it('deletes authored Area and owned DB rows while published snapshot remains identical',async()=>{
  const t=fixture();t.templateId=t.docKey='band-deletion';t.globalSchema.fields.details={type:'area',areaId:'static-area'};
@@ -64,7 +65,7 @@ it('claims static images and exports both empty content and multi-section reques
   const receipt=await app.inject({method:'POST',url:'/jobs',payload:r});expect(receipt.statusCode,receipt.body).toBe(202);const job=ok(receipt.json());let view;
   for(let i=0;i<400;i++){view=ok((await app.inject('/jobs/'+job.jobId)).json());if(['succeeded','failed'].includes(view.status))break;await new Promise(r=>setTimeout(r,25));}
   expect(view.status,JSON.stringify(view)).toBe('succeeded');const pdf=await app.inject('/jobs/'+job.jobId+'/pdf');expect(pdf.statusCode).toBe(200);expect(pdf.rawPayload.subarray(0,5).toString()).toBe('%PDF-');expect(pdf.rawPayload.toString('latin1')).toContain('/Subtype /Image');
-  expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[job.jobId])).rows[0].original_input).toEqual(r);
+  expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job.jobId])).rows[0].original_input).toEqual(r);
   if(process.env.EVIDENCE_DIR){await mkdir(process.env.EVIDENCE_DIR,{recursive:true});await writeFile(join(process.env.EVIDENCE_DIR,'page-bands-api-'+mode+'.pdf'),pdf.rawPayload);}
  }
 },30000);

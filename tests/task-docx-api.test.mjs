@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {unitQueueResources} from './helpers/unit-queue-headroom.mjs';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFile,writeFile,mkdtemp,readdir} from 'node:fs/promises';
@@ -29,7 +30,7 @@ beforeAll(async()=>{
  const files=['Regular','Bold','Italic','BoldItalic'].map(f=>join(folder,'BaiJamjuree-'+f+'.ttf'));
  const font=await stageSet(pool,process.env.FONT_STORAGE_DIR,{files,weights:[400,700,400,700]});
  // Isolated accepted-font fixture, following existing task/font pipeline tests.
- await pool.query("UPDATE font_releases SET state='active',ever_activated_at=now() WHERE id=$1",[font.id]);
+ await pool.query("UPDATE font_releases SET frel_state='active',frel_ever_activated_at=now() WHERE frel_id=$1",[font.id]);
  const t=smallTemplate();t.templateId=t.docKey='i6-type-images';t.schemaVersion=2;
  const faces=[[400,'normal'],[700,'normal'],[400,'italic'],[700,'italic']];t.styles={};
  t.areaFormats.item.inputSchema.fields.anchor={type:'string',required:true};
@@ -53,8 +54,8 @@ for(const name of ['typography','merged','navigation'])for(const queue of [false
  const c=cases[name],format=requested==='DOCX'?'docx':'pdf',r=await fetch(url+'/documents',{method:'POST',headers:{authorization:auth,'doc-key':c.template.docKey,'content-type':'multipart/form-data; boundary=i6-pair',...(requested?{'output-format':requested}:{}),...(queue?{'task-mode':'queue-v1'}:{})},body:c.multipart});expect(r.status).toBe(200);
  const all=Buffer.from(await r.arrayBuffer()),file=artifact([all]);expect(file.headers).toContain('filename="document.'+format+'"');expect(file.bytes.subarray(0,format==='pdf'?5:2).toString()).toBe(format==='pdf'?'%PDF-':'PK');
  const taskId=all.toString().match(/"taskId":"([^"]+)"/)?.[1];expect(taskId).toBeTruthy();let task;for(let n=0;n<100;n++){task=await intake.inspect(auth,taskId);if(task.status==='succeeded')break;await new Promise(r=>setTimeout(r,10));}expect(task.status).toBe('succeeded');expect(task.outputFormat).toBe(format);
- const job=(await pool.query('SELECT * FROM generation_jobs WHERE task_id=$1',[taskId])).rows[0],stored=(await pool.query('SELECT do_sha256 AS sha256,do_output_format AS output_format,do_page_count AS page_count FROM document_outputs WHERE do_job_id=$1',[job.id])).rows[0];expect(stored.sha256).toBe(sha(file.bytes));expect(stored.output_format).toBe(format);expect(format==='docx'?stored.page_count===null:Number(stored.page_count)>0).toBe(true);
- const originals=(await pool.query("SELECT id,logical_path,checksum,received_bytes,media_type FROM task_files WHERE task_id=$1 AND role='original_image' ORDER BY part_order",[taskId])).rows;expect(originals).toHaveLength(c.images.length);for(const [i,img] of c.images.entries()){expect(originals[i].checksum).toBe(sha(img.bytes));expect(originals[i].media_type).toBe(img.type);}
+ const job=(await pool.query(`SELECT * FROM ${generationJobsRead} AS generation_jobs WHERE task_id=$1`,[taskId])).rows[0],stored=(await pool.query('SELECT do_sha256 AS sha256,do_output_format AS output_format,do_page_count AS page_count FROM document_outputs WHERE do_job_id=$1',[job.id])).rows[0];expect(stored.sha256).toBe(sha(file.bytes));expect(stored.output_format).toBe(format);expect(format==='docx'?stored.page_count===null:Number(stored.page_count)>0).toBe(true);
+ const originals=(await pool.query("SELECT tf_id AS id,tf_logical_path AS logical_path,tf_checksum AS checksum,tf_received_bytes AS received_bytes,tf_media_type AS media_type FROM task_files WHERE tf_task_id=$1 AND tf_role='original_image' ORDER BY tf_part_order",[taskId])).rows;expect(originals).toHaveLength(c.images.length);for(const [i,img] of c.images.entries()){expect(originals[i].checksum).toBe(sha(img.bytes));expect(originals[i].media_type).toBe(img.type);}
  const key=name+'-'+(queue?'queue':'normal')+'-'+(requested??'default');await writeFile(join(proof,key+'.'+format),file.bytes);
  results.push({name,key,requested:requested??null,format,queue,taskId,jobId:job.id,templateSha256:sha(JSON.stringify(c.template)),businessInputSha256:sha(JSON.stringify(c.input)),rawMultipartSha256:sha(c.multipart),preparedInputSha256:sha(JSON.stringify(job.prepared_input)),originalInput:job.original_input,originalImages:originals,artifact:{sha256:sha(file.bytes),bytes:file.bytes.length,pageCount:stored.page_count},resourceIdPolicy:'Per-task image IDs are retained individually; raw business input and original-image hashes must match, no output/layout normalization.'});
 },30000);

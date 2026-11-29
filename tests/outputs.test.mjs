@@ -12,7 +12,7 @@ const api=await import('../dist/storage/outputs.js').catch(()=>({}));
 const db=isolatedDatabase(),pool=db.pool;let files,root;
 const input=JSON.parse(readFileSync('examples/srs-request.json','utf8'));
 beforeAll(async()=>{await db.setup();expect((await migrate(pool)).ok).toBe(true);expect((await registerTemplate(pool,readFileSync('examples/srs-template.json','utf8'))).ok).toBe(true);root=await mkdtemp(join(tmpdir(),'flowdoc-outputs-'));files=await createPdfFiles(root);});afterAll(()=>db.close());
-async function fixture(retain=false){const r=await submitJob(pool,input);expect(r.ok).toBe(true);const id=r.value.jobId;await files.writePdf(id,Buffer.from('%PDF-test'));await pool.query("UPDATE generation_jobs SET status='succeeded' WHERE id=$1",[id]);await pool.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain) VALUES(uuidv7(),$1,$2,'application/pdf',9,$3)",[id,id+'.pdf',retain]);return id;}
+async function fixture(retain=false){const r=await submitJob(pool,input);expect(r.ok).toBe(true);const id=r.value.jobId;await files.writePdf(id,Buffer.from('%PDF-test'));await pool.query("UPDATE generation_jobs SET gj_status='succeeded' WHERE gj_id=$1",[id]);await pool.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain) VALUES(uuidv7(),$1,$2,'application/pdf',9,$3)",[id,id+'.pdf',retain]);return id;}
 it('aborts preserve files, successful delivery consumes default outputs, retained files expire',async()=>{
  expect(api.createOutputs).toBeTypeOf('function');const outputs=api.createOutputs(pool,files,24);const id=await fixture();
  const a=await outputs.acquire(id);a.stream.destroy();await a.finish(false);expect(await outputs.available(id)).toBe(true);

@@ -13,18 +13,18 @@ export function scopedEditor(pool) {
     async handler(req, reply) {
       const digest = bearerDigest(req);
       if (!digest) return reply.code(401).send();
-      const {rows: [key]} = await pool.query('SELECT actor FROM perm_keys WHERE digest=$1',[digest]);
+      const {rows: [key]} = await pool.query('SELECT pk_actor AS actor FROM perm_keys WHERE pk_digest=$1',[digest]);
       if (!key) return reply.code(401).send();
       const authorize = async (client, id, action) => {
         const result = await client.query(`
-          SELECT t.doc_key FROM templates t
-          JOIN perm_owners o ON o.template_id=t.id
-          JOIN perm_keys k ON k.customer=o.customer
-          JOIN perm_assignments a ON a.provider=k.provider AND a.actor=k.actor AND a.customer=k.customer
-          JOIN perm_tag_actions g ON g.provider=a.provider AND g.tag=a.tag
-          JOIN perm_delegations d ON d.provider=k.provider AND d.customer=k.customer AND d.action=g.action
-          WHERE t.id=$1 AND k.digest=$2 AND k.actor=$3 AND g.action=$4
-            AND (g.action='view' OR k.allow_edit)
+          SELECT t.tpl_doc_key AS doc_key FROM templates t
+          JOIN perm_owners o ON o.po_template_id=t.tpl_id
+          JOIN perm_keys k ON k.pk_customer=o.po_customer
+          JOIN perm_assignments a ON a.pas_provider=k.pk_provider AND a.pas_actor=k.pk_actor AND a.pas_customer=k.pk_customer
+          JOIN perm_tag_actions g ON g.pta_provider=a.pas_provider AND g.pta_tag=a.pas_tag
+          JOIN perm_delegations d ON d.pd_provider=k.pk_provider AND d.pd_customer=k.pk_customer AND d.pd_action=g.pta_action
+          WHERE t.tpl_id=$1 AND k.pk_digest=$2 AND k.pk_actor=$3 AND g.pta_action=$4
+            AND (g.pta_action='view' OR k.pk_allow_edit)
           LIMIT 1 FOR SHARE OF o,k,a,g,d FOR UPDATE OF t`, [id,digest,key.actor,action]);
         if (!result.rowCount) throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');
         return result.rows[0];

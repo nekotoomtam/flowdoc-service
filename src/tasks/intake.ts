@@ -1,3 +1,5 @@
+import {generationJobsRead} from '../jobs/column-projection.js';
+import {taskColumns} from './task-column-projections.js';
 import type {WorkerLauncher} from '../workers/contracts.js';
 import {workerError} from '../workers/contracts.js';
 import {createReceiveIdle} from './receive-idle.js';
@@ -24,7 +26,7 @@ export async function createTaskIntake(deps:Dependencies){
   try{return (await leader.query("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=0 AND objid=60430404 AND objsubid=1 AND granted) AS held")).rows[0].held===true;}catch{return false;}
  }
  const {pool}=deps,p=policyWith(deps.policy),profile=deps.queueResources?.profile??DEFAULT_QUEUE_PROFILE,files=await taskFiles(deps.root,deps.removeFile),repo=taskRepository(pool,p,deps.freeBytes??files.freeBytes,profile,deps.ownership?{runtimeId:deps.ownership.runtimeId,storageId:deps.ownership.storageId,canRecover}:undefined);
- if(deps.ownership&&!(await pool.query("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='tasks' AND column_name='runtime_owner_id') AS present")).rows[0].present)throw taskError('TASK_OWNER_UNAVAILABLE');
+ if(deps.ownership&&!(await pool.query("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='tasks' AND column_name='task_runtime_owner_id') AS present")).rows[0].present)throw taskError('TASK_OWNER_UNAVAILABLE');
  const resources=await createQueueResources(deps.queueResources);
  const queued=new Map<string,{abort:AbortController;done:Promise<void>;stage:'waiting'|'receiving'|'validating'}>();
  const externalReason=(signal:AbortSignal|undefined)=>{const code=(signal?.reason as any)?.code;return taskError(typeof code==='string'&&['TASK_EXPIRED','WORKER_INTERRUPTED','RESOURCE_LIMIT','UNAVAILABLE','TASK_TIMEOUT'].includes(code)?code:'CONNECTION_LOST');};
@@ -34,30 +36,30 @@ export async function createTaskIntake(deps:Dependencies){
  const stopped=async(r:any)=>{if(!r.writer_pid)return true;if(r.writer_host!==hostname())return false;if(r.writer_start_identity&&await processIdentity(r.writer_pid)!==r.writer_start_identity)return true;try{process.kill(r.writer_pid,0);return false;}catch(e){return (e as NodeJS.ErrnoException).code==='ESRCH';}};
  async function cleanup(id:string){
   let r=await repo.get(id);if(!r)return;if(terminal(r.status))opened.delete(id);if(!terminal(r.status)||active.has(id)||queued.has(id)||!await stopped(r)||!await groupStopped(r.child_pid,r.child_host,hostname()))return;
-  await pool.query("UPDATE tasks SET cleanup_status='running',updated_at=now() WHERE id=$1",[id]);
-  let retry=false;const due=r.due,all=(await pool.query('SELECT * FROM task_files WHERE task_id=$1',[id])).rows;
+  await pool.query("UPDATE tasks SET task_cleanup_status='running',task_updated_at=now() WHERE task_id=$1",[id]);
+  let retry=false;const due=r.due,all=(await pool.query('SELECT tf_id AS id,tf_role AS role,tf_state AS state,tf_storage_key AS storage_key FROM task_files WHERE tf_task_id=$1',[id])).rows;
   const keep=new Set(all.filter(f=>f.state==='received'&&['payload','original_image'].includes(f.role)&&!due&&r.status!=='succeeded').map(f=>f.storage_key));
   const names=await files.names(id);
-  for(const key of names){if(keep.has(key))continue;try{await files.remove(key);await pool.query("UPDATE task_files SET state='deleted',storage_key=NULL,stored_bytes=0,deleted_at=clock_timestamp(),updated_at=now() WHERE task_id=$1 AND storage_key=$2",[id,key]);}catch{retry=true;}}
+  for(const key of names){if(keep.has(key))continue;try{await files.remove(key);await pool.query("UPDATE task_files SET tf_state='deleted',tf_storage_key=NULL,tf_stored_bytes=0,tf_deleted_at=clock_timestamp(),tf_updated_at=now() WHERE tf_task_id=$1 AND tf_storage_key=$2",[id,key]);}catch{retry=true;}}
   const workspace=await files.workspace(id,false);
   try{await clearWorkspace(workspace);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')retry=true;}
   let actual=0;try{actual=await workspaceSize(workspace);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}for(const key of await files.names(id))actual+=await files.size(key);
-  const outputs=(await pool.query('SELECT o.do_id AS id,o.do_path AS path FROM document_outputs o JOIN generation_jobs j ON j.id=o.do_job_id WHERE j.task_id=$1 AND o.do_deleted_at IS NULL',[id])).rows;
+  const outputs=(await pool.query(`SELECT o.do_id AS id,o.do_path AS path FROM document_outputs o JOIN ${generationJobsRead} j ON j.id=o.do_job_id WHERE j.task_id=$1 AND o.do_deleted_at IS NULL`,[id])).rows;
   for(const out of outputs){const name=out.path.split(/[\\/]/).at(-1);if(!await files.size(id+'/output/'+name))await pool.query("UPDATE document_outputs SET do_availability='expired',do_deleted_at=clock_timestamp() WHERE do_id=$1",[out.id]);}
   // A missing file also becomes a tombstone; file disappearance never implies send success.
-  for(const f of all)if(f.storage_key&&!(await files.size(f.storage_key))&&!keep.has(f.storage_key))await pool.query("UPDATE task_files SET state='deleted',storage_key=NULL,stored_bytes=0,deleted_at=clock_timestamp(),updated_at=now() WHERE id=$1",[f.id]);
+  for(const f of all)if(f.storage_key&&!(await files.size(f.storage_key))&&!keep.has(f.storage_key))await pool.query("UPDATE task_files SET tf_state='deleted',tf_storage_key=NULL,tf_stored_bytes=0,tf_deleted_at=clock_timestamp(),tf_updated_at=now() WHERE tf_id=$1",[f.id]);
   if(!actual&&!retry)try{if(!await files.removeEmptyDirectories(id))retry=true;}catch{retry=true;}
-  await transaction(pool,async c=>{await quotaLock(c);await repo.row(c,id);const q=(await c.query('SELECT storage_held_bytes FROM task_resource_reservations WHERE task_id=$1 FOR UPDATE',[id])).rows[0];
+  await transaction(pool,async c=>{await quotaLock(c);await repo.row(c,id);const q=(await c.query('SELECT trr_storage_held_bytes AS storage_held_bytes FROM task_resource_reservations WHERE trr_task_id=$1 FOR UPDATE',[id])).rows[0];
    if(actual>Number(q.storage_held_bytes))throw taskError('STORAGE_IO');
-   await c.query('UPDATE task_resource_reservations SET storage_used_bytes=$2,storage_held_bytes=CASE WHEN $3 THEN storage_held_bytes ELSE $2 END,released_at=CASE WHEN $2=0 AND NOT $3 THEN clock_timestamp() ELSE NULL END,updated_at=now() WHERE task_id=$1',[id,actual,retry]);
-   await c.query("UPDATE tasks SET cleanup_status=$2,cleanup_completed_at=CASE WHEN $2='done' THEN clock_timestamp() ELSE NULL END,updated_at=now() WHERE id=$1",[id,retry?'retry_needed':actual?'not_due':'done']);
+   await c.query('UPDATE task_resource_reservations SET trr_storage_used_bytes=$2,trr_storage_held_bytes=CASE WHEN $3 THEN trr_storage_held_bytes ELSE $2 END,trr_released_at=CASE WHEN $2=0 AND NOT $3 THEN clock_timestamp() ELSE NULL END,trr_updated_at=now() WHERE trr_task_id=$1',[id,actual,retry]);
+   await c.query("UPDATE tasks SET task_cleanup_status=$2,task_cleanup_completed_at=CASE WHEN $2='done' THEN clock_timestamp() ELSE NULL END,task_updated_at=now() WHERE task_id=$1",[id,retry?'retry_needed':actual?'not_due':'done']);
    const next=retry?'retry_needed':actual?'not_due':'done';if(r.cleanup_status!==next)await repo.event(c,r,'cleanup',r.status,retry?'STORAGE_IO':next,'cleanup:'+randomUUID());
   });
  }
  async function fail(id:string,reason:string){const q=queued.get(id);if(q){q.abort.abort(taskError(reason));await q.done;await cleanup(id);return;}const a=active.get(id);if(a){a.abort.abort(taskError(reason));await a.done;}else{const r=await repo.get(id);if(['receiving','validating','queued','processing','sending'].includes(r?.status)&&(!await stopped(r)||!await groupStopped(r.child_pid,r.child_host,hostname())))return;await repo.finish(id,reason,r);}await cleanup(id);}
  async function sweep(recovery=false){
   let blocked=false;
-  const rows=(await pool.query("SELECT *,expires_at<=clock_timestamp() AS due,lease_expires_at<=clock_timestamp() AS lease_due FROM tasks WHERE status NOT IN ('succeeded','failed','expired') OR cleanup_status<>'done' ORDER BY created_at,id")).rows;
+  const rows=(await pool.query(`SELECT ${taskColumns},task_expires_at<=clock_timestamp() AS due,task_lease_expires_at<=clock_timestamp() AS lease_due FROM tasks WHERE task_status NOT IN ('succeeded','failed','expired') OR task_cleanup_status<>'done' ORDER BY task_created_at,task_id`)).rows;
   for(let r of rows){
    if(deps.ownership&&!active.has(r.id)&&!queued.has(r.id)&&r.runtime_owner_id!==deps.ownership.runtimeId){
     if(await canRecover(r))r=await repo.recoverInterrupted(r.id,r);
@@ -101,23 +103,23 @@ export async function createTaskIntake(deps:Dependencies){
    else if(!name.startsWith('/')||/~(?![01])/.test(name))throw taskError('INVALID_REQUEST');
    indexBytes+=Buffer.byteLength(name)+256;if(indexBytes>limits.maxIndexBytes)throw taskError('LIMIT_EXCEEDED');
    const id=randomUUID(),key=r.id+'/input/'+id+'.bin.part',max=isPayload?limits.jsonBytes:limits.imageBytes;
-   const handle=await local(async()=>{await pool.query("INSERT INTO task_files(id,task_id,role,logical_path,part_order,media_type,storage_key,state) VALUES($1,$2,$3,$4,$5,$6,$7,'receiving')",[id,r.id,isPayload?'payload':'original_image',isPayload?'':name,order,type,key]);
+   const handle=await local(async()=>{await pool.query("INSERT INTO task_files(tf_id,tf_task_id,tf_role,tf_logical_path,tf_part_order,tf_media_type,tf_storage_key,tf_state) VALUES($1,$2,$3,$4,$5,$6,$7,'receiving')",[id,r.id,isPayload?'payload':'original_image',isPayload?'':name,order,type,key]);
    return files.open(key);}),hash=createHash('sha256');let count=0,omitted=!isPayload&&!['image/jpeg','image/png'].includes(type),stored=0;
    try{for await(const raw of source){const b=Buffer.from(raw as Uint8Array);for(let offset=0;offset<b.length;offset+=65536){check();const chunk=b.subarray(offset,offset+65536);count+=chunk.length;
      if(count>max){if(isPayload)throw taskError('LIMIT_EXCEEDED');omitted=true;}
      if(omitted)continue;
      await local(async()=>{
-     const used=Number((await pool.query('SELECT storage_used_bytes FROM task_resource_reservations WHERE task_id=$1',[r.id])).rows[0].storage_used_bytes);
+     const used=Number((await pool.query('SELECT trr_storage_used_bytes AS storage_used_bytes FROM task_resource_reservations WHERE trr_task_id=$1',[r.id])).rows[0].storage_used_bytes);
      await repo.reserve(r.id,used+chunk.length,token);await (deps.writeChunk?deps.writeChunk(handle,chunk):handle.writeFile(chunk));stored+=chunk.length;hash.update(chunk);
-     await transaction(pool,async c=>{await quotaLock(c);await repo.row(c,r.id);await c.query('UPDATE task_resource_reservations SET storage_used_bytes=storage_used_bytes+$2,updated_at=now() WHERE task_id=$1',[r.id,chunk.length]);await c.query('UPDATE task_files SET stored_bytes=$2,received_bytes=$3,updated_at=now() WHERE id=$1',[id,stored,count]);});
+     await transaction(pool,async c=>{await quotaLock(c);await repo.row(c,r.id);await c.query('UPDATE task_resource_reservations SET trr_storage_used_bytes=trr_storage_used_bytes+$2,trr_updated_at=now() WHERE trr_task_id=$1',[r.id,chunk.length]);await c.query('UPDATE task_files SET tf_stored_bytes=$2,tf_received_bytes=$3,tf_updated_at=now() WHERE tf_id=$1',[id,stored,count]);});
      });
     }}
    }finally{await local(()=>handle.close());}
    await local(async()=>{
    if((source as any).truncated)throw taskError('LIMIT_EXCEEDED');check();
-   if(omitted){await files.remove(key);await transaction(pool,async c=>{await quotaLock(c);await c.query('UPDATE task_resource_reservations SET storage_used_bytes=storage_used_bytes-$2 WHERE task_id=$1',[r.id,stored]);await c.query("UPDATE task_files SET state='omitted',error_code=$2,storage_key=NULL,stored_bytes=0,received_bytes=$3,deleted_at=clock_timestamp(),updated_at=now() WHERE id=$1",[id,count>max?'IMAGE_LIMIT':'IMAGE_UNUSABLE',count]);});digest.update(JSON.stringify([order,name,'omitted',count]));return;}
-   await repo.reserve(r.id,Number((await pool.query('SELECT storage_used_bytes FROM task_resource_reservations WHERE task_id=$1',[r.id])).rows[0].storage_used_bytes),token);
-   const final=await files.publish(key),sha=hash.digest('hex');await pool.query("UPDATE task_files SET state='received',storage_key=$2,checksum=$3,received_bytes=$4,published_at=clock_timestamp(),updated_at=now() WHERE id=$1",[id,final,sha,count]);
+   if(omitted){await files.remove(key);await transaction(pool,async c=>{await quotaLock(c);await c.query('UPDATE task_resource_reservations SET trr_storage_used_bytes=trr_storage_used_bytes-$2 WHERE trr_task_id=$1',[r.id,stored]);await c.query("UPDATE task_files SET tf_state='omitted',tf_error_code=$2,tf_storage_key=NULL,tf_stored_bytes=0,tf_received_bytes=$3,tf_deleted_at=clock_timestamp(),tf_updated_at=now() WHERE tf_id=$1",[id,count>max?'IMAGE_LIMIT':'IMAGE_UNUSABLE',count]);});digest.update(JSON.stringify([order,name,'omitted',count]));return;}
+   await repo.reserve(r.id,Number((await pool.query('SELECT trr_storage_used_bytes AS storage_used_bytes FROM task_resource_reservations WHERE trr_task_id=$1',[r.id])).rows[0].storage_used_bytes),token);
+   const final=await files.publish(key),sha=hash.digest('hex');await pool.query("UPDATE task_files SET tf_state='received',tf_storage_key=$2,tf_checksum=$3,tf_received_bytes=$4,tf_published_at=clock_timestamp(),tf_updated_at=now() WHERE tf_id=$1",[id,final,sha,count]);
    digest.update(JSON.stringify([order,name,sha,count]));
    if(isPayload)meta=await inspectPayload(await files.path(final),limits,preserveClosed&&rawClosed.has(order)?AbortSignal.timeout(5000):abort.signal);
    });
@@ -131,7 +133,7 @@ export async function createTaskIntake(deps:Dependencies){
    await pipeline(input,new Transform({transform(chunk:Buffer,_e,cb){wire+=chunk.length;reset();if(wire>limits.requestBytes)cb(taskError('LIMIT_EXCEEDED'));else cb(null,chunk);}}),headerBudget(boundary,n=>rawClosed.add(n)),parser,{signal:abort.signal});
    await sequence;if(!payloadSeen)throw taskError('INVALID_REQUEST');return safeTask(await repo.seal(r.id,token,digest.digest('hex'),meta,wire));
   }catch(e){if(!abort.signal.aborted)preserveClosed=true;abort.abort((e as any)?.code==='ABORT_ERR'?taskError('CONNECTION_LOST'):e);await Promise.allSettled(pending);
-   await pool.query('UPDATE tasks SET request_bytes=$2 WHERE id=$1 AND terminal_at IS NULL',[r.id,wire]);
+   await pool.query('UPDATE tasks SET task_request_bytes=$2 WHERE task_id=$1 AND task_terminal_at IS NULL',[r.id,wire]);
    const original=abort.signal.reason,code=['ENOSPC','EIO','EACCES','EROFS'].includes(original?.code)?'STORAGE_IO':typeof original?.code==='string'&&/^(TASK_|LIMIT_|INVALID_|UNSUPPORTED_|STORAGE_|WORKER_|CONNECTION_|RESOURCE_|UNAVAILABLE$)/.test(original.code)?original.code:'INVALID_REQUEST';
    await repo.finish(r.id,code);throw taskError((await repo.get(r.id)).terminal_reason);
   }finally{inputIdle?.stop();clearTimeout(idle!);clearTimeout(deadline);clearInterval(renew);request.signal?.removeEventListener('abort',external);abort.signal.removeEventListener('abort',stop);active.delete(r.id);try{await cleanup(r.id);}finally{resolveDone();}}
@@ -160,7 +162,7 @@ export async function createTaskIntake(deps:Dependencies){
   }catch(e){const raw=(abort.signal.aborted?abort.signal.reason:e) as any;const code=typeof raw?.code==='string'?raw.code:'UNAVAILABLE';await repo.finish(r.id,code);throw taskError((await repo.get(r.id)).terminal_reason??code);}
   finally{clearTimeout(deadline);clearInterval(renew);request.signal?.removeEventListener('abort',external);queued.delete(r.id);grant?.release();try{await cleanup(r.id);}finally{done();}}
  }
- async function findings(header:string,id:string,cursor=0,limit=50){await owned(header,id);if(!Number.isSafeInteger(cursor)||cursor<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw taskError('INVALID_REQUEST');const rows=(await pool.query('SELECT * FROM task_findings WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,cursor,limit+1])).rows;const items=rows.slice(0,limit).map(f=>({id:f.id,sequence:Number(f.sequence),code:f.code,sectionId:f.section_id,pointer:f.pointer,locatorSha256:f.locator_sha256,affectedPlacementCount:Number(f.affected_placement_count),...(Object.keys(f.detail??{}).length?{detail:f.detail}:{})}));return {items,nextCursor:rows.length>limit?items.at(-1)!.sequence:null};}
+ async function findings(header:string,id:string,cursor=0,limit=50){await owned(header,id);if(!Number.isSafeInteger(cursor)||cursor<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw taskError('INVALID_REQUEST');const rows=(await pool.query('SELECT tfd_id AS id,tfd_sequence AS sequence,tfd_code AS code,tfd_section_id AS section_id,tfd_pointer AS pointer,tfd_locator_sha256 AS locator_sha256,tfd_affected_placement_count AS affected_placement_count,tfd_detail AS detail FROM task_findings WHERE tfd_task_id=$1 AND tfd_sequence>$2 ORDER BY tfd_sequence LIMIT $3',[id,cursor,limit+1])).rows;const items=rows.slice(0,limit).map(f=>({id:f.id,sequence:Number(f.sequence),code:f.code,sectionId:f.section_id,pointer:f.pointer,locatorSha256:f.locator_sha256,affectedPlacementCount:Number(f.affected_placement_count),...(Object.keys(f.detail??{}).length?{detail:f.detail}:{})}));return {items,nextCursor:rows.length>limit?items.at(-1)!.sequence:null};}
  const isReady=()=>!closing&&!quarantined&&(!deps.workerLauncher||deps.workerLauncher.isReady())&&(!deps.ownership||deps.ownership.isReady())&&(!resources.enabled()||resources.ready());
  if(!deps.deferRecovery)await sweep(true);let maintenance:Promise<void>|undefined;
  const timer=setInterval(()=>{if(closing||maintenance||deps.deferRecovery&&!leader)return;maintenance=sweep().catch(()=>{}).finally(()=>{maintenance=undefined;});},p.sweepMs);timer.unref();

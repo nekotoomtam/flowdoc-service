@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {Readable} from 'node:stream';
 import {createHash} from 'node:crypto';
@@ -16,7 +17,7 @@ for(const format of ['pdf','docx'])for(const [label,extra,name] of [['override',
  expect(file.headers).toContain("filename*=UTF-8''"+encodeURIComponent(name+'.'+format));
  expect(file.bytes.subarray(0,format==='pdf'?5:2).toString()).toBe(format==='pdf'?'%PDF-':'PK');
  const id=all.toString().match(/"taskId":"([^"]+)"/)[1];
- const stored=(await f.pool.query('SELECT t.file_name,o.do_sha256 AS sha256,o.do_page_count AS page_count FROM tasks t JOIN generation_jobs j ON j.task_id=t.id JOIN document_outputs o ON o.do_job_id=j.id WHERE t.id=$1',[id])).rows[0];
+ const stored=(await f.pool.query(`SELECT t.task_file_name AS file_name,o.do_sha256 AS sha256,o.do_page_count AS page_count FROM tasks t JOIN ${generationJobsRead} j ON j.task_id=t.task_id JOIN document_outputs o ON o.do_job_id=j.id WHERE t.task_id=$1`,[id])).rows[0];
  expect(stored.file_name).toBe(name);expect(stored.sha256).toBe(createHash('sha256').update(file.bytes).digest('hex'));expect(format==='pdf'?Number(stored.page_count)>0:stored.page_count===null).toBe(true);
  const lookup=await fetch(url+'/documents',{method:'POST',headers:{authorization:auth,'content-type':'application/json'},body:JSON.stringify({taskId:id})});const status=await lookup.json();
  expect(status.task).toMatchObject({fileName:name,output:{fileName:name,outputFormat:format}});
@@ -27,7 +28,7 @@ it('freezes a queued default before template replacement and rejects name mutati
  const next=structuredClone(definition);next.version=2;next.defaultFileName='ค่าใหม่';ok(await registerTemplate(f.pool,JSON.stringify(next)));
  await f.intake.receive({authorization:auth,taskId:task.taskId,contentType,body:Readable.from([body()])});
  expect((await f.intake.inspect(auth,task.taskId)).fileName).toBe('ตั้งต้น CLIS');
- for(const column of ['file_name','default_file_name'])await expect(f.pool.query('UPDATE tasks SET '+column+'=$2 WHERE id=$1',[task.taskId,'changed'])).rejects.toHaveProperty('code','55000');
+ for(const column of ['file_name','default_file_name'])await expect(f.pool.query('UPDATE tasks SET task_'+column+'=$2 WHERE task_id=$1',[task.taskId,'changed'])).rejects.toHaveProperty('code','55000');
  await f.intake.normalize({authorization:auth,taskId:task.taskId});
  const out=response();expect((await f.manager.execute({authorization:auth,taskId:task.taskId,response:out})).status).toBe('succeeded');expect(artifact(out.parts).headers).toContain("filename*=UTF-8''"+encodeURIComponent('ตั้งต้น CLIS.pdf'));
 },30000);
@@ -40,7 +41,7 @@ it('invalid root names fail the real intake without producing output',async()=>{
  for(const value of ['../bad',null]){
   const t=await f.intake.open({authorization:auth,docKey:'docx-small',contentType});
   await expect(f.intake.receive({authorization:auth,taskId:t.taskId,contentType,body:Readable.from([body({fileName:value})])})).rejects.toHaveProperty('code','INVALID_REQUEST');
-  expect((await f.pool.query('SELECT count(*) FROM generation_jobs WHERE task_id=$1',[t.taskId])).rows[0].count).toBe('0');
+  expect((await f.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs WHERE task_id=$1`,[t.taskId])).rows[0].count).toBe('0');
  }
 });
 it('authoring save/read/clone and immutable registry versions retain the default',async()=>{

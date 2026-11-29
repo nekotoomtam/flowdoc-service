@@ -34,8 +34,9 @@ export async function migrate(pool:Pool,location=directory):Promise<Result<{appl
      :'INSERT INTO schema_migrations(name,checksum) VALUES($1,$2)',[file.name,file.checksum]);
     done.push(file.name);
    }
-   if(done.includes('002_current_version.sql')||done.includes('009_area_ownership.sql'))await backfill(client);
-   if(done.includes('017_font_references_jobs.sql'))await backfillLegacyFontReferences(client);
+   const legacyTemplateColumns=!files.some(file=>file.name==='050_template_identity_columns.sql');
+   if(done.includes('002_current_version.sql')||done.includes('009_area_ownership.sql'))await backfill(client,legacyTemplateColumns);
+   if(done.includes('017_font_references_jobs.sql'))await backfillLegacyFontReferences(client,!files.some(file=>file.name==='046_font_reference_columns.sql'),legacyTemplateColumns);
    return done;
   });return {ok:true,value:{applied},warnings:[]};
  }catch(error){

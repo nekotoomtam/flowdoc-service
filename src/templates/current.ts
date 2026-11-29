@@ -6,17 +6,17 @@ import {checkRecord,normalizeAreaDeletions,normalizeSectionDeletions,assemble,sc
 import {freshRecord,readRecord,writeCurrent} from './storage.js';
 import {transaction} from '../db/connection.js';
 import {OperationError,failure} from '../errors.js';
-export async function lockTemplate(c:PoolClient,id:string){const q=await c.query('SELECT id,doc_key FROM templates WHERE id=$1 FOR UPDATE',[id]);if(!q.rows.length)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Template not found');return q.rows[0];}
+export async function lockTemplate(c:PoolClient,id:string){const q=await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key FROM templates WHERE tpl_id=$1 FOR UPDATE',[id]);if(!q.rows.length)throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Template not found');return q.rows[0];}
 export async function importCurrent(pool:Pool,rawJson:string):Promise<Result<CurrentRecord>>{
  const valid=validateTemplate(rawJson);if(!valid.ok)return valid;
  try{return {ok:true,value:await transaction(pool,async c=>{
   const t=valid.value.definition;
-  await c.query('INSERT INTO templates(id,doc_key,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t.templateId,t.docKey,t.name]);
-  const matches=await c.query('SELECT id,doc_key FROM templates WHERE id=$1 OR doc_key=$2 ORDER BY id FOR UPDATE',[t.templateId,t.docKey]);
+  await c.query('INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t.templateId,t.docKey,t.name]);
+  const matches=await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key FROM templates WHERE tpl_id=$1 OR tpl_doc_key=$2 ORDER BY tpl_id FOR UPDATE',[t.templateId,t.docKey]);
   if(matches.rows.length!==1||matches.rows[0].id!==t.templateId)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','template','Identity conflict');
   const identity=matches.rows[0];
   if(identity.doc_key!==t.docKey)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','template','Identity conflict');
-  if((await c.query('SELECT 1 FROM template_current WHERE template_id=$1',[t.templateId])).rowCount)throw new OperationError('CURRENT_EXISTS','template','Use ID-bearing draft-save to update current');
+  if((await c.query('SELECT 1 FROM template_current WHERE tc_template_id=$1',[t.templateId])).rowCount)throw new OperationError('CURRENT_EXISTS','template','Use ID-bearing draft-save to update current');
   await writeCurrent(c,await freshRecord(c,t));return readRecord(c,t.templateId);
  }),warnings:[]};}catch(e){return failure(e);}
 }

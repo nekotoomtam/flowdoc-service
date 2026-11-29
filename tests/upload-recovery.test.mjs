@@ -22,7 +22,7 @@ it('does not delete an active receive, refuses extra streams, and drains stop',a
 });
 it('does not claim ready after a persisted file goes missing',async()=>{
  const s=await u.create(manifest('missing'));await u.receive(s.uploadId,s.items[0].resourceId,Readable.from([Buffer.from('abc')]));await u.finalize(s.uploadId);
- const name=(await db.pool.query('SELECT storage_key FROM upload_items WHERE id=$1',[s.items[0].resourceId])).rows[0].storage_key;await files.remove(name);
+ const name=(await db.pool.query('SELECT ui_storage_key AS storage_key FROM upload_items WHERE ui_id=$1',[s.items[0].resourceId])).rows[0].storage_key;await files.remove(name);
  await u.recover();expect((await u.get(s.uploadId)).status).not.toBe('ready');await expect(u.finalize(s.uploadId)).rejects.toThrow();
 });
 it('reservations serialize competing session creation',async()=>{
@@ -34,15 +34,15 @@ it('does not release quota or attempt ownership while deletion fails',async()=>{
  let broken=true;
  const failing=createUploads({pool:db.pool,files:{...files,receive:async()=>{throw Error('write failure');},remove:async name=>{if(broken)throw Error('unlink failure');return files.remove(name);}},clock:()=>time,config:readUploadConfig({})});
  const s=await failing.create(manifest('unlink'));await expect(failing.receive(s.uploadId,s.items[0].resourceId,Readable.from([Buffer.from('abc')]))).rejects.toThrow();
- expect((await db.pool.query('SELECT attempt_id FROM upload_items WHERE id=$1',[s.items[0].resourceId])).rows[0].attempt_id).toBeTruthy();
+ expect((await db.pool.query('SELECT ui_attempt_id AS attempt_id FROM upload_items WHERE ui_id=$1',[s.items[0].resourceId])).rows[0].attempt_id).toBeTruthy();
  time+=3600001;await expect(failing.cleanup()).rejects.toThrow();
- expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(3);
- broken=false;await failing.cleanup();expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(0);
+ expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(3);
+ broken=false;await failing.cleanup();expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(0);
 });
 it('does not revive an expired session when its first bytes arrive late',async()=>{
  const s=await u.create(manifest('late')),input=new PassThrough();const receive=u.receive(s.uploadId,s.items[0].resourceId,input);
  const rejected=expect(receive).rejects.toThrow();
- for(let n=0;n<50;n++){if((await db.pool.query('SELECT attempt_id FROM upload_items WHERE id=$1',[s.items[0].resourceId])).rows[0].attempt_id)break;await new Promise(r=>setTimeout(r,5));}
+ for(let n=0;n<50;n++){if((await db.pool.query('SELECT ui_attempt_id AS attempt_id FROM upload_items WHERE ui_id=$1',[s.items[0].resourceId])).rows[0].attempt_id)break;await new Promise(r=>setTimeout(r,5));}
  time+=3600000;input.end(Buffer.from('abc'));await rejected;
  expect((await u.get(s.uploadId)).status).toBe('expired');
 });

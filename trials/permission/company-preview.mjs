@@ -54,8 +54,8 @@ export function registerCompanyPreview(app,pool,clearSample){
   app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
   const canStart=async req=>(await pool.query(ownerQuery,[req.params.company,req.webDigest])).rowCount>0;
   const grant=(req,action)=>async client=>{
-    const {rows:[doc]}=await client.query(`SELECT t.doc_key FROM templates t JOIN perm_owners o ON o.template_id=t.id
-      WHERE o.customer=$2 AND o.trashed_at IS NULL AND t.id=$3 AND ${documentAccess(action,'$3')} FOR SHARE OF o,t`,
+    const {rows:[doc]}=await client.query(`SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+      WHERE o.po_customer=$2 AND o.po_trashed_at IS NULL AND t.tpl_id=$3 AND ${documentAccess(action,'$3')} FOR SHARE OF o,t`,
       [req.webDigest,req.params.company,req.params.id]);
     if(!doc)throw notFound();
     return doc;

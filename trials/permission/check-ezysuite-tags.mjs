@@ -13,10 +13,10 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 try {
   assert.equal((await pool.query('SELECT current_database() AS db')).rows[0].db, 'permission_lab');
   assert.equal((await pool.query("SELECT to_regclass('ezysuite_key_tags') IS NOT NULL AS ready")).rows[0].ready,true,'Migrate the permission lab first');
-  await pool.query("INSERT INTO perm_company_spaces(company) VALUES ('B') ON CONFLICT DO NOTHING");
-  await pool.query("INSERT INTO perm_tags(provider,tag) VALUES ('B','reviewer') ON CONFLICT DO NOTHING");
+  await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
+  await pool.query("INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ('B','reviewer') ON CONFLICT DO NOTHING");
   const tagId = async (company, name) => (await pool.query(
-    'SELECT public_id FROM perm_tags WHERE provider=$1 AND tag=$2', [company,name])).rows[0].public_id;
+    'SELECT pt_public_id AS public_id FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2', [company,name])).rows[0].public_id;
   const a = key(), b = key();
   const reviewer = await tagId('A','reviewer'), viewer = await tagId('A','viewer'), other = await tagId('B','reviewer');
   await pool.query('INSERT INTO ezysuite_keys(ek_digest,ek_company) VALUES ($1,$2), ($3,$4)', [digest(a),'A',digest(b),'B']);
@@ -67,7 +67,7 @@ try {
   await check('unknown key',key(),reviewer,401);
   await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(a)]);
   await check('revoked grant',a,reviewer,403);
-  await pool.query("DELETE FROM perm_tags WHERE provider='B' AND tag='reviewer'");
+  await pool.query("DELETE FROM perm_tags WHERE pt_provider='B' AND pt_tag='reviewer'");
   await check('deleted tag',b,other,403);
 } finally {
   await app.close();

@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
@@ -19,12 +20,12 @@ it('persists model20 section variables and owned formats in immutable snapshots'
 });
 it('enqueues section Area data and rejects malformed entries without partial jobs',async()=>{
  const good=await app.inject({method:'POST',url:'/jobs',payload:read('request')});expect(good.statusCode,good.body).toBe(202);
- const count=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+ const count=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
  for(const entry of [{format:'wrong',data:{}},{format:'meeting',data:{}},{format:'meeting',data:{companies:'wrong'}}]){
   const r=read('request');r.sections[0].data.details.push(entry);
   const out=await app.inject({method:'POST',url:'/jobs',payload:r});expect(out.statusCode,out.body).toBe(422);
   expect(out.json().issues.some(i=>i.path.startsWith('sections[0].data.details[1]'))).toBe(true);
  }
- expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(count);
+ expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(count);
  const r=read('request');r.sections[0].content=[];expect((await app.inject({method:'POST',url:'/jobs',payload:r})).statusCode).toBe(422);
 });

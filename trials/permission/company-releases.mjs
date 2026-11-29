@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import {beginPermissionAudit} from './permission-audit.mjs';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {validateTemplate} from '@flowdoc/core';
@@ -24,9 +25,9 @@ export function companyTaskResolver(pool,company,token,allowedDocKeys){
   const {ownerKey,principalId}=companyConsumer(company);
   return async header=>{
     if(typeof header!=='string'||!timingSafeEqual(credential,hash(header)))return null;
-    const {rows}=await pool.query(`SELECT t.doc_key FROM templates t JOIN perm_owners o ON o.template_id=t.id
-      WHERE o.customer=$1 AND o.trashed_at IS NULL AND t.doc_key=ANY($2::text[])
-      AND EXISTS(SELECT FROM template_versions v WHERE v.template_id=t.id)`,[company,granted]);
+    const {rows}=await pool.query(`SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+      WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL AND t.tpl_doc_key=ANY($2::text[])
+      AND EXISTS(SELECT FROM template_versions v WHERE v.tv_template_id=t.tpl_id)`,[company,granted]);
     return {ownerKey,principalId,taskRead:false,docKeys:rows.map(row=>row.doc_key)};
   };
 }
@@ -39,11 +40,12 @@ async function draftSnapshot(client,id){
 }
 
 async function reviewState(client,id){
-  const {rows:[state]}=await client.query(`SELECT o.review_required AS required,
-    (SELECT json_build_object('revision',r.revision,'by',w.login)
-     FROM perm_draft_reviews r JOIN perm_web_accounts w ON w.account_id=r.reviewer
-     WHERE r.template_id=o.template_id AND NOT perm_review_blocked(r.template_id,r.revision,r.reviewer) ORDER BY r.revision DESC,r.reviewed_at DESC,r.reviewer LIMIT 1) AS last
-    FROM perm_owners o WHERE o.template_id=$1`,[id]);
+  const {rows:[state]}=await client.query(`SELECT o.po_review_required AS required,
+    (SELECT json_build_object('revision',r.pdr_revision,'by',w.login)
+     FROM perm_draft_reviews r JOIN ${permissionAccounts} w ON w.account_id=r.pdr_reviewer
+     WHERE r.pdr_template_id=o.po_template_id AND NOT perm_review_blocked(r.pdr_template_id,r.pdr_revision,r.pdr_reviewer)
+     ORDER BY r.pdr_revision DESC,r.pdr_reviewed_at DESC,r.pdr_reviewer LIMIT 1) AS last
+    FROM perm_owners o WHERE o.po_template_id=$1`,[id]);
   return state;
 }
 
@@ -57,12 +59,12 @@ export function registerCompanyReleases(app,pool){
           const owner=await client.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest]);
           if(!owner.rowCount){
             if(path!=='/publication-state'&&path!=='/publish-baseline'&&!(method==='GET'&&path==='/review-policy'))return [403];
-            const grant=await client.query("SELECT FROM scope_paths WHERE key_digest=$1 AND company=$2 AND template_id=$3 AND action='publish'",[req.webDigest,company,id]);
+            const grant=await client.query("SELECT FROM scope_paths WHERE sp_key_digest=$1 AND sp_company=$2 AND sp_template_id=$3 AND sp_action='publish'",[req.webDigest,company,id]);
             if(!grant.rowCount)return [403];
           }
-          if(path==='/publish-baseline')await client.query('SELECT FROM perm_company_spaces WHERE company=$1 FOR SHARE',[company]);
-          const doc=await client.query(`SELECT t.id FROM templates t JOIN perm_owners o ON o.template_id=t.id
-            WHERE o.customer=$1 AND o.trashed_at IS NULL AND t.id=$2 FOR UPDATE OF t FOR SHARE OF o`,[company,id]);
+          if(path==='/publish-baseline')await client.query('SELECT FROM perm_company_spaces WHERE pcs_company=$1 FOR SHARE',[company]);
+          const doc=await client.query(`SELECT t.tpl_id AS id FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+            WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL AND t.tpl_id=$2 FOR UPDATE OF t FOR SHARE OF o`,[company,id]);
           if(!doc.rowCount)return [404];
           return run(client,id,companyConsumer(company),req.body,req);
         });
@@ -85,7 +87,7 @@ export function registerCompanyReleases(app,pool){
   handle('PUT','/review-policy',async(client,id,_consumer,body,req)=>{
     if(typeof body?.required!=='boolean')return [400];
     const audit=await beginPermissionAudit(client,{company:req.params.company,actorDigest:req.webDigest,action:'review-policy',documentId:id});
-    await client.query('UPDATE perm_owners SET review_required=$2 WHERE template_id=$1',[id,body.required]);
+    await client.query('UPDATE perm_owners SET po_review_required=$2 WHERE po_template_id=$1',[id,body.required]);
     await audit.record();
     return [200,await reviewState(client,id)];
   });
@@ -101,10 +103,10 @@ export function registerCompanyReleases(app,pool){
     // The request ID covers the exact confirmation, even if the reply was lost and the draft later changed.
     const prefix='company-release:'+body.requestId.toLowerCase()+':';
     const receipt=prefix+hash(JSON.stringify([body.revision,body.fingerprint,body.latest])).toString('hex');
-    const {rows:[prior]}=await client.query(`SELECT r.request_id,v.version FROM publication_receipts r
-      JOIN template_versions v ON v.id=r.version_id WHERE r.template_id=$1 AND starts_with(r.request_id,$2)`,[id,prefix]);
+    const {rows:[prior]}=await client.query(`SELECT r.pr_request_id AS request_id,v.tv_version AS version FROM publication_receipts r
+      JOIN template_versions v ON v.tv_id=r.pr_version_id WHERE r.pr_template_id=$1 AND starts_with(r.pr_request_id,$2)`,[id,prefix]);
     if(prior)return prior.request_id===receipt?[200,{version:prior.version}]:[409,{error:'request_conflict'}];
-    await client.query('SELECT revision FROM template_current WHERE template_id=$1 FOR UPDATE',[id]);
+    await client.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1 FOR UPDATE',[id]);
     const snapshot=await draftSnapshot(client,id);
     const {versions}=await documentBaseline(client,id,consumer);
     if(snapshot.revision!==body.revision||snapshot.fingerprint!==body.fingerprint||(versions[0]??0)!==body.latest)
@@ -112,7 +114,7 @@ export function registerCompanyReleases(app,pool){
     const review=await reviewState(client,id);
     if(review.required&&review.last?.revision!==snapshot.revision)return [409,{error:'review_required'}];
     const published=await publishLockedCurrent(client,{templateId:id,requestId:receipt});
-    await client.query('INSERT INTO perm_publication_boundaries VALUES ($1,$2) ON CONFLICT DO NOTHING',[id,snapshot.revision]);
+    await client.query('INSERT INTO perm_publication_boundaries(ppb_template_id,ppb_revision) VALUES ($1,$2) ON CONFLICT DO NOTHING',[id,snapshot.revision]);
     return [201,{version:published.version}];
   });
 }

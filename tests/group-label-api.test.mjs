@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm,writeFile,mkdir,copyFile} from 'node:fs/promises';
@@ -57,8 +58,8 @@ it('round-trips, pins and authors two independent occurrences through tools with
  await start();
  for(const [i,id] of jobs.entries()){
   const status=await finish(id,i?'copies':'fixed');expect(status,JSON.stringify(status)).toMatchObject({status:'succeeded',revision:1});
-  const pin=(await db.pool.query('SELECT preview_definition,original_input FROM generation_jobs WHERE id=$1',[id])).rows[0];expect(pin.preview_definition).toEqual(i?imported.definition:t);expect(pin.original_input).toEqual(i?cq:q);
-  const snapshot=(await db.pool.query('SELECT snapshot FROM job_font_snapshots WHERE job_id=$1',[id])).rows[0].snapshot;expect(snapshot.rendererIdentity).toEqual(rendererIdentity);expect(snapshot.legacy).toHaveLength(4);
+  const pin=(await db.pool.query(`SELECT preview_definition,original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[id])).rows[0];expect(pin.preview_definition).toEqual(i?imported.definition:t);expect(pin.original_input).toEqual(i?cq:q);
+  const snapshot=(await db.pool.query('SELECT jfs_snapshot AS snapshot FROM job_font_snapshots WHERE jfs_job_id=$1',[id])).rows[0].snapshot;expect(snapshot.rendererIdentity).toEqual(rendererIdentity);expect(snapshot.legacy).toHaveLength(4);
   if(!i){const w=status.warnings.find(w=>w.code==='FORMAT_CONTENT_OMITTED');expect(w.formatOmission.pending.some(p=>p.groupId==='companies'&&p.groupIndex===0&&Number.isInteger(p.itemIndex))).toBe(true);}
  }
  await processor.stop();processor=undefined;
@@ -80,7 +81,7 @@ it('blocks only auto when a released schema2 label font lacks a generated suffix
  const original=fileURLToPath(new URL('../node_modules/@flowdoc/core/assets/fonts/Sarabun-Regular.ttf',import.meta.url)),font=join(source,'Sarabun-Regular.ttf');
  await copyFile(fileURLToPath(new URL('../node_modules/@flowdoc/core/assets/fonts/OFL.txt',import.meta.url)),join(source,'OFL.txt'));
  execFileSync(process.env.PYTHON_EXECUTABLE??'python',['-c','from fontTools.ttLib import TTFont; import sys; f=TTFont(sys.argv[1]); [(t.cmap.pop(0x0e15,None)) for t in f["cmap"].tables if t.isUnicode()]; f.save(sys.argv[2])',original,font]);
- const staged=await stageFont(db.pool,fonts,font);await db.pool.query("UPDATE font_releases SET state='active',ever_activated_at=now() WHERE id=$1",[staged.id]);
+ const staged=await stageFont(db.pool,fonts,font);await db.pool.query("UPDATE font_releases SET frel_state='active',frel_ever_activated_at=now() WHERE frel_id=$1",[staged.id]);
  const prior=process.env.FONT_STORAGE_DIR;process.env.FONT_STORAGE_DIR=fonts;
  try{for(const fixed of [true,false]){
   const {t,q}=fixture({fixed}),identity=ok(await tool('create_template_draft',{name:'Suffix font',docKey:'suffix-'+randomUUID(),idempotencyKey:randomUUID()}));
@@ -91,9 +92,9 @@ it('blocks only auto when a released schema2 label font lacks a generated suffix
   if(fixed)expect(readiness.status,JSON.stringify(readiness)).toBe('ready');
   else{
    expect(readiness).toMatchObject({status:'blocked',issues:[{code:'FONT_GLYPH_MISSING',styleIds:['body'],samples:expect.arrayContaining(['U+0E15'])}]});
-   const count=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+   const count=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
    expect((await tool('preview_template_draft',{templateId:t.templateId,expectedRevision:1,sampleRequest:q,idempotencyKey:randomUUID()})).ok).toBe(false);
-   expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(count);
+   expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(count);
   }
  }}finally{if(prior===undefined)delete process.env.FONT_STORAGE_DIR;else process.env.FONT_STORAGE_DIR=prior;}
 });

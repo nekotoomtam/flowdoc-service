@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import pg from 'pg';
@@ -11,12 +12,12 @@ const client=await pool.connect(),app=Fastify({logger:false});
 try{
   assert.equal((await client.query('SELECT current_database() AS db')).rows[0].db,'permission_may_versions');
   await client.query('BEGIN');
-  for(const table of ['perm_company_member_tags','perm_company_tag_managers']){
-    await client.query(`DELETE FROM ${table} membership USING perm_web_accounts a WHERE membership.account_id=a.account_id
-      AND membership.company='A' AND a.login IN ('A','B')`);
+  for(const [table,prefix] of [['perm_company_member_tags','pcmt'],['perm_company_tag_managers','pctm']]){
+    await client.query(`DELETE FROM ${table} membership USING ${permissionAccounts} a WHERE membership.${prefix}_account_id=a.account_id
+      AND membership.${prefix}_company='A' AND a.login IN ('A','B')`);
   }
-  await client.query("UPDATE perm_company_access m SET can_invite=false FROM perm_company_owners o WHERE (m.company,m.account_id)=(o.company,o.account_id) AND o.company='A'");
-  const logins=(await client.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','B')")).rows;
+  await client.query("UPDATE perm_company_access m SET pca_can_invite=false FROM perm_company_owners o WHERE (m.pca_company,m.pca_account_id)=(o.pco_company,o.pco_account_id) AND o.pco_company='A'");
+  const logins=(await client.query(`SELECT login,key_digest FROM ${permissionAccounts} WHERE login IN ('A','B')`)).rows;
   const keys=new Map(logins.map(row=>[row.login,row.key_digest]));
   let actor='A';
   app.addHook('onRequest',async req=>{req.webDigest=keys.get(actor);});
@@ -44,8 +45,8 @@ try{
   await request(flight+'/access',404);await request(flight+'/versions/1',404);
   await request('/api/companies/A/members/May/tags/reviewer',403,'PUT');
   actor='A';
-  await client.query(`UPDATE perm_owners SET trashed_at=now(),
-    trashed_by=(SELECT account_id FROM perm_web_accounts WHERE login='A') WHERE template_id=$1 AND customer='A'`,[id]);
+  await client.query(`UPDATE perm_owners SET po_trashed_at=now(),
+    po_trashed_by=(SELECT account_id FROM ${permissionAccounts} WHERE login='A') WHERE po_template_id=$1 AND po_customer='A'`,[id]);
   await request(flight+'/access',404);await request(flight+'/versions/1',404);
   assert(!(await request('/api/companies/A/catalog')).items.some(x=>x.templateId===id));
   console.log('PASS owner without tags, delegated-manager flags or invitation grants; company and trash boundaries');

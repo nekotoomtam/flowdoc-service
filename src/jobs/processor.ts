@@ -1,3 +1,4 @@
+import {generationJobsRead} from './column-projection.js';
 import {workerError} from '../workers/contracts.js';
 import {LEGACY_SARABUN} from '../fonts/legacy.js';
 import {validateFontSnapshot,makeFontSnapshot,persistJobFonts,fontRoot} from '../fonts/snapshot.js';
@@ -26,7 +27,7 @@ export async function startProcessor(deps:Dependencies){
  const loop=(async()=>{while(!stopping){
   try{
    if(await deps.tasks?.runNext(abort.signal,lock))continue;
-   const head=(await pool.query("SELECT id,task_id FROM generation_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1")).rows[0];
+   const head=(await pool.query(`SELECT id,task_id FROM ${generationJobsRead} AS generation_jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1`)).rows[0];
    if(!head||head.task_id){await new Promise(r=>setTimeout(r,deps.pollMs??100));continue;}
    const legacyAbort=new AbortController(),legacySignal=AbortSignal.any([abort.signal,legacyAbort.signal]);
    const grant=deps.tasks?.acquireLegacy?await deps.tasks.acquireLegacy(head.id,legacySignal,code=>legacyAbort.abort(Object.assign(Error(),{code}))):{release(){}};
@@ -38,9 +39,9 @@ export async function startProcessor(deps:Dependencies){
     if(!healthy)break;if(legacySignal.aborted)throw legacySignal.reason;
     const output=await deps.files.writePdf(job.id,result.value.bytes);
     try{await transaction(pool,async c=>{
-     const updated=await c.query("UPDATE generation_jobs SET status='succeeded',finished_at=now() WHERE id=$1 AND status='running' RETURNING id",[job.id]);if(updated.rowCount!==1)throw Error('Job transition conflict');
-     await c.query("UPDATE job_processing SET stage='complete',warnings_json=warnings_json||$2::jsonb,updated_at=now() WHERE job_id=$1",[job.id,JSON.stringify(result.warnings)]);
-     await c.query("INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain,do_expires_at) VALUES(uuidv7(),$1,$2,'application/pdf',$3,$4 OR EXISTS(SELECT 1 FROM generation_jobs WHERE id=$1 AND preview_template_id IS NOT NULL),now()+($5 * interval '1 hour'))",[job.id,output.path,output.byteSize,deps.policy.retain,deps.policy.ttlHours]);
+     const updated=await c.query("UPDATE generation_jobs SET gj_status='succeeded',gj_finished_at=now() WHERE gj_id=$1 AND gj_status='running' RETURNING gj_id AS id",[job.id]);if(updated.rowCount!==1)throw Error('Job transition conflict');
+     await c.query("UPDATE job_processing SET jp_stage='complete',jp_warnings_json=jp_warnings_json||$2::jsonb,jp_updated_at=now() WHERE jp_job_id=$1",[job.id,JSON.stringify(result.warnings)]);
+     await c.query(`INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size,do_retain,do_expires_at) VALUES(uuidv7(),$1,$2,'application/pdf',$3,$4 OR EXISTS(SELECT 1 FROM ${generationJobsRead} AS generation_jobs WHERE id=$1 AND preview_template_id IS NOT NULL),now()+($5 * interval '1 hour'))`,[job.id,output.path,output.byteSize,deps.policy.retain,deps.policy.ttlHours]);
     });}finally{output.release?.();}
    }catch(e){if((e as any)?.code==='WORKER_STOP_UNCONFIRMED'){confirmed=false;lost();}await failJob(pool,job.id,[{code:'RENDER_FAILED',path:'job',message:'Document processing failed'}]);}
    }catch(e){if((e as any)?.code==='WORKER_STOP_UNCONFIRMED'){confirmed=false;lost();}throw e;}finally{if(confirmed)grant.release();}
@@ -54,7 +55,7 @@ export async function startProcessor(deps:Dependencies){
 async function claimAndStartRender(deps:Dependencies,signal:AbortSignal){
  const {pool}=deps,job=await claimNextJob(pool);if(!job)return null;
  try{
-    const row=job.versionId?(await pool.query('SELECT definition_json,fingerprint FROM template_versions WHERE id=$1',[job.versionId])).rows[0]:{definition_json:job.previewDefinition,fingerprint:job.previewFingerprint};
+    const row=job.versionId?(await pool.query('SELECT tv_definition_json AS definition_json,tv_fingerprint AS fingerprint FROM template_versions WHERE tv_id=$1',[job.versionId])).rows[0]:{definition_json:job.previewDefinition,fingerprint:job.previewFingerprint};
     const valid=validateTemplate(row?.definition_json);if(!valid.ok||valid.value.fingerprint!==row.fingerprint)throw Error('Invalid pinned template');
     {
      if(!job.originalInput||typeof job.originalInput!=='object'||Array.isArray(job.originalInput))throw Error('Invalid original input');

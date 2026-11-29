@@ -22,6 +22,6 @@ const db=isolatedDatabase();beforeAll(async()=>{await db.setup();ok(await migrat
 it.each([20])('registers and reloads model%d empty areaFormats without changing immutable JSON',async model=>{
  const valid=definition(model),registered=ok(await registerTemplate(db.pool,JSON.stringify(valid.definition))),loaded=ok(await loadTemplate(db.pool,valid.definition.docKey,valid.definition.version));
  expect(loaded.template.definition).toEqual(valid.definition);expect(loaded.template.fingerprint).toBe(valid.fingerprint);
- const stored=(await db.pool.query('SELECT definition_json,fingerprint FROM template_versions WHERE id=$1',[registered.versionId])).rows[0];expect(stored).toEqual({definition_json:valid.definition,fingerprint:valid.fingerprint});
- expect((await db.pool.query('SELECT count(*) FROM format_versions WHERE template_version_id=$1',[registered.versionId])).rows[0].count).toBe('0');
+ const stored=(await db.pool.query('SELECT tv_definition_json AS definition_json,tv_fingerprint AS fingerprint FROM template_versions WHERE tv_id=$1',[registered.versionId])).rows[0];expect(stored).toEqual({definition_json:valid.definition,fingerprint:valid.fingerprint});
+ expect((await db.pool.query("SELECT count(*) FROM (SELECT fmv_id AS id,fmv_template_version_id AS template_version_id,fmv_source_format_id AS source_format_id,fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_created_at AS created_at,fmv_owner_area_variable_version_id AS owner_area_variable_version_id,fmv_source_definition_id AS source_definition_id,fmv_section_version_id AS section_version_id FROM format_versions) AS format_versions WHERE template_version_id=$1",[registered.versionId])).rows[0].count).toBe('0');
 });

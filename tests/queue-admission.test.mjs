@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,beforeEach,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp} from 'node:fs/promises';
@@ -18,7 +19,7 @@ const db=isolatedDatabase(),pool=db.pool,input=JSON.parse(readFileSync('examples
 let uploads,app;
 const ok=r=>{expect(r.ok,JSON.stringify(r)).toBe(true);return r.value;};
 beforeAll(async()=>{await db.setup();ok(await migrate(pool));ok(await registerTemplate(pool,readFileSync('examples/srs-template.json','utf8')));uploads=createUploads({pool,files:await createResourceFiles(await mkdtemp(join(tmpdir(),'queue-'))),config:readUploadConfig({})});});
-beforeEach(async()=>{await pool.query("UPDATE generation_jobs SET status='failed',finished_at=now() WHERE status IN ('queued','running')");});
+beforeEach(async()=>{await pool.query("UPDATE generation_jobs SET gj_status='failed',gj_finished_at=now() WHERE gj_status IN ('queued','running')");});
 afterAll(async()=>{await app?.close();await uploads?.stop();await db.close();});
 async function uploaded(){const s=await uploads.create({requestKey:randomUUID(),items:[{key:'image',source:'upload',mediaType:'image/png',byteSize:3}]});await uploads.receive(s.uploadId,s.items[0].resourceId,Readable.from([Buffer.from('abc')]));await uploads.finalize(s.uploadId);return {...input,uploadId:s.uploadId};}
 it('defaults to ten and rejects invalid capacity configuration',()=>{
@@ -29,7 +30,7 @@ it('defaults to ten and rejects invalid capacity configuration',()=>{
  expect(()=>createServer({pool,outputs:{},isReady:()=>true,maxOutstanding:0})).toThrow();
 });
 it('enforces the default ten-job cap through HTTP without a processor',async()=>{
- await pool.query("UPDATE generation_jobs SET status='failed',finished_at=now() WHERE status IN ('queued','running')");
+ await pool.query("UPDATE generation_jobs SET gj_status='failed',gj_finished_at=now() WHERE gj_status IN ('queued','running')");
  const server=createServer({pool,outputs:{available:async()=>false},isReady:()=>true});
  try{
   const results=await Promise.all(Array.from({length:11},()=>server.inject({method:'POST',url:'/jobs',payload:input})));
@@ -40,24 +41,24 @@ it('enforces the default ten-job cap through HTTP without a processor',async()=>
 },30000);
 it('atomically caps mixed admission, preserves rejected uploads, replays claims and frees terminal slots',async()=>{
  const existing=await uploaded(),first=ok(await submitJob(pool,existing,true,3));
- await pool.query("UPDATE generation_jobs SET status='running' WHERE id=$1",[first.jobId]);
+ await pool.query("UPDATE generation_jobs SET gj_status='running' WHERE gj_id=$1",[first.jobId]);
  const requests=[await uploaded(),await uploaded(),await uploaded()];
  const candidates=[requests[0],input,requests[1],input,requests[2],input];
  const results=await Promise.all(candidates.map(body=>submitJob(pool,body,true,3)));
  expect(results.filter(r=>r.ok)).toHaveLength(2);
  expect(results.filter(r=>!r.ok).every(r=>r.issues[0].code==='QUEUE_FULL')).toBe(true);
- expect(Number((await pool.query("SELECT count(*) FROM generation_jobs WHERE status IN ('queued','running')")).rows[0].count)).toBe(3);
+ expect(Number((await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs WHERE status IN ('queued','running')`)).rows[0].count)).toBe(3);
  expect(ok(await submitJob(pool,existing,true,3)).jobId).toBe(first.jobId);
  expect((await submitJob(pool,{...existing,data:{...existing.data,projectName:'changed'}},true,3)).issues[0].code).toBe('UPLOAD_CONFLICT');
  const rejected=await uploaded();
  app=createServer({pool,outputs:{available:async()=>false},isReady:()=>true,imagesEnabled:true,maxOutstanding:3});
  const response=await app.inject({method:'POST',url:'/jobs',payload:rejected});
  expect(response.statusCode).toBe(503);expect(response.json()).toMatchObject({ok:false,issues:[{code:'QUEUE_FULL'}]});expect(response.json()).not.toHaveProperty('value');
- expect((await pool.query('SELECT * FROM upload_job_claims WHERE upload_id=$1',[rejected.uploadId])).rowCount).toBe(0);
+ expect((await pool.query('SELECT * FROM upload_job_claims WHERE ujc_upload_id=$1',[rejected.uploadId])).rowCount).toBe(0);
  expect((await uploads.get(rejected.uploadId)).status).toBe('ready');
- await pool.query("UPDATE generation_jobs SET status='failed',finished_at=now() WHERE id=$1",[first.jobId]);
+ await pool.query("UPDATE generation_jobs SET gj_status='failed',gj_finished_at=now() WHERE gj_id=$1",[first.jobId]);
  const retry=await app.inject({method:'POST',url:'/jobs',payload:rejected});expect(retry.statusCode).toBe(202);
- await pool.query("UPDATE generation_jobs SET status='succeeded',finished_at=now() WHERE id=$1",[retry.json().value.jobId]);
+ await pool.query("UPDATE generation_jobs SET gj_status='succeeded',gj_finished_at=now() WHERE gj_id=$1",[retry.json().value.jobId]);
  expect((await app.inject({method:'POST',url:'/jobs',payload:input})).statusCode).toBe(202);
 },30000);
 

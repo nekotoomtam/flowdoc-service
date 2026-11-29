@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
@@ -41,29 +42,29 @@ it('returns scoped contracts without graphs and retains old published labels',as
  let current=ok(await loadCurrent(db.pool,'4ce9dcfe-10d7-5a36-82ec-fc2f3f2b6fd3'));current.sections[0].label='renamed';ok(await saveCurrent(db.pool,current,current.revision));ok(await publishCurrent(db.pool,{templateId:current.templateId,requestId:'new'}));expect(ok((await app.inject(url)).json())).toEqual(before);
 });
 it('rejects mixed and sole unknown sections with no new jobs and precise required paths',async()=>{
- const before=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+ const before=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
  for(const sections of [[{sectionKey:'typo',instanceKey:'unknown'}],[{sectionKey:'S0001',instanceKey:'known',data:{}},{sectionKey:'typo',instanceKey:'unknown'}]]){const r=request();r.sections=sections;const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(422);expect(res.json().issues.some(i=>i.code==='SECTION_KEY_UNKNOWN'&&i.path.endsWith('.sectionKey'))).toBe(true);}
  const missing=request();missing.sections[1].data={};const response=await app.inject({method:'POST',url:'/jobs',payload:missing});expect(response.statusCode).toBe(422);expect(response.json().issues.some(i=>i.path==='sections[1].data.title')).toBe(true);
- expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(before);
+ expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(before);
 });
 it('reloads direct and staged scoped requests, claims each section image and leaves originals unchanged',async()=>{
  for(const staged of [false,true]){const r=request();r.version=1;r.sections.reverse();
  if(staged){const resources=[];const u=await upload();resources.push(u);r.uploadId=u.uploadId;for(const key of Object.keys(r.sections))r.sections[key].header={name:'band '+key,photo:u.items[0].resourceId};}
  const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(202);const id=ok(res.json()).jobId,view=await waitJob(id);expect(view.status,JSON.stringify(view)).toBe('succeeded');const pdf=await app.inject('/jobs/'+id+'/pdf');expect(pdf.statusCode).toBe(200);expect(pdf.rawPayload.subarray(0,5).toString()).toBe('%PDF-');if(staged)expect(pdf.rawPayload.toString('latin1')).toContain('/Subtype /Image');
- expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[id])).rows[0].original_input).toEqual(r);
+ expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[id])).rows[0].original_input).toEqual(r);
  }
 },30000);
 it('rejects caller page values and fails overflow without publishing a PDF',async()=>{
  const generate=async(r)=>{const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(202);const id=ok(res.json()).jobId;return {id,view:await waitJob(id),pdf:await app.inject('/jobs/'+id+'/pdf')};};
  const clean=request();clean.version=1;const forged=structuredClone(clean);for(const s of Object.values(forged.sections)){s.data.current='9999';s.data.total='9999';}
- const a=await generate(clean);expect(a.view.status).toBe('succeeded');const count=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows;const bad=await app.inject({method:'POST',url:'/jobs',payload:forged});expect(bad.statusCode).toBe(422);expect(bad.json().issues.every(i=>i.code==='INVALID_DATA')).toBe(true);expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows).toEqual(count);
+ const a=await generate(clean);expect(a.view.status).toBe('succeeded');const count=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows;const bad=await app.inject({method:'POST',url:'/jobs',payload:forged});expect(bad.statusCode).toBe(422);expect(bad.json().issues.every(i=>i.code==='INVALID_DATA')).toBe(true);expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows).toEqual(count);
  const current=ok(await loadCurrent(db.pool,'4ce9dcfe-10d7-5a36-82ec-fc2f3f2b6fd3'));for(const section of current.sections)for(const n of Object.values(section.payload.header.fragment.nodes))for(const c of n.children??[])if(c.type==='system-page-field')c.width={value:0.01,unit:'pt'};
  ok(await saveCurrent(db.pool,current,current.revision));const published=ok(await publishCurrent(db.pool,{templateId:current.templateId,requestId:'narrow'}));const r=request();r.version=published.version;const failed=await generate(r);expect(failed.view.status,JSON.stringify(failed.view)).toBe('failed');expect(failed.pdf.statusCode).not.toBe(200);
 },30000);
 it('rejects corrupted prepared section input on worker reload',async()=>{
  await processor.stop();processor=undefined;const res=await app.inject({method:'POST',url:'/jobs',payload:request()});expect(res.statusCode).toBe(202);const accepted=ok(res.json()).jobId;
- await expect(db.pool.query(`UPDATE generation_jobs SET prepared_input=jsonb_set(prepared_input,'{sections,0,data,title}','"FORGED"') WHERE id=$1`,[accepted])).rejects.toBeDefined();
- const id=(await db.pool.query(`INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input,warnings_json,skipped_indices) SELECT uuidv7(),template_version_id,original_input,jsonb_set(prepared_input,'{sections,0,data,title}','"FORGED"'),warnings_json,skipped_indices FROM generation_jobs WHERE id=$1 RETURNING id`,[accepted])).rows[0].id;
+ await expect(db.pool.query("UPDATE generation_jobs SET gj_prepared_input=jsonb_set(gj_prepared_input,'{sections,0,data,title}','\"FORGED\"') WHERE gj_id=$1",[accepted])).rejects.toBeDefined();
+ const id=(await db.pool.query("INSERT INTO generation_jobs(gj_id,gj_template_version_id,gj_original_input,gj_prepared_input,gj_warnings_json,gj_skipped_indices) SELECT uuidv7(),gj_template_version_id,gj_original_input,jsonb_set(gj_prepared_input,'{sections,0,data,title}','\"FORGED\"'),gj_warnings_json,gj_skipped_indices FROM generation_jobs WHERE gj_id=$1 RETURNING gj_id AS id",[accepted])).rows[0].id;
 
  processor=await startProcessor({pool:db.pool,files:await createPdfFiles(join(root,'pdf')),policy:{retain:true,ttlHours:24,tempHours:24},resources:{files:await createResourceFiles(join(root,'staging')),config:readUploadConfig({})}});expect((await waitJob(id)).status).toBe('failed');expect((await app.inject('/jobs/'+id+'/pdf')).statusCode).not.toBe(200);
 },30000);

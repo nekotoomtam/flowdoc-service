@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../jobs/column-projection.js';
 import {deliveryView} from './delivery.js';
 import type {OutputFormat} from './output-format.js';
 import {docxDisclosure} from './artifact.js';
@@ -13,15 +14,15 @@ export async function taskSnapshot(pool:Pool,intake:Awaited<ReturnType<typeof cr
  if(!Number.isInteger(limit)||Number(limit)<1||Number(limit)>100)throw taskError('INVALID_REQUEST');
  const scope=createHash('sha256').update(i.ownerKey+'\0'+id).digest('hex');let after=0;
  if(cursor!==undefined){try{if(typeof cursor!=='string'||cursor.length>512)throw Error();const c=JSON.parse(Buffer.from(cursor,'base64url').toString());if(c.scope!==scope||!Number.isSafeInteger(c.after)||c.after<0)throw Error();after=c.after;}catch{throw taskError('INVALID_REQUEST');}}
- const job=(await pool.query('SELECT j.status,j.task_warning_count,p.warnings_json,o.do_byte_size AS byte_size,o.do_sha256 AS sha256,o.do_page_count AS page_count,o.do_media_type AS media_type FROM generation_jobs j LEFT JOIN job_processing p ON p.job_id=j.id LEFT JOIN document_outputs o ON o.do_job_id=j.id WHERE j.task_id=$1',[id])).rows[0];
- const usage=r.terminal_at?(await pool.query('SELECT facts FROM task_usage WHERE task_id=$1 ORDER BY revision DESC LIMIT 1',[id])).rows[0]?.facts:undefined;
+ const job=(await pool.query(`SELECT j.status,j.task_warning_count,p.jp_warnings_json AS warnings_json,o.do_byte_size AS byte_size,o.do_sha256 AS sha256,o.do_page_count AS page_count,o.do_media_type AS media_type FROM ${generationJobsRead} j LEFT JOIN job_processing p ON p.jp_job_id=j.id LEFT JOIN document_outputs o ON o.do_job_id=j.id WHERE j.task_id=$1`,[id])).rows[0];
+ const usage=r.terminal_at?(await pool.query('SELECT tu_facts AS facts FROM task_usage WHERE tu_task_id=$1 ORDER BY tu_revision DESC LIMIT 1',[id])).rows[0]?.facts:undefined;
  const norm=r.normalization_summary,gen=r.generation_summary;
- const observed=(await pool.query("SELECT detail FROM task_events WHERE task_id=$1 AND event_type='preparation-finding' ORDER BY sequence DESC LIMIT 1",[id])).rows[0]?.detail;
+ const observed=(await pool.query("SELECT te_detail AS detail FROM task_events WHERE te_task_id=$1 AND te_event_type='preparation-finding' ORDER BY te_sequence DESC LIMIT 1",[id])).rows[0]?.detail;
  // Completion repeats these observations; select one source, never add both.
  const prep=observed?.version===1?observed:undefined,preparationFindings=Number(prep?.findingCount??gen?.findingCount??0);
  const counts={findingCount:Number(norm?.findingCount??0)+preparationFindings+Number(job?.task_warning_count??0),omittedImagePlacements:gen?.omittedPlacementCount??Number(norm?.omittedPlacementCount??0)+Number(prep?.omittedPlacementCount??0),unusedImageParts:norm?.unusedUploadCount??0,formatOmissionCount:gen?.formatOmissionCount??(job?.warnings_json??[]).filter((w:any)=>w.code==='FORMAT_CONTENT_OMITTED').length};
- const stored=(await pool.query('SELECT sequence,code,section_id,pointer,affected_placement_count FROM task_findings WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,after,Number(limit)+1])).rows;
- const retained=(await pool.query('SELECT coalesce(max(sequence),0) AS maximum,count(*) AS retained FROM task_findings WHERE task_id=$1',[id])).rows[0],warningBase=Number(retained.maximum)+1;
+ const stored=(await pool.query('SELECT tfd_sequence AS sequence,tfd_code AS code,tfd_section_id AS section_id,tfd_pointer AS pointer,tfd_affected_placement_count AS affected_placement_count FROM task_findings WHERE tfd_task_id=$1 AND tfd_sequence>$2 ORDER BY tfd_sequence LIMIT $3',[id,after,Number(limit)+1])).rows;
+ const retained=(await pool.query('SELECT coalesce(max(tfd_sequence),0) AS maximum,count(*) AS retained FROM task_findings WHERE tfd_task_id=$1',[id])).rows[0],warningBase=Number(retained.maximum)+1;
  const rows=[...stored,...(job?.warnings_json??[]).map((w:any,n:number)=>({sequence:warningBase+n,code:w.code,section_id:w.details?.sectionId??null,pointer:typeof w.path==='string'?w.path.slice(0,1024):'',affected_placement_count:w.code==='FORMAT_CONTENT_OMITTED'?1:0})).filter((w:any)=>w.sequence>after)].slice(0,Number(limit)+1);
  const findings:any[]=[];let bytes=0;
  for(const f of rows.slice(0,Number(limit))){const item={code:f.code,sectionId:f.section_id,path:f.pointer,message:'Image or content finding',affectedPlacements:Number(f.affected_placement_count),action:Number(f.affected_placement_count)>0?'skipped':'warning'};const size=Buffer.byteLength(JSON.stringify(item));if(bytes+size>200*1024)break;findings.push(item);bytes+=size;}

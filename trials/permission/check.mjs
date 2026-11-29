@@ -15,7 +15,9 @@ const app = scopedEditor(pool);
 try {
   assert.equal((await pool.query("SELECT to_regclass('public.templates') AS t")).rows[0].t,null,'use a fresh trial database');
   assert.equal((await migrate(pool)).ok,true);
-  await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+  await pool.query((await readFile(new URL('./schema.sql',import.meta.url),'utf8')).replace('REFERENCES templates(id)','REFERENCES templates'));
+  await pool.query(await readFile(new URL('../../migrations/038_permission_principal_columns.sql',import.meta.url),'utf8'));
+  await pool.query(await readFile(new URL('../../migrations/041_permission_tag_ownership_columns.sql',import.meta.url),'utf8'));
   const legacy = createAuthoring(pool,'fixture-owner',{maxOutstanding:1,imagesEnabled:false});
   const docs = {};
   for(const company of ['A','B','unassigned']){
@@ -54,11 +56,11 @@ try {
   await check(nidB,'B','PUT',404);
   await check(readonlyB,'B','PUT',404);
   await check(mayB,'B','PUT',200);
-  await pool.query("DELETE FROM perm_delegations WHERE customer='B' AND action='edit'");
+  await pool.query("DELETE FROM perm_delegations WHERE pd_customer='B' AND pd_action='edit'");
   await check(mayB,'B','PUT',404);
   await check(mayB,'B','GET',200);
   await check(mayA,'A','GET',200);
-  await pool.query("DELETE FROM perm_members WHERE actor='May'");
+  await pool.query("DELETE FROM perm_members WHERE pm_actor='May'");
   await check(mayB,'B','GET',401);
   await check(nidB,'B','GET',200);
   console.log('13 HTTP checks passed against PostgreSQL');

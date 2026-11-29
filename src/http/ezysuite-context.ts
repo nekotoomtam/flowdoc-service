@@ -130,38 +130,38 @@ const renderSchema={
 };
 
 const scopedDocuments = `  FROM perm_tags p
-  JOIN scope_bindings b ON (b.company,b.issuer,b.tag)=(p.provider,p.provider,p.tag)
-  JOIN scope_actions a ON a.action=b.action
-  JOIN perm_tag_actions granted ON (granted.provider,granted.tag,granted.action)=(p.provider,p.tag,a.legacy_action)
-  JOIN scope_allowed_docs d ON (d.id,d.company)=(b.scope_id,b.company)
-  JOIN perm_owners o ON (o.customer,o.template_id)=(d.company,d.template_id) AND o.trashed_at IS NULL
-  JOIN templates t ON t.id=o.template_id
-  WHERE (p.provider,p.public_id)=(k.ek_company,g.ekt_tag_id)`;
+  JOIN scope_bindings b ON (b.sb_company,b.sb_issuer,b.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
+  JOIN scope_actions a ON a.sa_action=b.sb_action
+  JOIN perm_tag_actions granted ON (granted.pta_provider,granted.pta_tag,granted.pta_action)=(p.pt_provider,p.pt_tag,a.sa_legacy_action)
+  JOIN scope_allowed_docs d ON (d.sad_id,d.sad_company)=(b.sb_scope_id,b.sb_company)
+  JOIN perm_owners o ON (o.po_customer,o.po_template_id)=(d.sad_company,d.sad_template_id) AND o.po_trashed_at IS NULL
+  JOIN templates t ON t.tpl_id=o.po_template_id
+  WHERE (p.pt_provider,p.pt_public_id)=(k.ek_company,g.ekt_tag_id)`;
 
 // The grant and its current per-document bindings must be read in the same snapshot.
 const listProjection = `, ARRAY(
-  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
-    'canRead',bool_or(b.action IN ('read','edit')), 'canViewVersions',bool_or(b.action='versions'))
+  SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
+    'canRead',bool_or(b.sb_action IN ('read','edit')), 'canViewVersions',bool_or(b.sb_action='versions'))
   ${scopedDocuments}
-  GROUP BY t.id,t.doc_key,t.name HAVING bool_or(b.action='list')
-  ORDER BY t.name,t.id
+  GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name HAVING bool_or(b.sb_action='list')
+  ORDER BY t.tpl_name,t.tpl_id
 ) AS items`;
 
 const detailProjection = `, (
-  SELECT json_build_object('templateId',t.id,'docKey',t.doc_key,'name',t.name,
-    'draftRevision',COALESCE((SELECT revision FROM template_current WHERE template_id=t.id),0),
-    'readable',bool_or(b.action IN ('read','edit')))
+  SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
+    'draftRevision',COALESCE((SELECT tc_revision FROM template_current WHERE tc_template_id=t.tpl_id),0),
+    'readable',bool_or(b.sb_action IN ('read','edit')))
   ${scopedDocuments}
-    AND t.id=$3 AND b.action IN ('list','read','edit')
-  GROUP BY t.id,t.doc_key,t.name
+    AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit')
+  GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name
 ) AS detail`;
 
-const versionsProjection = `, (SELECT bool_or(b.action='versions')
-  ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions')
+const versionsProjection = `, (SELECT bool_or(b.sb_action='versions')
+  ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions')
 ) AS versions_allowed`;
 
-const schemaProjection = `, (SELECT bool_or(b.action='schema')
-  ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema')
+const schemaProjection = `, (SELECT bool_or(b.sb_action='schema')
+  ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema')
 ) AS schema_allowed`;
 
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, renderer?:DocumentJobRenderer) {
@@ -182,7 +182,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
       if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.action='render') ${scopedDocuments} AND t.id=$3 AND b.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
+      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.sb_action='render') ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
       const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         SELECT k.ek_company AS company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.ekt_tag_id AS tag_id ${projection}
         FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.ek_workspace_id
@@ -210,7 +210,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
           const {versions,pinned}=await documentBaseline(db,templateId,companyConsumer(context.company));
           const version=pinned??versions[0];
           if(!version)return fail(409,'NO_PUBLISHED_VERSION');
-          const {rows:[doc]}=await db.query<{doc_key:string}>('SELECT doc_key FROM templates WHERE id=$1',[templateId]);
+          const {rows:[doc]}=await db.query<{doc_key:string}>('SELECT tpl_doc_key AS doc_key FROM templates WHERE tpl_id=$1',[templateId]);
           return {renderTarget:{docKey:doc!.doc_key,version}};
         }
         if (operation === 'schema') {
@@ -222,7 +222,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
           const apiVersion=pinned ?? versions[0];
           if(apiVersion===undefined) return fail(409,'NO_PUBLISHED_VERSION');
           const {rows:[version]}=await db.query<{definition_json:TemplateDefinition}>(
-            'SELECT definition_json FROM template_versions WHERE template_id=$1 AND version=$2',[templateId,apiVersion]);
+            'SELECT tv_definition_json AS definition_json FROM template_versions WHERE tv_template_id=$1 AND tv_version=$2',[templateId,apiVersion]);
           return {templateId,apiVersion,...publicInputFields(version!.definition_json)};
         }
         if (operation === 'versions') {

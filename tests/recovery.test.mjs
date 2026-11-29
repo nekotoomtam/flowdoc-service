@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
@@ -35,7 +36,7 @@ it('recovers a killed processor without rerunning its interrupted job or losing 
   expect(ok(await getJob(pool,first.job.jobId)).status).toBe('running');expect(ok(await getJob(pool,next.job.jobId)).status).toBe('queued');
   const exited=once(child,'exit');child.kill('SIGKILL');await exited;
   now+=7200000;await uploads.cleanup();
-  const keys=(await pool.query('SELECT storage_key FROM upload_items WHERE upload_id=ANY($1::uuid[])',[[first.uploadId,next.uploadId]])).rows;
+  const keys=(await pool.query('SELECT ui_storage_key AS storage_key FROM upload_items WHERE ui_upload_id=ANY($1::uuid[])',[[first.uploadId,next.uploadId]])).rows;
   for(const item of keys)expect(await resources.exists(item.storage_key,3)).toBe(true);
   processor=await startProcessor({pool,files,policy,initialize:()=>uploads.recover(),pollMs:10});
   await until(async()=>ok(await getJob(pool,next.job.jobId)).status==='succeeded');
@@ -57,9 +58,9 @@ it('actual coordinator connection loss closes admission and health without consu
  const app=createServer({pool,outputs:{available:async()=>false},isReady:()=>processor.isReady()});
  try{
   await pool.query('SELECT pg_terminate_backend($1)',[lockPid]);await until(()=>!processor.isReady());
-  const before=(await pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+  const before=(await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
   expect((await app.inject('/health')).statusCode).toBe(503);
   const response=await app.inject({method:'POST',url:'/jobs',payload:input});expect(response.statusCode).toBe(503);expect(response.json().issues[0].code).toBe('UNAVAILABLE');
-  expect((await pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(before);
+  expect((await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(before);
  }finally{await app.close();await processor.stop();}
 },30000);

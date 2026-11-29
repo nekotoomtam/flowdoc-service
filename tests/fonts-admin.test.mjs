@@ -25,7 +25,7 @@ it('streams bounded import bytes and licenses; prevents body actor forgery and d
  for(const [key,b] of [['f',font],['l',license]]){const r=await app.inject({method:'PUT',url:`/admin/fonts/imports/${id}/files/${key}`,headers:{authorization:'Bearer '+admin,'content-type':'application/octet-stream'},payload:b});expect(r.statusCode,r.body).toBe(200);}
  const inspected=await call('POST',`/admin/fonts/imports/${id}/inspect`,m(0));expect(inspected.statusCode,inspected.body).toBe(200);
  const dup=await app.inject({method:'POST',url:'/admin/fonts/imports',headers:{authorization:'Bearer '+admin,'content-type':'application/json'},payload:'{"requestId":"a","requestId":"b"}'});expect(dup.statusCode).toBe(400);
- expect((await pool.query("SELECT DISTINCT actor FROM font_audit_events WHERE action LIKE 'import-%'")).rows).toEqual([{actor:'font-test-admin'}]);
+ expect((await pool.query("SELECT DISTINCT fae_actor AS actor FROM font_audit_events WHERE fae_action LIKE 'import-%'")).rows).toEqual([{actor:'font-test-admin'}]);
 },60000);
 it('serves real admin review PDFs and safe lifecycle receipts across all six states',async()=>{
  const f=await stageSet(pool,root),base='/admin/fonts/releases/'+f.id;

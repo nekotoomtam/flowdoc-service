@@ -1,3 +1,4 @@
+import {companyAccess,permissionAccounts,workspaceActions} from './permission-identity.mjs';
 import {createHash} from 'node:crypto';
 import {transaction} from '../../dist/db/connection.js';
 import {ownerQuery} from './scope-editor.mjs';
@@ -5,9 +6,9 @@ import {ownerQuery} from './scope-editor.mjs';
 const actions=['list','read','edit','versions','review','publish','pin'];
 
 // The same membership paths that make a company selectable in /api/workspaces.
-const people=`SELECT w.login,w.account_id,w.key_digest FROM perm_web_accounts w
-  WHERE EXISTS (SELECT FROM perm_company_access m WHERE m.company=$1 AND m.account_id=w.account_id AND m.accepted_at IS NOT NULL)
-     OR EXISTS (SELECT FROM perm_workspace_action_sources s WHERE s.company=$1 AND s.key_digest=w.key_digest)`;
+const people=`SELECT w.login,w.account_id,w.key_digest FROM ${permissionAccounts} w
+  WHERE EXISTS (SELECT FROM ${companyAccess} m WHERE m.company=$1 AND m.account_id=w.account_id AND m.accepted_at IS NOT NULL)
+     OR EXISTS (SELECT FROM ${workspaceActions} s WHERE s.company=$1 AND s.key_digest=w.key_digest)`;
 const match=(source,tag)=>source.issuer===tag.issuer&&source.tag===tag.tag&&
   (source.kind===tag.kind||(source.kind==='creator'&&tag.kind==='direct'));
 
@@ -27,29 +28,29 @@ function effective(rows){
   return rules;
 }
 
-const sourceQuery=`SELECT kind,issuer,tag,action AS via FROM scope_paths
-  WHERE company=$1 AND key_digest=$2 AND template_id=$3
+const sourceQuery=`SELECT sp_kind AS kind,sp_issuer AS issuer,sp_tag AS tag,sp_action AS via FROM scope_paths
+  WHERE sp_company=$1 AND sp_key_digest=$2 AND sp_template_id=$3
   UNION ALL
-  SELECT 'owner',$1,NULL,'owner' FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id)
-  WHERE o.company=$1 AND o.account_id=$4 AND m.accepted_at IS NOT NULL
+  SELECT 'owner',$1,NULL,'owner' FROM perm_company_owners o JOIN ${companyAccess} m ON (m.company,m.account_id)=(o.pco_company,o.pco_account_id)
+  WHERE o.pco_company=$1 AND o.pco_account_id=$4 AND m.accepted_at IS NOT NULL
   UNION ALL
-  SELECT 'creator',$1,a.tag,'create' FROM perm_company_member_tags a
-  JOIN perm_company_access m USING(company,account_id)
-  JOIN scope_bindings b ON b.company=a.company AND b.issuer=a.company AND b.tag=a.tag AND b.action='create'
-  JOIN authoring_templates t ON t.template_id=$3 AND t.principal='company:'||$1||':'||a.account_id::text
-  WHERE a.company=$1 AND a.account_id=$4 AND m.accepted_at IS NOT NULL ORDER BY 1,2,3,4`;
-const tagQuery=`SELECT 'direct' AS kind,$1::text AS issuer,a.tag,true AS "canApply" FROM perm_company_member_tags a
-  JOIN perm_company_access m USING(account_id,company) WHERE a.company=$1 AND a.account_id=$2 AND m.accepted_at IS NOT NULL
+  SELECT 'creator',$1,a.pcmt_tag,'create' FROM perm_company_member_tags a
+  JOIN ${companyAccess} m ON (m.company,m.account_id)=(a.pcmt_company,a.pcmt_account_id)
+  JOIN scope_bindings b ON b.sb_company=a.pcmt_company AND b.sb_issuer=a.pcmt_company AND b.sb_tag=a.pcmt_tag AND b.sb_action='create'
+  JOIN authoring_templates t ON t.at_template_id=$3 AND t.at_principal='company:'||$1||':'||a.pcmt_account_id::text
+  WHERE a.pcmt_company=$1 AND a.pcmt_account_id=$4 AND m.accepted_at IS NOT NULL ORDER BY 1,2,3,4`;
+const tagQuery=`SELECT 'direct' AS kind,$1::text AS issuer,a.pcmt_tag AS tag,true AS "canApply" FROM perm_company_member_tags a
+  JOIN ${companyAccess} m ON (m.company,m.account_id)=(a.pcmt_company,a.pcmt_account_id) WHERE a.pcmt_company=$1 AND a.pcmt_account_id=$2 AND m.accepted_at IS NOT NULL
   UNION ALL
-  SELECT 'team',a.provider,a.tag,false FROM perm_assignments a JOIN perm_keys k
-  ON (a.provider,a.actor,a.customer)=(k.provider,k.actor,k.customer)
-  WHERE a.customer=$1 AND k.digest=$3 ORDER BY 1,2,3`;
+  SELECT 'team',a.pas_provider,a.pas_tag,false FROM perm_assignments a JOIN perm_keys k
+  ON (a.pas_provider,a.pas_actor,a.pas_customer)=(k.pk_provider,k.pk_actor,k.pk_customer)
+  WHERE a.pas_customer=$1 AND k.pk_digest=$3 ORDER BY 1,2,3`;
 
 async function summary(client,company,login,id,query){
   const {rows:[person]}=await client.query('SELECT * FROM ('+people+') p WHERE login=$2',[company,login]);
   if(!person)return [404];
-  const {rows:[document]}=await client.query(`SELECT t.id,t.name FROM perm_owners o JOIN templates t ON t.id=o.template_id
-    WHERE o.customer=$1 AND t.id=$2 AND o.trashed_at IS NULL`,[company,id]);
+  const {rows:[document]}=await client.query(`SELECT t.tpl_id AS id,t.tpl_name AS name FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
+    WHERE o.po_customer=$1 AND t.tpl_id=$2 AND o.po_trashed_at IS NULL`,[company,id]);
   if(!document)return [404];
   const {rows}=await client.query(sourceQuery,[company,person.key_digest,id,person.account_id]);
   const {rows:removals}=await client.query(tagQuery,[company,person.account_id,person.key_digest]);
@@ -72,40 +73,40 @@ async function summary(client,company,login,id,query){
 // A direct assignment applies throughout the company. Hash the complete snapshot, including
 // invisible documents; a manager can confirm aggregate counts without learning their names.
 export async function memberRemovalImpact(client,{company,login,issuer,kind,tag,viewerDigest,owner,scoped=true}){
-  const {rows:[person]}=await client.query('SELECT account_id,key_digest FROM perm_web_accounts WHERE login=$1',[login]);
+  const {rows:[person]}=await client.query(`SELECT account_id,key_digest FROM ${permissionAccounts} WHERE login=$1`,[login]);
   if(!person)return [404];
   const assigned=await client.query(tagQuery,[company,person.account_id,person.key_digest]);
   const removal=assigned.rows.find(item=>item.kind===kind&&item.issuer===issuer&&item.tag===tag);
   if(!removal)return [404];
-  const {rows:docs}=await client.query(`SELECT t.id,t.name FROM perm_owners o JOIN templates t ON t.id=o.template_id
-    WHERE o.customer=$1 ${scoped?'AND o.trashed_at IS NULL':''} ORDER BY t.id`,[company]);
+  const {rows:docs}=await client.query(`SELECT t.tpl_id AS id,t.tpl_name AS name FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
+    WHERE o.po_customer=$1 ${scoped?'AND o.po_trashed_at IS NULL':''} ORDER BY t.tpl_id`,[company]);
   const byDoc=new Map(docs.map(d=>[d.id,[]]));
   let visible=new Set();
   let creatorTags=[],subjectOwner=false;
   if(scoped){
-    const allSources=await client.query(`SELECT d.template_id,src.kind,src.issuer,src.tag,src.via FROM perm_owners d
-      CROSS JOIN LATERAL (${sourceQuery.replaceAll('$3','d.template_id').replaceAll('$4','$3')}) src
-      WHERE d.customer=$1 AND d.trashed_at IS NULL ORDER BY 1,2,3,4,5`,[company,person.key_digest,person.account_id]);
+    const allSources=await client.query(`SELECT d.po_template_id AS template_id,src.kind,src.issuer,src.tag,src.via FROM perm_owners d
+      CROSS JOIN LATERAL (${sourceQuery.replaceAll('$3','d.po_template_id').replaceAll('$4','$3')}) src
+      WHERE d.po_customer=$1 AND d.po_trashed_at IS NULL ORDER BY 1,2,3,4,5`,[company,person.key_digest,person.account_id]);
     for(const {template_id,...source} of allSources.rows)byDoc.get(template_id).push(source);
-    const {rows}=await client.query(`SELECT a.tag FROM perm_company_member_tags a JOIN perm_company_access m USING(company,account_id)
-      JOIN scope_bindings b ON b.company=a.company AND b.issuer=a.company AND b.tag=a.tag AND b.action='create'
-      WHERE a.account_id=$2 AND a.company=$1 AND m.accepted_at IS NOT NULL ORDER BY a.tag`,[company,person.account_id]);
+    const {rows}=await client.query(`SELECT a.pcmt_tag AS tag FROM perm_company_member_tags a JOIN ${companyAccess} m ON (m.company,m.account_id)=(a.pcmt_company,a.pcmt_account_id)
+      JOIN scope_bindings b ON b.sb_company=a.pcmt_company AND b.sb_issuer=a.pcmt_company AND b.sb_tag=a.pcmt_tag AND b.sb_action='create'
+      WHERE a.pcmt_account_id=$2 AND a.pcmt_company=$1 AND m.accepted_at IS NOT NULL ORDER BY a.pcmt_tag`,[company,person.account_id]);
     creatorTags=rows.map(row=>row.tag);
     subjectOwner=Boolean((await client.query(ownerQuery,[company,person.key_digest])).rowCount);
     if(!owner){
-      const {rows:listed}=await client.query(`SELECT template_id FROM scope_paths WHERE company=$1 AND key_digest=$2 AND action='list'
-        UNION SELECT t.template_id FROM authoring_templates t JOIN perm_owners d USING(template_id)
-          JOIN perm_web_accounts w ON w.key_digest=$2 JOIN perm_company_access m ON m.account_id=w.account_id AND m.company=$1
-          JOIN perm_company_member_tags a ON a.company=m.company AND a.account_id=m.account_id
-          JOIN scope_bindings b ON b.company=a.company AND b.issuer=a.company AND b.tag=a.tag AND b.action='create'
-          WHERE d.customer=$1 AND d.trashed_at IS NULL AND m.accepted_at IS NOT NULL AND t.principal='company:'||$1||':'||w.account_id::text`,[company,viewerDigest]);
+      const {rows:listed}=await client.query(`SELECT sp_template_id AS template_id FROM scope_paths WHERE sp_company=$1 AND sp_key_digest=$2 AND sp_action='list'
+        UNION SELECT t.at_template_id FROM authoring_templates t JOIN perm_owners d ON d.po_template_id=t.at_template_id
+          JOIN ${permissionAccounts} w ON w.key_digest=$2 JOIN ${companyAccess} m ON m.account_id=w.account_id AND m.company=$1
+          JOIN perm_company_member_tags a ON a.pcmt_company=m.company AND a.pcmt_account_id=m.account_id
+          JOIN scope_bindings b ON b.sb_company=a.pcmt_company AND b.sb_issuer=a.pcmt_company AND b.sb_tag=a.pcmt_tag AND b.sb_action='create'
+          WHERE d.po_customer=$1 AND d.po_trashed_at IS NULL AND m.accepted_at IS NOT NULL AND t.at_principal='company:'||$1||':'||w.account_id::text`,[company,viewerDigest]);
       visible=new Set(listed.map(row=>row.template_id));
     }
   }else{
-    const {rows}=await client.query(`SELECT kind,issuer,tag,action FROM perm_workspace_action_sources WHERE company=$1 AND key_digest=$2 ORDER BY 1,2,3,4`,[company,person.key_digest]);
+    const {rows}=await client.query(`SELECT kind,issuer,tag,action FROM ${workspaceActions} WHERE company=$1 AND key_digest=$2 ORDER BY 1,2,3,4`,[company,person.key_digest]);
     const sources=rows.flatMap(({action,...source})=>(action==='view'?['list','read']:action==='review'?['review']:[]).map(via=>({...source,via})));
     for(const d of docs)byDoc.set(d.id,sources);
-    if(!owner&&(await client.query("SELECT FROM perm_workspace_action_sources WHERE company=$1 AND key_digest=$2 AND action='view'",[company,viewerDigest])).rowCount)visible=new Set(byDoc.keys());
+    if(!owner&&(await client.query(`SELECT FROM ${workspaceActions} WHERE company=$1 AND key_digest=$2 AND action='view'`,[company,viewerDigest])).rowCount)visible=new Set(byDoc.keys());
   }
   const groups={lost:[],retained:[],unchangedCount:0,hiddenLostCount:0,hiddenRetainedCount:0};
   const hash=createHash('sha256');
@@ -141,9 +142,9 @@ export async function memberRemovalImpact(client,{company,login,issuer,kind,tag,
 
 async function directImpact(client,req,scoped){
   const {company,login,tag}=req.params;
-  const {rows:[actor]}=await client.query(`SELECT EXISTS (SELECT FROM perm_company_owners o WHERE o.company=m.company AND o.account_id=m.account_id) AS owner,
-    EXISTS (SELECT FROM perm_company_tag_managers g WHERE g.company=m.company AND g.account_id=m.account_id AND g.tag=$3) AS manager
-    FROM perm_company_access m JOIN perm_web_accounts w USING(account_id) WHERE m.company=$1 AND w.key_digest=$2 AND m.accepted_at IS NOT NULL`,[company,req.webDigest,tag]);
+  const {rows:[actor]}=await client.query(`SELECT EXISTS (SELECT FROM perm_company_owners o WHERE o.pco_company=m.company AND o.pco_account_id=m.account_id) AS owner,
+    EXISTS (SELECT FROM perm_company_tag_managers g WHERE g.pctm_company=m.company AND g.pctm_account_id=m.account_id AND g.pctm_tag=$3) AS manager
+    FROM ${companyAccess} m JOIN ${permissionAccounts} w USING(account_id) WHERE m.company=$1 AND w.key_digest=$2 AND m.accepted_at IS NOT NULL`,[company,req.webDigest,tag]);
   if(!actor?.owner&&!actor?.manager)return [403];
   return memberRemovalImpact(client,{company,login,issuer:company,kind:'direct',tag,viewerDigest:req.webDigest,owner:actor.owner,scoped});
 }
@@ -181,8 +182,8 @@ export function registerDocumentAccessSummary(app,pool){
   }
   read('/access-directory',async(client,company)=>{
     const {rows:members}=await client.query('SELECT login FROM ('+people+') p ORDER BY login',[company]);
-    const {rows:docs}=await client.query(`SELECT t.id,t.name FROM perm_owners o JOIN templates t ON t.id=o.template_id
-      WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id`,[company]);
+    const {rows:docs}=await client.query(`SELECT t.tpl_id AS id,t.tpl_name AS name FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
+      WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL ORDER BY t.tpl_name,t.tpl_id`,[company]);
     return [200,{members,docs}];
   });
   read('/members/:login/document-access/:id',(client,company,req)=>

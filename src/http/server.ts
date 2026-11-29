@@ -42,7 +42,7 @@ export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean
  });
  if(deps.fontAdmin)app.register(async routes=>registerFontsAdmin(routes,{pool:deps.pool,root:deps.fontStorageRoot??fontRoot(),access:deps.fontAdmin!,isReady:ready,preflight,...(deps.fontInspector?{inspect:deps.fontInspector}:{}),...(deps.authoring?{authoringToken:deps.authoring.token}:{})}));
  if(deps.uploads)app.register(async routes=>{
-  routes.addHook('onRequest',async(req,reply)=>{const id=(req.params as any)?.id;if(typeof id==='string'&&validJobId(id)&&(await deps.pool.query('SELECT 1 FROM upload_sessions WHERE id=$1 AND authoring_principal IS NOT NULL',[id])).rowCount)return reply.code(404).send(failure(new OperationError('UPLOAD_NOT_FOUND','uploadId','Upload not found')));});
+  routes.addHook('onRequest',async(req,reply)=>{const id=(req.params as any)?.id;if(typeof id==='string'&&validJobId(id)&&(await deps.pool.query('SELECT 1 FROM upload_sessions WHERE us_id=$1 AND us_authoring_principal IS NOT NULL',[id])).rowCount)return reply.code(404).send(failure(new OperationError('UPLOAD_NOT_FOUND','uploadId','Upload not found')));});
   routes.addHook('onRequest',async(_req,reply)=>{if(!ready())return reply.code(503).send(failure(new OperationError('UNAVAILABLE','service','Service unavailable')));});
   await registerUploads(routes,deps.uploads!);
  });

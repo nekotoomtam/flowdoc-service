@@ -14,14 +14,14 @@ export async function publishCurrent(pool:Pool,command:{templateId:string;reques
 
 export async function publishLockedCurrent(c:PoolClient,command:{templateId:string;requestId:string}):Promise<Registration>{
  const identity=await lockTemplate(c,command.templateId);
- const prior=(await c.query('SELECT v.id,v.version,v.fingerprint FROM publication_receipts r JOIN template_versions v ON v.id=r.version_id WHERE r.template_id=$1 AND r.request_id=$2',[command.templateId,command.requestId])).rows[0];
+ const prior=(await c.query('SELECT v.tv_id AS id,v.tv_version AS version,v.tv_fingerprint AS fingerprint FROM publication_receipts r JOIN template_versions v ON v.tv_id=r.pr_version_id WHERE r.pr_template_id=$1 AND r.pr_request_id=$2',[command.templateId,command.requestId])).rows[0];
  if(prior)return {templateId:command.templateId,docKey:identity.doc_key,version:prior.version,versionId:prior.id,fingerprint:prior.fingerprint,created:false};
- const version=Number((await c.query('SELECT COALESCE(MAX(version),0)+1 AS next FROM template_versions WHERE template_id=$1',[command.templateId])).rows[0].next);
+ const version=Number((await c.query('SELECT COALESCE(MAX(tv_version),0)+1 AS next FROM template_versions WHERE tv_template_id=$1',[command.templateId])).rows[0].next);
  if(version>2147483647)throw new OperationError('VERSION_LIMIT','version','Version limit reached');
  const current=await readRecord(c,command.templateId),valid=validateTemplate(assemble(current,version));if(!valid.ok)throw new OperationError('INVALID_TEMPLATE',valid.issues[0]?.path??'template','Current template is not ready: '+valid.issues.map(x=>x.path).join(', '));
  const id=(await c.query('SELECT uuidv7() AS id')).rows[0].id;
- await c.query('INSERT INTO template_versions(id,template_id,version,definition_json,fingerprint) VALUES($1,$2,$3,$4,$5)',[id,command.templateId,version,JSON.stringify(valid.value.definition),valid.value.fingerprint]);
+ await c.query('INSERT INTO template_versions(tv_id,tv_template_id,tv_version,tv_definition_json,tv_fingerprint) VALUES($1,$2,$3,$4,$5)',[id,command.templateId,version,JSON.stringify(valid.value.definition),valid.value.fingerprint]);
  await writeSnapshot(c,current,id);
- await c.query('INSERT INTO publication_receipts(template_id,request_id,version_id) VALUES($1,$2,$3)',[command.templateId,command.requestId,id]);
+ await c.query('INSERT INTO publication_receipts(pr_template_id,pr_request_id,pr_version_id) VALUES($1,$2,$3)',[command.templateId,command.requestId,id]);
  return {templateId:command.templateId,docKey:identity.doc_key,version,versionId:id,fingerprint:valid.value.fingerprint,created:true};
 }

@@ -11,17 +11,17 @@ export function registerGuideExamples(app,pool,context){
     return transaction(pool,async db=>{
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const params=[req.webDigest,company];
-      const filter=`o.customer=$2 AND o.trashed_at IS NULL AND ${documentAccess('schema','t.id')}`;
+      const filter=`o.po_customer=$2 AND o.po_trashed_at IS NULL AND ${documentAccess('schema','t.tpl_id')}`;
       if(!templateId){
-        const {rows}=await db.query(`SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE ${filter} AND ${documentAccess('list','t.id')} ORDER BY t.name,t.id`,params);
+        const {rows}=await db.query(`SELECT t.tpl_id AS id,t.tpl_name AS name FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id WHERE ${filter} AND ${documentAccess('list','t.tpl_id')} ORDER BY t.tpl_name,t.tpl_id`,params);
         return {templates:rows};
       }
-      const {rowCount}=await db.query(`SELECT FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE ${filter} AND t.id=$3`,[...params,templateId]);
+      const {rowCount}=await db.query(`SELECT FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id WHERE ${filter} AND t.tpl_id=$3`,[...params,templateId]);
       if(!rowCount){reply.code(404);return {};}
       const {versions,pinned}=await documentBaseline(db,templateId,companyConsumer(company));
       const version=pinned??versions[0];
       if(!version)return {version:null};
-      const {rows:[record]}=await db.query('SELECT definition_json FROM template_versions WHERE template_id=$1 AND version=$2',[templateId,version]);
+      const {rows:[record]}=await db.query('SELECT tv_definition_json AS definition_json FROM template_versions WHERE tv_template_id=$1 AND tv_version=$2',[templateId,version]);
       return {version,...publicInputFields(record.definition_json)};
     });
   });

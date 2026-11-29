@@ -1,3 +1,4 @@
+import {taskColumns} from '../dist/tasks/task-column-projections.js';
 import {unitQueueResources} from './helpers/unit-queue-headroom.mjs';
 import {it,expect,beforeAll,afterAll} from 'vitest';
 import {readFileSync} from 'node:fs';
@@ -22,9 +23,9 @@ afterAll(async()=>{await app?.close();await intake?.stop();await db.close();});
 it.each([undefined,'PDF','dOcX'])('persists new-task format %s and version2 envelope without changing business input',async outputFormat=>{
  const t=await intake.open({authorization:auth,docKey:'format-small',contentType,...(outputFormat!==undefined?{outputFormat}:{})});const expected=outputFormat?.toLowerCase()??'pdf';expect(t.outputFormat).toBe(expected);
  await intake.receive({authorization:auth,taskId:t.taskId,contentType,body:Readable.from([multipart()])});await intake.normalize({authorization:auth,taskId:t.taskId});
- const r=(await pool.query('SELECT * FROM tasks WHERE id=$1',[t.taskId])).rows[0];expect(r).toMatchObject({output_format:expected,normalization_version:2});
- const f=(await pool.query('SELECT storage_key FROM task_files WHERE id=$1',[r.normalized_file_id])).rows[0],envelope=JSON.parse(await readFile(join(root,f.storage_key),'utf8'));expect(envelope).toMatchObject({version:2,outputFormat:expected,summary:{outputFormat:expected,normalizationVersion:2}});expect(envelope.input).not.toHaveProperty('outputFormat');
- await expect(pool.query("UPDATE tasks SET output_format=$2 WHERE id=$1",[t.taskId,expected==='pdf'?'docx':'pdf'])).rejects.toHaveProperty('code','55000');
+ const r=(await pool.query(`SELECT ${taskColumns} FROM tasks WHERE task_id=$1`,[t.taskId])).rows[0];expect(r).toMatchObject({output_format:expected,normalization_version:2});
+ const f=(await pool.query('SELECT tf_storage_key AS storage_key FROM task_files WHERE tf_id=$1',[r.normalized_file_id])).rows[0],envelope=JSON.parse(await readFile(join(root,f.storage_key),'utf8'));expect(envelope).toMatchObject({version:2,outputFormat:expected,summary:{outputFormat:expected,normalizationVersion:2}});expect(envelope.input).not.toHaveProperty('outputFormat');
+ await expect(pool.query("UPDATE tasks SET task_output_format=$2 WHERE task_id=$1",[t.taskId,expected==='pdf'?'docx':'pdf'])).rejects.toHaveProperty('code','55000');
 });
 it('rejects bad headers before durable allocation and authenticates first',async()=>{
  const before=Number((await pool.query('SELECT count(*) FROM tasks')).rows[0].count);
@@ -48,7 +49,7 @@ it.each([[undefined,'pdf'],['PDF','pdf'],[' dOcX ','docx']])('accepts HTTP forma
   const headers={authorization:auth,'doc-key':'format-small','content-type':contentType,...(queue?{'task-mode':'queue-v1'}:{}),...(value===undefined?{}:{'output-format':value})};
   const result=await app.inject({method:'POST',url:'/documents',headers,payload:multipart()});
   expect(result.statusCode).toBe(200);expect(result.body).toContain('"outputFormat":"'+expected+'"');
-  const row=(await pool.query('SELECT * FROM tasks ORDER BY created_at DESC,id DESC LIMIT 1')).rows[0];expect(row.output_format).toBe(expected);expect(row.normalization_version).toBe(2);expect(row.normalization_summary.outputFormat).toBe(expected);
+  const row=(await pool.query(`SELECT ${taskColumns} FROM tasks ORDER BY task_created_at DESC,task_id DESC LIMIT 1`)).rows[0];expect(row.output_format).toBe(expected);expect(row.normalization_version).toBe(2);expect(row.normalization_summary.outputFormat).toBe(expected);
  }
 });
 it('retains format through intake restart and exposes it through lookup without reselection',async()=>{

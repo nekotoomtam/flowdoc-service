@@ -1,3 +1,4 @@
+import {fontAssetsRead,fontFacesRead,fontReleasesRead} from './column-projections.js';
 import {OperationError} from '../errors.js';
 import {defaultFontPreflightGate,type FontPreflightGate} from './preflight-gate.js';
 import {LEGACY_SARABUN} from './legacy.js';
@@ -45,16 +46,16 @@ export async function resolveFontReadiness(c:Pick<PoolClient,'query'>,definition
   try{
    const f=s.font;
    if(f.kind==='unselected'){issues.push(fontIssue('FONT_NOT_SELECTED',styleId));continue;}
-   const release=(await c.query('SELECT id,state,ever_activated_at FROM font_releases WHERE id=$1',[f.releaseId])).rows[0];
+   const release=(await c.query(`SELECT id,state,ever_activated_at FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.releaseId])).rows[0];
    let code=!release?'FONT_RELEASE_NOT_FOUND':release.state==='retired'?!refs?.bindings.some(t=>tupleKey(t)===tupleKey(f))?'FONT_REFERENCE_NOT_RETAINED':null:release.state!=='active'?'FONT_RELEASE_NOT_ACTIVE':null;
    if(!code&&release&&!release.ever_activated_at)code='FONT_RELEASE_NOT_ACTIVE';
    if(code){issues.push(fontIssue(code,styleId));continue;}
-   const face=(await c.query('SELECT f.id,f.asset_id,a.sha256,a.storage_key,a.parsed_metadata,e.metadata FROM font_faces f JOIN font_assets a ON a.id=f.asset_id JOIN font_source_evidence e ON e.id=f.source_evidence_id WHERE f.release_id=$1 AND f.approved_weight=$2 AND f.style=$3',[f.releaseId,f.weight,f.style])).rows[0];
+   const face=(await c.query(`SELECT f.id,f.asset_id,a.sha256,a.storage_key,a.parsed_metadata,e.fse_metadata AS metadata FROM ${fontFacesRead} f JOIN ${fontAssetsRead} a ON a.id=f.asset_id JOIN font_source_evidence e ON e.fse_id=f.source_evidence_id WHERE f.release_id=$1 AND f.approved_weight=$2 AND f.style=$3`,[f.releaseId,f.weight,f.style])).rows[0];
    if(!face){issues.push(fontIssue('FONT_FACE_UNAVAILABLE',styleId));continue;}
    coverage.set(styleId,new Set(face.parsed_metadata.coverage));
    const licenseIds=face.metadata.licenseAssetIds;
    if(!Array.isArray(licenseIds)||!licenseIds.length){issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));continue;}
-   const licenses=(await c.query("SELECT id,sha256,storage_key AS \"storageKey\" FROM font_assets WHERE id=ANY($1::uuid[]) AND format='license-text' ORDER BY id",[licenseIds])).rows;
+   const licenses=(await c.query(`SELECT id,sha256,storage_key AS "storageKey" FROM ${fontAssetsRead} AS font_assets WHERE id=ANY($1::uuid[]) AND format='license-text' ORDER BY id`,[licenseIds])).rows;
    if(licenses.length!==licenseIds.length){issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));continue;}
    bindings.push({styleId,releaseId:f.releaseId,weight:f.weight,style:f.style,faceId:face.id,assetId:face.asset_id,sha256:face.sha256,storageKey:face.storage_key,licenses});
   }catch{issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));}

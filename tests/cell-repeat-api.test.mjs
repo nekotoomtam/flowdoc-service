@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp} from 'node:fs/promises';
@@ -44,7 +45,7 @@ it('keeps version1 array children and repeat declaration independent of current/
  expect(v2.version).toBe(2);const unchanged=ok(await loadTemplate(db.pool,'cell-repeat',version));expect(unchanged.template).toEqual(old.template);
  const latest=ok(await loadTemplate(db.pool,'cell-repeat',2));expect(latest.template.definition.areaFormats.evidence.cellRepeats[0].id).toBe('v2-repeat');
  expect(latest.template.definition.areaFormats.evidence.inputSchema.fields.evidenceList.items.fields.caption.default).toBe('V2 caption');
- const versions=await db.pool.query('SELECT id FROM variable_versions');const currentIds=new Set(initial.variables.map(v=>v.id));expect(versions.rows.every(v=>!currentIds.has(v.id))).toBe(true);
+ const versions=await db.pool.query("SELECT id FROM (SELECT vv_id AS id,vv_schema_version_id AS schema_version_id,vv_source_variable_id AS source_variable_id,vv_parent_version_id AS parent_version_id,vv_key AS key,vv_type_id AS type_id,vv_position AS position,vv_payload AS payload,vv_created_at AS created_at FROM variable_versions) AS variable_versions");const currentIds=new Set(initial.variables.map(v=>v.id));expect(versions.rows.every(v=>!currentIds.has(v.id))).toBe(true);
  const d=ok(composeDocument(old.template,ok(prepareGeneration(old.template,request([])))));const cell=Object.entries(d.nodes).find(([id,n])=>n.type==='table-cell'&&d.sourceMap[id]?.sourceId==='cell');expect(cell).toBeTruthy();expect(cell[1].childIds.map(id=>d.sourceMap[id].sourceId)).toEqual(['heading','footer']);
 });
 it('renders array images, reuses resources, warns on bad image and preserves input',async()=>{
@@ -52,12 +53,12 @@ it('renders array images, reuses resources, warns on bad image and preserves inp
  const r={...request([0,0,1].map((index,i)=>({photo:u.items[index].resourceId,caption:'CAP-'+i+'\n'+'ตรวจสอบรายการภาพและข้อความ\n'.repeat(25)}))),uploadId:u.uploadId};
  const {job,view,pdf}=await finish(r);expect(pdf.statusCode).toBe(200);expect(view.processing).toMatchObject({stage:'complete',completed:3,total:3});expect(view.warnings.some(w=>w.code==='IMAGE_UNUSABLE')).toBe(true);
  expect((pdf.rawPayload.toString('latin1').match(/\/Subtype \/Image/g)??[]).length).toBe(1);
- expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[job.jobId])).rows[0].original_input).toEqual(r);
+ expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job.jobId])).rows[0].original_input).toEqual(r);
 },60000);
 it('rejects invalid item data before enqueue and renders empty list without upload',async()=>{
- const before=Number((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count);
+ const before=Number((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count);
  for(const item of [{caption:'missing'},{photo:42}]){const response=await app.inject({method:'POST',url:'/jobs',payload:request([item])});expect(response.statusCode).toBeGreaterThanOrEqual(400);expect(response.json().issues.some(i=>i.path==='sections[0].data.content[0].data.evidenceList[0].photo')).toBe(true);}
- expect(Number((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count)).toBe(before);
+ expect(Number((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count)).toBe(before);
  const {pdf}=await finish(request([]));expect(pdf.statusCode).toBe(200);expect(pdf.rawPayload.toString('latin1')).not.toContain('/Subtype /Image');
 },60000);
 it('does not claim a resource from another finalized upload',async()=>{

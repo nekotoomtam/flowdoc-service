@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import Fastify from 'fastify';
@@ -9,11 +10,11 @@ const pool=new pg.Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_U
 const app=Fastify();
 try{
   // Run on the isolated company fixture, with May's direct edit grant changed to read.
-  const keys=new Map((await pool.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','May')")).rows.map(r=>[r.login,r.key_digest]));
+  const keys=new Map((await pool.query(`SELECT login,key_digest FROM ${permissionAccounts} WHERE login IN ('A','May')`)).rows.map(r=>[r.login,r.key_digest]));
   let user='A';
   app.addHook('onRequest',async(req,reply)=>{if(!keys.has(user))return reply.code(401).send();req.webDigest=keys.get(user);});
   registerCompanyLibrary(app,pool);
-  const doc=(await pool.query("SELECT t.id FROM templates t JOIN scope_paths s ON s.template_id=t.id WHERE t.doc_key LIKE 'editor-draft-company-a-one%' AND s.company='A' AND s.key_digest=$1 AND s.action='read' LIMIT 1",[keys.get('May')])).rows[0];
+  const doc=(await pool.query("SELECT t.tpl_id AS id FROM templates t JOIN scope_paths s ON s.sp_template_id=t.tpl_id WHERE t.tpl_doc_key LIKE 'editor-draft-company-a-one%' AND s.sp_company='A' AND s.sp_key_digest=$1 AND s.sp_action='read' LIMIT 1",[keys.get('May')])).rows[0];
   assert.ok(doc,'The fixture must grant May read on the company A draft.');
   const url='/api/companies/A/drafts/'+doc.id;
   const get=await app.inject({url});

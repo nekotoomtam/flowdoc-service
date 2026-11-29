@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
@@ -22,8 +23,8 @@ it('projects contracts, accepts jobs and returns bounded safe HTTP failures',asy
 });
 it('rejects admission when processor is unavailable and sanitizes storage errors',async()=>{
  expect(api.createServer).toBeTypeOf('function');const unavailable=api.createServer({pool,outputs:{},isReady:()=>false});
- const before=(await pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
- expect((await unavailable.inject({method:'POST',url:'/jobs',payload:input})).statusCode).toBe(503);expect((await pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(before);await unavailable.close();
+ const before=(await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
+ expect((await unavailable.inject({method:'POST',url:'/jobs',payload:input})).statusCode).toBe(503);expect((await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(before);await unavailable.close();
  const broken=api.createServer({pool:{query:async()=>{throw Error('/private/path password child stderr');}},outputs:{},isReady:()=>true});const r=await broken.inject('/jobs/00000000-0000-4000-8000-000000000000');expect(r.statusCode).toBe(503);expect(r.body).not.toMatch(/private|password|stderr|stack/i);await broken.close();
 });
 it('shutdown interrupts active downloads and waits for lease finalization',async()=>{

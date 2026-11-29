@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 import {readFileSync,mkdtempSync,writeFileSync} from 'node:fs';
@@ -25,10 +26,10 @@ it('registers raw JSON, loads exact/latest and preserves previous definitions',a
 });
 it('rejects raw duplicate keys, invalid definitions and invalid examples before writes',async()=>{
  const t=make('invalid');const raw=JSON.stringify(t);expect(await registerTemplate(pool,raw.slice(0,-1)+',"docKey":"overwritten"}')).toMatchObject({ok:false,issues:[{code:'INVALID_TEMPLATE'}]});
- t.examples=[{name:'bad',request:{docKey:t.docKey,version:1,data:{},sections:{main:{data:{content:[]}}}}}];expect((await register(t)).ok).toBe(false);expect((await pool.query('SELECT id FROM templates WHERE doc_key=$1',[t.docKey])).rowCount).toBe(0);
+ t.examples=[{name:'bad',request:{docKey:t.docKey,version:1,data:{},sections:{main:{data:{content:[]}}}}}];expect((await register(t)).ok).toBe(false);expect((await pool.query('SELECT tpl_id AS id FROM templates WHERE tpl_doc_key=$1',[t.docKey])).rowCount).toBe(0);
 });
 it('rejects identity collisions without creating orphan templates',async()=>{
- const t=make('identity');unwrap(await register(t));expect(await register({...t,templateId:'other-id'})).toMatchObject({ok:false,issues:[{code:'TEMPLATE_IDENTITY_CONFLICT'}]});expect(await register({...t,docKey:'different-key'})).toMatchObject({ok:false,issues:[{code:'TEMPLATE_IDENTITY_CONFLICT'}]});expect((await pool.query('SELECT id FROM templates WHERE id=$1',['other-id'])).rowCount).toBe(0);
+ const t=make('identity');unwrap(await register(t));expect(await register({...t,templateId:'other-id'})).toMatchObject({ok:false,issues:[{code:'TEMPLATE_IDENTITY_CONFLICT'}]});expect(await register({...t,docKey:'different-key'})).toMatchObject({ok:false,issues:[{code:'TEMPLATE_IDENTITY_CONFLICT'}]});expect((await pool.query('SELECT tpl_id AS id FROM templates WHERE tpl_id=$1',['other-id'])).rowCount).toBe(0);
 });
 it('serializes concurrent same-version registrations and detects different content',async()=>{
  const t=make('concurrent');const results=await Promise.all(Array.from({length:8},()=>register(t)));expect(results.every(r=>r.ok)).toBe(true);expect(results.filter(r=>r.ok&&r.value.created)).toHaveLength(1);
@@ -36,26 +37,26 @@ it('serializes concurrent same-version registrations and detects different conte
  const v=make('parallel-versions');expect((await Promise.all([register(v),register({...v,version:2})])).every(r=>r.ok)).toBe(true);expect(unwrap(await loadTemplate(pool,v.docKey)).template.definition.version).toBe(2);
 });
 it('rolls back the parent insertion when version storage fails',async()=>{
- await pool.query("ALTER TABLE template_versions ADD CONSTRAINT fixture_reject CHECK (definition_json->>'docKey' <> 'rollback')");
- try{expect(await register(make('rollback'))).toMatchObject({ok:false,issues:[{code:'STORAGE_FAILED'}]});expect((await pool.query("SELECT id FROM templates WHERE doc_key='rollback'")).rowCount).toBe(0);}finally{await pool.query('ALTER TABLE template_versions DROP CONSTRAINT fixture_reject');}
+ await pool.query("ALTER TABLE template_versions ADD CONSTRAINT fixture_reject CHECK (tv_definition_json->>'docKey' <> 'rollback')");
+ try{expect(await register(make('rollback'))).toMatchObject({ok:false,issues:[{code:'STORAGE_FAILED'}]});expect((await pool.query("SELECT tpl_id AS id FROM templates WHERE tpl_doc_key='rollback'")).rowCount).toBe(0);}finally{await pool.query('ALTER TABLE template_versions DROP CONSTRAINT fixture_reject');}
 });
 it('DB enforces immutable versions, stable identity, FK, output uniqueness and job pin',async()=>{
  const t=make('pinned');const reg=unwrap(await register(t)),selected=unwrap(await loadTemplate(pool,t.docKey));
  const input=JSON.parse(readFileSync('examples/srs-request.json','utf8'));input.docKey=t.docKey;delete input.version;
  const p=unwrap(prepareGeneration(selected.template,input)),job=randomUUID();
- await pool.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input,warnings_json,skipped_indices) VALUES($1,$2,$3,$4,$5,$6)',[job,reg.versionId,JSON.stringify(input),JSON.stringify(p),JSON.stringify(p.warnings),JSON.stringify(p.skippedContentIndices)]);
- unwrap(await register({...t,version:2}));expect((await pool.query('SELECT template_version_id FROM generation_jobs WHERE id=$1',[job])).rows[0].template_version_id).toBe(reg.versionId);
- await expect(pool.query('UPDATE template_versions SET definition_json=definition_json WHERE id=$1',[reg.versionId])).rejects.toMatchObject({code:'55000'});
- await expect(pool.query('DELETE FROM template_versions WHERE id=$1',[reg.versionId])).rejects.toMatchObject({code:'55000'});
- await expect(pool.query("UPDATE templates SET doc_key='changed' WHERE id=$1",[t.templateId])).rejects.toMatchObject({code:'55000'});
+ await pool.query("INSERT INTO generation_jobs(gj_id,gj_template_version_id,gj_original_input,gj_prepared_input,gj_warnings_json,gj_skipped_indices) VALUES($1,$2,$3,$4,$5,$6)",[job,reg.versionId,JSON.stringify(input),JSON.stringify(p),JSON.stringify(p.warnings),JSON.stringify(p.skippedContentIndices)]);
+ unwrap(await register({...t,version:2}));expect((await pool.query(`SELECT template_version_id FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job])).rows[0].template_version_id).toBe(reg.versionId);
+ await expect(pool.query('UPDATE template_versions SET tv_definition_json=tv_definition_json WHERE tv_id=$1',[reg.versionId])).rejects.toMatchObject({code:'55000'});
+ await expect(pool.query('DELETE FROM template_versions WHERE tv_id=$1',[reg.versionId])).rejects.toMatchObject({code:'55000'});
+ await expect(pool.query("UPDATE templates SET tpl_doc_key='changed' WHERE tpl_id=$1",[t.templateId])).rejects.toMatchObject({code:'55000'});
  const newVersion=unwrap(await loadTemplate(pool,t.docKey)).versionId;
- await expect(pool.query('UPDATE generation_jobs SET template_version_id=$1 WHERE id=$2',[newVersion,job])).rejects.toMatchObject({code:'55000'});
- await expect(pool.query("UPDATE generation_jobs SET original_input='{}' WHERE id=$1",[job])).rejects.toMatchObject({code:'55000'});
+ await expect(pool.query("UPDATE generation_jobs SET gj_template_version_id=$1 WHERE gj_id=$2",[newVersion,job])).rejects.toMatchObject({code:'55000'});
+ await expect(pool.query("UPDATE generation_jobs SET gj_original_input='{}' WHERE gj_id=$1",[job])).rejects.toMatchObject({code:'55000'});
  await expect(pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),randomUUID(),'x.pdf','application/pdf',1])).rejects.toMatchObject({code:'23503'});
  await pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'sample.pdf','application/pdf',10]);
  await expect(pool.query('INSERT INTO document_outputs(do_id,do_job_id,do_path,do_media_type,do_byte_size) VALUES($1,$2,$3,$4,$5)',[randomUUID(),job,'duplicate.pdf','application/pdf',10])).rejects.toMatchObject({code:'23505'});
  const bad=structuredClone(p);bad.template.version=2;
- await expect(pool.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input) VALUES($1,$2,$3,$4)',[randomUUID(),reg.versionId,JSON.stringify(input),JSON.stringify(bad)])).rejects.toMatchObject({code:'23514'});
+ await expect(pool.query("INSERT INTO generation_jobs(gj_id,gj_template_version_id,gj_original_input,gj_prepared_input) VALUES($1,$2,$3,$4)",[randomUUID(),reg.versionId,JSON.stringify(input),JSON.stringify(bad)])).rejects.toMatchObject({code:'23514'});
 });
 it('rejects changed migration checksums without changing the schema',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'flowdoc-migration-test-'));writeFileSync(join(dir,'001_initial.sql'),readFileSync('migrations/001_initial.sql','utf8')+'\n-- changed');

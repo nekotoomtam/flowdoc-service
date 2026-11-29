@@ -25,13 +25,23 @@ $env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.0'
 ```
 
 เริ่ม Service ชุดทดลองด้วยค่านี้ ตัวระบบตรวจ SHA-256 ของ Core ในอิมเมจ Preview ก่อนเปิดให้แสดงกระดาษหรือส่งออก PDF
-ต้องมี migration 031 ก่อนเริ่มแอป; Service/plugin คนละ pin ไม่ถือว่าเข้ากันเพียงเพราะ
+ต้องใช้ migration ถึง 051 ก่อนเริ่มแอป; Service/plugin คนละ pin ไม่ถือว่าเข้ากันเพียงเพราะ
 เลขรุ่น0.5.6เท่ากัน. หลักฐานรับรองข้าม repo อยู่ใน Project Control แผนเปลี่ยนเป็น20เท่านั้น.
 ไม่มีการติดตั้งหรือ release จากการแก้คู่มือนี้.
 
 ส่ง `Document-Version` เป็นเลขเวอร์ชันในคำขอสร้างเอกสารแบบ multipart
 เพื่อเลือกเวอร์ชันที่เผยแพร่แล้ว หากไม่ส่ง Service ใช้รุ่นที่ตั้งไว้สำหรับแม่แบบและผู้เรียกตาม ownerKey กับ principalId หากยังไม่ได้ตั้งจะใช้รุ่นเผยแพร่ล่าสุด
 การอ่านสถานะงานด้วย JSON ใช้ task ID ตามเดิม
+
+Migration 032–051 เปลี่ยนชื่อคอลัมน์ PostgreSQL โดยใช้คำนำหน้าของตาราง
+ฟิลด์ในคำขอเอกสาร ผลตอบกลับ และโครงเอกสารที่ส่งให้ Core ใช้ชื่อเดิม
+ตอนรัน migration 033 เทมเพลตและไฟล์อัปโหลดเก่าที่ระบุเจ้าของได้จะใช้ Workspace เดิม
+รายการที่ยังไม่มีเจ้าของจะเข้า Workspace บริษัท A หากมีข้อมูลระบุเจ้าของแต่หา Workspace ไม่พบ
+คำสั่งจะหยุดและย้อนการเปลี่ยนแปลงทั้งหมด รายการใหม่ไม่มีค่าเริ่มต้นเป็น A
+
+ใช้ CLI จากอิมเมจ Service รุ่นเดียวกับที่จะเปิดใช้งาน และซ้อมกับฐานและพื้นที่เก็บไฟล์ที่กู้คืนจากสำเนาสำรอง
+เมื่ออัปเกรดแล้วให้รัน migration ซ้ำและตรวจว่าไม่มีไฟล์ใหม่ให้ใช้ จากนั้นทดสอบส่งออก PDF และ DOCX
+รวมถึงสิทธิ์ของ Workspace หากต้องย้อนกลับ ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจจากจุดสำรองเดียวกัน
 
 ## อัปเดตจาก0.5.2 เป็น0.5.5: เตรียมก่อนติดตั้ง
 
@@ -929,7 +939,7 @@ until their original expiry. A minimal credential entry has token (at least32
 characters), ownerKey, principalId, docKeys array and taskRead boolean; supply
 trusted server identities, never caller-claimed identities. Do not commit secrets.
 Use the same override file for migration/start/stop. Check actual Init=true,
-Service/Core versions and archive SHA, migrations through 031, authenticated
+Service/Core versions and archive SHA, migrations through 051, authenticated
 feedback/PDF/hash/closing boundary, denied-owner lookup and interruption cleanup
 in an isolated instance before enabling real requests. Backup task storage and
 credentials consistently with the DB. Roll back using a matching DB/files/image

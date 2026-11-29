@@ -1,3 +1,5 @@
+import {generationJobsRead} from '../jobs/column-projection.js';
+import {fontReleasesRead} from '../fonts/column-projections.js';
 import {defaultFontPreflightGate,type FontPreflightGate} from '../fonts/preflight-gate.js';
 import {checkFontReadiness,resolveFontReadiness} from '../fonts/readiness.js';
 import {readReferences,verifyReferences,writeReferences} from '../fonts/retention.js';
@@ -20,10 +22,10 @@ const invalid=(path:string,message='Invalid authoring input'):never=>{throw new 
 export function object(value:unknown):Record<string,any>{if(!value||typeof value!=='object'||Array.isArray(value))return invalid('request');return value as Record<string,any>;}
 export function fields(value:unknown,allowed:string[]){const v=object(value);if(Object.keys(v).some(k=>!allowed.includes(k)))invalid('request','Unknown authoring field');return v;}
 function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
-async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.* FROM templates t JOIN authoring_templates a ON a.template_id=t.id WHERE t.id=$1 AND a.principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
+async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
 async function view(c:PoolClient,id:string){
- const t=(await c.query('SELECT id,doc_key,name FROM templates WHERE id=$1',[id])).rows[0];
- const current=(await c.query('SELECT revision FROM template_current WHERE template_id=$1',[id])).rows[0];
+ const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
+ const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
  const definition=assemble(await readRecord(c,id),1),v=validateTemplate(definition);if(!v.ok)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
  const refs=await readReferences(c,id,current.revision);
@@ -35,17 +37,17 @@ async function receipt(c:PoolClient,principal:string,operation:string,target:str
  if(typeof input.idempotencyKey!=='string'||input.idempotencyKey.length<1||input.idempotencyKey.length>200)invalid('idempotencyKey');
  const digest=createHash('sha256').update(canonical(input)).digest('hex');
  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify([principal,operation,target,input.idempotencyKey])]);
- const old=(await c.query('SELECT digest,result FROM authoring_receipts WHERE principal=$1 AND operation=$2 AND target=$3 AND request_key=$4',[principal,operation,target,input.idempotencyKey])).rows[0];
+ const old=(await c.query('SELECT ar_digest AS digest,ar_result AS result FROM authoring_receipts WHERE ar_principal=$1 AND ar_operation=$2 AND ar_target=$3 AND ar_request_key=$4',[principal,operation,target,input.idempotencyKey])).rows[0];
  if(old){if(old.digest!==digest)throw new OperationError('IDEMPOTENCY_CONFLICT','idempotencyKey','Key already used for different input');return old.result;}
- const result=await run();await c.query('INSERT INTO authoring_receipts(principal,operation,target,request_key,digest,result) VALUES($1,$2,$3,$4,$5,$6)',[principal,operation,target,input.idempotencyKey,digest,JSON.stringify(result)]);return result;
+ const result=await run();await c.query('INSERT INTO authoring_receipts(ar_principal,ar_operation,ar_target,ar_request_key,ar_digest,ar_result) VALUES($1,$2,$3,$4,$5,$6)',[principal,operation,target,input.idempotencyKey,digest,JSON.stringify(result)]);return result;
 }
 const revision=(expected:unknown,actual:number)=>{if(!Number.isSafeInteger(expected)||Number(expected)<0)invalid('expectedRevision');if(expected!==actual)throw new OperationError('STALE_CURRENT','expectedRevision','Reload draft before saving or previewing');};
-const audit=(c:PoolClient,id:string,p:string,r:number,op:string,summary:unknown)=>c.query('INSERT INTO authoring_audit(template_id,principal,revision,operation,summary) VALUES($1,$2,$3,$4,$5)',[id,p,r,op,JSON.stringify(summary)]);
+const audit=(c:PoolClient,id:string,p:string,r:number,op:string,summary:unknown)=>c.query('INSERT INTO authoring_audit(aa_template_id,aa_principal,aa_revision,aa_operation,aa_summary) VALUES($1,$2,$3,$4,$5)',[id,p,r,op,JSON.stringify(summary)]);
 async function writeDraft(c:PoolClient,id:string,principal:string,definition:any,before:any){
  const v=validateTemplate(definition);if(!v.ok)throw new AuthoringIssues(v);
  const previous=before.revision?await readRecord(c,id):undefined;
  await writeDraftCurrent(c,reconcileDefinition(v.value.definition,previous),previous);
- await c.query('UPDATE templates SET name=$2,updated_at=now() WHERE id=$1',[id,v.value.definition.name]);
+ await c.query('UPDATE templates SET tpl_name=$2,tpl_updated_at=now() WHERE tpl_id=$1',[id,v.value.definition.name]);
  const after=await view(c,id),difference=definitionDiff(before.definition,after.definition);await audit(c,id,principal,after.revision,'save',difference);return {...after,...difference};
 }
 export function definitionDiff(before:any,after:any){
@@ -66,9 +68,9 @@ export function definitionDiff(before:any,after:any){
 async function createIdentity(c:PoolClient, principal:string, name:string, docKey:string){
   // Workspace-scoped databases require the authenticated authoring context on insert.
   await c.query("SELECT set_config('flowdoc.authoring_principal',$1,true)",[principal]);
-  const id=randomUUID();const created=await c.query('INSERT INTO templates(id,doc_key,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[id,docKey,name]);
+  const id=randomUUID();const created=await c.query('INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING tpl_id AS id',[id,docKey,name]);
     if(!created.rowCount)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','docKey','Document key already exists');
-    await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});
+    await c.query('INSERT INTO authoring_templates(at_template_id,at_principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});
   return id;
 }
 export async function createInitialInTransaction(c:PoolClient,principal:string,raw:unknown){
@@ -122,7 +124,7 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
   validate:async(raw:unknown,signal?:AbortSignal)=>{const warnings:import('@flowdoc/core').Issue[]=[];const result=await safe(()=>(options.preflight??defaultFontPreflightGate).admit(signal,options.maxOutstanding,()=>transaction(pool,async c=>{
    const input=fields(raw,['definition','sampleRequest']),v=validateTemplate(input.definition);if(!v.ok)throw new AuthoringIssues(v);if(v.value.definition.nodeModelVersion!==20)invalid('nodeModelVersion');
    let refs=null;
-   const owner=(await c.query('SELECT 1 FROM authoring_templates WHERE template_id=$1 AND principal=$2',[v.value.definition.templateId,principal])).rowCount;
+   const owner=(await c.query('SELECT 1 FROM authoring_templates WHERE at_template_id=$1 AND at_principal=$2',[v.value.definition.templateId,principal])).rowCount;
    if(owner){const saved=await view(c,v.value.definition.templateId);refs=await readReferences(c,saved.templateId,saved.revision);if(saved.definition)verifyReferences(saved.definition,saved.fingerprint!,refs);if(refs)refs={...refs,definitionFingerprint:v.value.fingerprint};}
    if(input.sampleRequest!==undefined){const p=prepareGeneration(v.value,input.sampleRequest);if(!p.ok)throw new AuthoringIssues(p);const d=composeDocument(v.value,p.value);if(!d.ok)throw new AuthoringIssues(d);warnings.push(...p.warnings,...d.warnings);return {fingerprint:v.value.fingerprint,composed:true,fontReadiness:await checkFontReadiness(c,v.value.definition,v.value.fingerprint,refs,{document:d.value,input:input.sampleRequest},undefined,{preflight:options.preflight,signal})};}
    return {fingerprint:v.value.fingerprint,composed:false,fontReadiness:await checkFontReadiness(c,v.value.definition,v.value.fingerprint,refs)};
@@ -137,7 +139,7 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
     await checkJobCapacity(c,options.maxOutstanding);
     const retained=await readReferences(c,id,draft.revision);verifyReferences(draft.definition,draft.fingerprint!,retained);
     const releaseIds=[...new Set(Object.values(draft.definition.styles).flatMap((s:any)=>s.font?.kind==='library'?[s.font.releaseId]:[]))].sort();
-    if(releaseIds.length)await c.query('SELECT id FROM font_releases WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',[releaseIds]);
+    if(releaseIds.length)await c.query(`SELECT id FROM ${fontReleasesRead} AS font_releases WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`,[releaseIds]);
     const fonts=await resolveFontReadiness(c,draft.definition,draft.fingerprint!,retained,{document:d.value,input:request},undefined,{preflight:options.preflight,signal});
     if(!fonts.snapshot)throw new AuthoringIssues({ok:false,issues:fonts.readiness.issues,warnings:[]});
     const refs=imageNodes(d.value).map(n=>n.props.resourceId).filter(Boolean);
@@ -145,17 +147,17 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
     if(refs.length||uploadId!==undefined){
      if(!options.imagesEnabled)throw new OperationError('IMAGE_JOBS_UNAVAILABLE','images','Image preparation unavailable');
      if(typeof uploadId!=='string')invalid('uploadId','A fresh finalized upload is required');
-     if(!validJobId(uploadId)||(await c.query('SELECT 1 FROM upload_sessions WHERE id=$1 AND authoring_principal=$2',[uploadId,principal])).rowCount!==1)throw new OperationError('UPLOAD_NOT_FOUND','uploadId','Authoring upload not found');
+     if(!validJobId(uploadId)||(await c.query('SELECT 1 FROM upload_sessions WHERE us_id=$1 AND us_authoring_principal=$2',[uploadId,principal])).rowCount!==1)throw new OperationError('UPLOAD_NOT_FOUND','uploadId','Authoring upload not found');
      jobId=(await enqueueWithUploadInTransaction(c,{uploadId,versionId:null,originalInput:request,preparedInput:p.value,resourceIds:refs,preview:pin},Date.now(),options.maxOutstanding)).jobId;
     }else{
      await reserveJobCapacity(c,options.maxOutstanding);
-     jobId=(await c.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input,warnings_json,skipped_indices,preview_template_id,preview_revision,preview_definition,preview_fingerprint) VALUES(uuidv7(),NULL,$1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',[JSON.stringify(request),JSON.stringify(p.value),JSON.stringify(p.warnings),JSON.stringify(p.value.skippedContentIndices),id,draft.revision,JSON.stringify(draft.definition),draft.fingerprint])).rows[0].id;
+     jobId=(await c.query("INSERT INTO generation_jobs(gj_id,gj_template_version_id,gj_original_input,gj_prepared_input,gj_warnings_json,gj_skipped_indices,gj_preview_template_id,gj_preview_revision,gj_preview_definition,gj_preview_fingerprint) VALUES(uuidv7(),NULL,$1,$2,$3,$4,$5,$6,$7,$8) RETURNING gj_id AS id",[JSON.stringify(request),JSON.stringify(p.value),JSON.stringify(p.warnings),JSON.stringify(p.value.skippedContentIndices),id,draft.revision,JSON.stringify(draft.definition),draft.fingerprint])).rows[0].id;
     }
     await persistJobFonts(c,jobId,fonts.snapshot);
     await audit(c,id,principal,draft.revision,'preview',{jobId,fingerprint:draft.fingerprint});return {jobId,templateId:id,revision:draft.revision,fingerprint:draft.fingerprint,status:'queued',warnings:p.warnings};
    });
   }))),
-  async previewOwner(jobId:string){if(!validJobId(jobId))return null;const r=await pool.query('SELECT j.preview_template_id,j.preview_revision,j.preview_fingerprint FROM generation_jobs j JOIN authoring_templates a ON a.template_id=j.preview_template_id WHERE j.id=$1 AND a.principal=$2',[jobId,principal]);return r.rows[0]??null;}
+  async previewOwner(jobId:string){if(!validJobId(jobId))return null;const r=await pool.query(`SELECT j.preview_template_id,j.preview_revision,j.preview_fingerprint FROM ${generationJobsRead} j JOIN authoring_templates a ON a.at_template_id=j.preview_template_id WHERE j.id=$1 AND a.at_principal=$2`,[jobId,principal]);return r.rows[0]??null;}
  };
 }
 class AuthoringIssues extends OperationError {constructor(public result:any){super(result.issues[0]?.code??'INVALID_DATA',result.issues[0]?.path??'request',result.issues[0]?.message??'Invalid authoring input');}}

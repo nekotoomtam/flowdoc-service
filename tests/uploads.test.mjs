@@ -25,7 +25,7 @@ it('does not expose URL, expires without polling extending lifetime and purges b
  const s=await uploads.create({requestKey:'url',items:[{key:'u',source:'url',url:'https://example.org/a?secret=value'}]});
  expect(JSON.stringify(s)).not.toContain('secret');await uploads.finalize(s.uploadId);
  time+=3600001;expect((await uploads.get(s.uploadId)).status).toBe('expired');await uploads.cleanup();
- const row=(await db.pool.query('SELECT source_url FROM upload_items WHERE upload_id=$1',[s.uploadId])).rows[0];expect(row.source_url).toBeNull();
+ const row=(await db.pool.query('SELECT ui_source_url AS source_url FROM upload_items WHERE ui_upload_id=$1',[s.uploadId])).rows[0];expect(row.source_url).toBeNull();
 });
 it('allows retry after short body and survives recovery',async()=>{
  const s=await uploads.create({requestKey:'incomplete',items:[{key:'a',source:'upload',mediaType:'image/jpeg',byteSize:3}]});

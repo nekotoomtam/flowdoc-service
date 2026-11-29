@@ -9,5 +9,5 @@ const source=new Readable({read(){}});
 const pending=service.receive({taskId:t.taskId,authorization:'Bearer '+'a'.repeat(40),contentType:'multipart/form-data; boundary=crash-test',body:source});pending.catch(()=>{});
 source.push(Buffer.from('--crash-test\r\nContent-Disposition: form-data; name="payload"\r\nContent-Type: application/json\r\n\r\n{"data":{},"sections":[]}\r\n--crash-test\r\nContent-Disposition: form-data; name="/sections/0/assets/0/image"\r\nContent-Type: image/jpeg\r\n\r\n'));
 source.push(Buffer.alloc(300000,1));
-for(let n=0;n<100;n++){const r=await pool.query("SELECT count(*) FROM task_files WHERE task_id=$1 AND (state='received' OR stored_bytes>0)",[t.taskId]);if(Number(r.rows[0].count)===2){process.send?.({taskId:t.taskId});break;}await new Promise(r=>setTimeout(r,30));}
+for(let n=0;n<100;n++){const r=await pool.query("SELECT count(*) FROM task_files WHERE tf_task_id=$1 AND (tf_state='received' OR tf_stored_bytes>0)",[t.taskId]);if(Number(r.rows[0].count)===2){process.send?.({taskId:t.taskId});break;}await new Promise(r=>setTimeout(r,30));}
 }
