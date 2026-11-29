@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "FlowDoc · EzySuite API",
+    "title": "FlowDoc API",
     "version": "0.1.0-trial",
-    "description": "คู่มือ API สำหรับเรียกจากระบบหลังบ้านของ EzySuite ในชุดทดลอง"
+    "description": "คู่มือ API สำหรับเรียกจากระบบหลังบ้านขององค์กร ในชุดทดลอง"
   },
   "components": {
     "securitySchemes": {
