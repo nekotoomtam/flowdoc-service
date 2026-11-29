@@ -232,8 +232,9 @@ DOCX candidate additionally requires the I6 fixture/output setup below. Tests
 create isolated schemas and temporarily alter constraints; never use shared data.
 
 For a persistent local registry, copy .env.example to .env and choose a random
-URL-safe password. Set `FLOWDOC_REGISTRY_IMAGE=flowdoc-service:0.5.0` explicitly
-to identify the image built from this candidate; verify its image ID separately.
+URL-safe password. Compose defaults to `flowdoc-service:0.5.6` for the registry and
+API and `flowdoc-service-tests:0.5.6` for verification. To use a custom build,
+set `FLOWDOC_REGISTRY_IMAGE` and `FLOWDOC_VERIFY_IMAGE` to its image tags.
 Apply migrations through 031 before
 starting this package. For fonts/authoring, add the environment override in the
 usage guide; base Compose does not pass those secrets to the API. Run:

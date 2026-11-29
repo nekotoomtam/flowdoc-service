@@ -360,10 +360,10 @@ sectionKey/instanceKey ตาม contract; อ่านค่าที่ปร�
 ไม่ต้องติดตั้งฐานข้อมูล Python หรือ Core แยกบนเครื่อง เพราะ image รวมไว้แล้ว
 การ build ครั้งแรกต้องเชื่อมต่ออินเทอร์เน็ต
 
-Compose เดิมยัง default image0.5.0 จึงต้องตั้ง `FLOWDOC_REGISTRY_IMAGE`
-เป็น tag ที่ build จาก candidate0.5.6 อย่างชัดเจนตามตัวอย่าง ถ้าใช้ profile
-verification ให้ตั้ง `FLOWDOC_VERIFY_IMAGE` และ build target verification ที่ตรงกัน
-ด้วย ชื่อ tag ที่ตั้งเองไม่ใช่หลักฐานรุ่น ต้องตรวจ source/pin/image ID
+Compose และ `.env.example` ใช้ `flowdoc-service:0.5.6` สำหรับ registry กับ API
+และ `flowdoc-service-tests:0.5.6` สำหรับการทดสอบ ถ้ามีไฟล์ env เดิม
+ให้ตรวจ `FLOWDOC_REGISTRY_IMAGE` และ `FLOWDOC_VERIFY_IMAGE` เพราะค่าที่ตั้งไว้มีผลแทนค่าเริ่มต้น
+ตัวอย่างด้านล่างใช้ชื่ออิมเมจแยกสำหรับการทดลอง ให้ตรวจ source, Core pin และ image ID ของชุดที่ build
 ไม่คัดลอกไฟล์ env ใหม่ทับการติดตั้งเดิม และไม่ใช้ขั้นตอนทดลองนี้อัปเกรดข้อมูลจริง
 
 สร้างไฟล์ตั้งค่าทดลองครั้งเดียว เก็บไฟล์นี้ไว้ ไม่ส่งรหัสผ่านไปกับรายงาน:
