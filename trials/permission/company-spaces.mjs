@@ -36,7 +36,7 @@ export function registerCompanySpaces(app, pool) {
       await c.query("INSERT INTO perm_company_tag_managers VALUES ($1,$2,'viewer')",args);
       return 201;
     });
-    return reply.code(result).send(result===201?{company}:undefined);
+    return reply.code(result).send(result===201?{company,workspaceId:company}:undefined);
   });
   app.post('/api/companies/:company/tags',async(req,reply)=>{
     const tag=cleanName(req.body?.name),actions=req.body?.actions;
@@ -200,5 +200,7 @@ export async function listWorkspaces(pool,digest,scoped) {
         ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
               FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
       FROM companies c ORDER BY c.company`, [digest]);
-    return {items:[{kind:'personal'}, ...rows.map(row => ({kind:'company', ...row}))]};
+    const {rows:[person]}=await pool.query('SELECT account_id FROM perm_web_accounts WHERE key_digest=$1',[digest]);
+    return {items:[...(person?[{kind:'personal',workspaceId:'personal:'+person.account_id}]:[]),
+      ...rows.map(row => ({kind:'company',workspaceId:row.company,...row}))]};
   }

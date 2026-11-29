@@ -64,6 +64,8 @@ export function definitionDiff(before:any,after:any){
  visit(before,after,'');return {diff:diff.slice(0,200),diffLimit:200,diffTruncated:diff.length>200};
 }
 async function createIdentity(c:PoolClient, principal:string, name:string, docKey:string){
+  // Workspace-scoped databases require the authenticated authoring context on insert.
+  await c.query("SELECT set_config('flowdoc.authoring_principal',$1,true)",[principal]);
   const id=randomUUID();const created=await c.query('INSERT INTO templates(id,doc_key,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id',[id,docKey,name]);
     if(!created.rowCount)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','docKey','Document key already exists');
     await c.query('INSERT INTO authoring_templates(template_id,principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});

@@ -15,6 +15,12 @@ export async function postmanCollection(spec) {
         port:url.port,path:[...url.pathname.split('/').filter(Boolean),...(request.url.path??[])]});
       delete request.url.raw;
     }
+    for(const query of request?.url?.query??[]) {
+      if(query.key==='workspaceId') {
+        query.value='{{workspaceId}}';
+        query.disabled=true;
+      }
+    }
     for(const header of request?.header??[]) {
       // Preserve the published FlowDoc environment variable for this header.
       if(header.key.toLowerCase()==='x-flowdoc-tag') header.value='{{tagId}}';

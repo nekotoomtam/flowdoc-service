@@ -23,7 +23,9 @@ try {
   }
   for(const login of ['A','May','B','Lead']) await call(login,'POST','/login',204,{login,password:passwords.get(login)});
   const spaces=async()=> (await call('May','GET','/api/workspaces',200)).items;
-  const personal=[{kind:'personal'}];
+  const first=await spaces();
+  assert.match(first[0].workspaceId,/^personal:[0-9a-f-]{36}$/);
+  const personal=[{kind:'personal',workspaceId:first[0].workspaceId}];
   assert.deepEqual(await spaces(),personal);
   const teamTag='/management/members/May/tags/reviewer';
   const directTag='/api/companies/A/members/May/tags/reviewer';
@@ -31,7 +33,7 @@ try {
   const team=source('team','P'), direct=source('direct','A');
   async function verifyGrants(...grants){
     const actions=['review','view'];
-    assert.deepEqual(await spaces(),[...personal,{kind:'company',company:'A',actions,
+    assert.deepEqual(await spaces(),[...personal,{kind:'company',company:'A',workspaceId:'A',canReadGuide:false,actions,
       sources:actions.flatMap(action=>grants.map(grant=>({action,...grant})))}]);
   }
   const definition=JSON.parse(await readFile('examples/area-template.json','utf8'));

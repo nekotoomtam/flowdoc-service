@@ -28,6 +28,16 @@
           {
             "schema": {
               "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string",
               "format": "uuid"
             },
             "in": "header",
@@ -53,9 +63,13 @@
                   "additionalProperties": false,
                   "required": [
                     "company",
+                    "workspaceId",
                     "tagId"
                   ],
                   "properties": {
+                    "workspaceId": {
+                      "type": "string"
+                    },
                     "company": {
                       "type": "string"
                     },
@@ -149,6 +163,16 @@
         ],
         "description": "แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ เมื่อแท็กใช้ได้แต่ไม่มีโครงที่ดูรายการได้ จะได้ 200 พร้อม items ว่าง สิทธิ์เปิดอ่านและดูรุ่นแสดงแยกสำหรับแต่ละใบ",
         "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
           {
             "schema": {
               "type": "string",
@@ -305,6 +329,16 @@
         ],
         "description": "นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)",
         "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
           {
             "schema": {
               "type": "string"
@@ -474,6 +508,16 @@
         ],
         "description": "ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null",
         "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
           {
             "schema": {
               "type": "string"
@@ -661,6 +705,16 @@
         ],
         "description": "นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ",
         "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
           {
             "schema": {
               "type": "string"
@@ -928,6 +982,16 @@
           }
         },
         "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
           {
             "schema": {
               "type": "string"
