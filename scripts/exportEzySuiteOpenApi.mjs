@@ -8,7 +8,7 @@ import {registerEzySuiteApi} from '../dist/http/ezysuite-api.js';
 const app = Fastify();
 const pool = new Pool(); // Route registration and documentation require no database connection.
 try {
-  await app.register(registerEzySuiteApi, {pool});
+  await app.register(registerEzySuiteApi, {pool, offlineExport:true});
   const response = await app.inject('/flowdoc/v1/docs/json');
   if (response.statusCode !== 200) throw Error('OpenAPI generation failed');
   const output = new URL('../trials/permission/ezysuite.openapi.json', import.meta.url);

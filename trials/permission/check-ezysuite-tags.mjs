@@ -25,7 +25,8 @@ try {
   await grant('B', b, other);
   await assert.rejects(grant('A',a,other), {code:'23503'});
   const url = await app.listen({host:'127.0.0.1',port:0});
-  const spec = await (await fetch(url+'/flowdoc/v1/docs/json')).json();
+  assert.equal((await fetch(url+'/flowdoc/v1/docs/json')).status,404);
+  const spec = JSON.parse(await readFile(local('./ezysuite.openapi.json'),'utf8'));
   assert.deepEqual(Object.keys(spec.paths), [path]);
   assert.equal(spec.paths[path].get.operationId, 'getIntegrationContext');
   async function check(label, token, tag, status, expected) {

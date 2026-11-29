@@ -40,7 +40,7 @@ export function registerCompanySpaces(app, pool) {
   });
   app.post('/api/companies/:company/tags',async(req,reply)=>{
     const tag=cleanName(req.body?.name),actions=req.body?.actions;
-    if(!tag||!Array.isArray(actions)||actions.some(a=>!['view','review'].includes(a)))return reply.code(400).send();
+    if(!tag||!Array.isArray(actions)||actions.some(a=>!['view','review','docs.read'].includes(a)))return reply.code(400).send();
     const result=await transaction(pool,async c=>{
       const company=req.params.company;
       const {rows:[owner]}=await c.query(`SELECT account_id FROM perm_company_owners JOIN perm_web_accounts USING(account_id)
@@ -85,25 +85,7 @@ export function registerCompanySpaces(app, pool) {
       ORDER BY m.company`,[req.webDigest]);
     return {items:rows};
   });
-  app.get('/api/workspaces', async req => {
-    const {rows} = await pool.query(`
-      WITH sources AS (
-        SELECT company,kind,issuer,tag,action FROM perm_workspace_action_sources WHERE key_digest=$1
-      ), companies AS (
-        SELECT m.company FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
-        WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL
-        UNION SELECT company FROM sources
-      )
-      SELECT c.company,
-        ${scoped ? `EXISTS (SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id)
-          JOIN perm_web_accounts w USING(account_id) WHERE o.company=c.company AND w.key_digest=$1
-          AND m.accepted_at IS NOT NULL) AS "isOwner",` : ''}
-        ARRAY(SELECT DISTINCT action FROM sources WHERE company=c.company ORDER BY action) AS actions,
-        ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
-              FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
-      FROM companies c ORDER BY c.company`, [req.webDigest]);
-    return {items:[{kind:'personal'}, ...rows.map(row => ({kind:'company', ...row}))]};
-  });
+  app.get('/api/workspaces', req => listWorkspaces(pool,req.webDigest,scoped));
 
   app.route({method:['PUT','DELETE'],url:'/api/companies/:company/members/:login/tags/:tag',handler:async (req, reply) => {
     const {company,login,tag}=req.params;
@@ -197,3 +179,26 @@ export function registerCompanySpaces(app, pool) {
     return reply.code(code).send();
   });
 }
+
+export async function listWorkspaces(pool,digest,scoped) {
+    const {rows} = await pool.query(`
+      WITH sources AS (
+        SELECT company,kind,issuer,tag,action FROM perm_workspace_action_sources WHERE key_digest=$1
+      ), companies AS (
+        SELECT m.company FROM perm_company_access m JOIN perm_web_accounts w USING(account_id)
+        WHERE w.key_digest=$1 AND m.accepted_at IS NOT NULL
+        UNION SELECT company FROM sources
+      )
+      SELECT c.company, (EXISTS (SELECT FROM sources WHERE company=c.company AND action='docs.read')
+        OR EXISTS (SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id)
+          JOIN perm_web_accounts w USING(account_id) WHERE o.company=c.company AND w.key_digest=$1
+          AND m.accepted_at IS NOT NULL)) AS "canReadGuide",
+        ${scoped ? `EXISTS (SELECT FROM perm_company_owners o JOIN perm_company_access m USING(company,account_id)
+          JOIN perm_web_accounts w USING(account_id) WHERE o.company=c.company AND w.key_digest=$1
+          AND m.accepted_at IS NOT NULL) AS "isOwner",` : ''}
+        ARRAY(SELECT DISTINCT action FROM sources WHERE company=c.company ORDER BY action) AS actions,
+        ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
+              FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
+      FROM companies c ORDER BY c.company`, [digest]);
+    return {items:[{kind:'personal'}, ...rows.map(row => ({kind:'company', ...row}))]};
+  }

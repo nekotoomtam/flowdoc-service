@@ -30,11 +30,20 @@ app.addHook('onRequest',async(req,reply)=>{
   const sessionId=match&&hash(match[1]);
   const session=sessions.get(sessionId);
   if(!session||session.until<=Date.now()){
+    if(personal && req.method==='GET' && req.url.split('?')[0]==='/guide.html'){
+      const company=typeof req.query.company==='string'?req.query.company.slice(0,80):'';
+      return reply.header('Set-Cookie',cookieName+'_guide='+encodeURIComponent(company)+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=300').redirect('/');
+    }
     if(personal && req.url==='/') return;
     if(personal && req.method==='GET' && req.url.split('?')[0].endsWith('.html'))return reply.redirect('/');
     return reply.code(401).send();
   }
   req.webDigest=session.digest;
+  const pendingGuide=req.headers.cookie?.match(new RegExp('(?:^|; *)'+cookieName+'_guide=([^;]*)'));
+  if(personal && pendingGuide && req.url.split('?')[0]==='/library.html'){
+    return reply.header('Set-Cookie',cookieName+'_guide=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+      .redirect('/guide.html'+(pendingGuide[1]?'?company='+encodeURIComponent(decodeURIComponent(pendingGuide[1])):''));
+  }
   if(personal && req.url==='/')return reply.redirect('/library.html?phase1=1');
   if(req.url==='/logout') sessions.delete(sessionId);
 });
@@ -43,6 +52,8 @@ if(personal){
   const {registerCompanySpaces}=await import('./company-spaces.mjs');
   await registerLibrary(app,pool);
   registerCompanySpaces(app,pool);
+  const {registerGuide}=await import('./guide.mjs');
+  registerGuide(app,pool);
 }
 if(!personal) for(const [url,file,type] of [['/','index.html','text/html'],['/app.js','app.js','text/javascript'],['/app.css','app.css','text/css']]){
   app.get(url,async(_req,reply)=>reply.type(type).send(await readFile(join(process.env.PERMISSION_WEB_ROOT,file))));

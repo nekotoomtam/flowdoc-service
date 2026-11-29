@@ -39,6 +39,7 @@ export async function registerLibrary(app,pool,options={}){
       }
       let html=await readFile(join(dist,page),'utf8');
       if(page==='library.html'){
+        html=html.replace('</body>','<script type="module" src="/guide-navigation.js"></script></body>');
         html=html.replace('<head>',`<head><meta name="flowdoc-account" content="${encodeURIComponent(user.login)}">
           <style>html:has(#catalog-start) body>:not(#catalog-start){display:none!important}
           #catalog-start{margin:0;color:var(--ink);font:inherit}

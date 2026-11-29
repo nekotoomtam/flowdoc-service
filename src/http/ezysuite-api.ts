@@ -4,7 +4,7 @@ import type {FastifyInstance} from 'fastify';
 import type {Pool} from 'pg';
 import {registerEzySuiteContext} from './ezysuite-context.js';
 
-export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: Pool}) {
+export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: Pool; offlineExport?: boolean}) {
   await app.register(swagger, {
     openapi: {
       openapi: '3.0.3',
@@ -14,7 +14,7 @@ export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: 
         description: 'กุญแจของระบบลูกค้า ส่งผ่าน Authorization header'}}}
     }
   });
-  await app.register(swaggerUi, {
+  if (options.offlineExport) await app.register(swaggerUi, {
     routePrefix: '/flowdoc/v1/docs',
     staticCSP: true,
     uiConfig: {supportedSubmitMethods: [], validatorUrl: null, docExpansion: 'list',
