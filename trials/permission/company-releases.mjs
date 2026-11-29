@@ -39,6 +39,15 @@ async function draftSnapshot(client,id){
   return {revision:record.revision,fingerprint:result.value.fingerprint};
 }
 
+async function reviewState(client,id){
+  const {rows:[state]}=await client.query(`SELECT o.review_required AS required,
+    (SELECT json_build_object('revision',r.revision,'by',w.login)
+     FROM perm_draft_reviews r JOIN perm_web_accounts w ON w.account_id=r.reviewer
+     WHERE r.template_id=o.template_id ORDER BY r.revision DESC,r.reviewed_at DESC,r.reviewer LIMIT 1) AS last
+    FROM perm_owners o WHERE o.template_id=$1`,[id]);
+  return state;
+}
+
 export function registerCompanyReleases(app,pool){
   const route='/api/companies/:company/drafts/:id';
   function handle(method,path,run){
@@ -48,7 +57,7 @@ export function registerCompanyReleases(app,pool){
         const result=await transaction(pool,async client=>{
           const owner=await client.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest]);
           if(!owner.rowCount){
-            if(path!=='/publication-state'&&path!=='/publish-baseline')return [403];
+            if(path!=='/publication-state'&&path!=='/publish-baseline'&&!(method==='GET'&&path==='/review-policy'))return [403];
             const grant=await client.query("SELECT FROM scope_paths WHERE key_digest=$1 AND company=$2 AND template_id=$3 AND action='publish'",[req.webDigest,company,id]);
             if(!grant.rowCount)return [403];
           }
@@ -66,11 +75,17 @@ export function registerCompanyReleases(app,pool){
   }
   handle('GET','/baseline',async(client,id,consumer)=>{
     const state=await documentBaseline(client,id,consumer);
-    return [200,{...state,latest:state.versions[0]??0,...await draftSnapshot(client,id),consumer}];
+    return [200,{...state,latest:state.versions[0]??0,...await draftSnapshot(client,id),review:await reviewState(client,id),consumer}];
   });
   handle('GET','/publication-state',async(client,id,consumer)=>{
     const {versions,pinned}=await documentBaseline(client,id,consumer);
-    return [200,{latest:versions[0]??0,pinned,...await draftSnapshot(client,id),consumer}];
+    return [200,{latest:versions[0]??0,pinned,...await draftSnapshot(client,id),review:await reviewState(client,id),consumer}];
+  });
+  handle('GET','/review-policy',async(client,id)=>[200,await reviewState(client,id)]);
+  handle('PUT','/review-policy',async(client,id,_consumer,body)=>{
+    if(typeof body?.required!=='boolean')return [400];
+    await client.query('UPDATE perm_owners SET review_required=$2 WHERE template_id=$1',[id,body.required]);
+    return [200,await reviewState(client,id)];
   });
   handle('PUT','/baseline',async(client,id,consumer,body)=>{
     if(!positive(body?.version)||!positive(body.latest)||(body.pinned!==null&&!positive(body.pinned)))return [400];
@@ -87,10 +102,13 @@ export function registerCompanyReleases(app,pool){
     const {rows:[prior]}=await client.query(`SELECT r.request_id,v.version FROM publication_receipts r
       JOIN template_versions v ON v.id=r.version_id WHERE r.template_id=$1 AND starts_with(r.request_id,$2)`,[id,prefix]);
     if(prior)return prior.request_id===receipt?[200,{version:prior.version}]:[409,{error:'request_conflict'}];
+    await client.query('SELECT revision FROM template_current WHERE template_id=$1 FOR UPDATE',[id]);
     const snapshot=await draftSnapshot(client,id);
     const {versions}=await documentBaseline(client,id,consumer);
     if(snapshot.revision!==body.revision||snapshot.fingerprint!==body.fingerprint||(versions[0]??0)!==body.latest)
       return [409,{error:'stale_draft'}];
+    const review=await reviewState(client,id);
+    if(review.required&&review.last?.revision!==snapshot.revision)return [409,{error:'review_required'}];
     const published=await publishLockedCurrent(client,{templateId:id,requestId:receipt});
     return [201,{version:published.version}];
   });
