@@ -16,7 +16,7 @@ const cursorKey=cursorSecret??randomBytes(32);
 type SummaryGroup=(typeof summaries)[number];
 type CatalogStatus=(typeof statuses)[number];
 type CatalogSort=(typeof sorts)[number];
-type Scope={company:string;workspace:string;tag:string;credentialDigest:string};
+type Scope={company:string;workspace:string;tag:string;credentialDigest:string;managedKeyId:string|null};
 type CatalogFilters={q:string;categoryId:string;status:CatalogStatus|'';sort:CatalogSort;limit:number};
 type CursorPosition={key:string;id:string;expires:number};
 type CatalogRow={
@@ -24,7 +24,7 @@ type CatalogRow={
   category:{id:string;name:string}|null;updatedAt:string;apiVersion:number|null;
 };
 
-export const companyScopeJoins=`FROM perm_tags p
+const companyScopeJoins=`FROM perm_tags p
   JOIN scope_bindings b ON (b.sb_company,b.sb_issuer,b.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
   JOIN scope_actions a ON a.sa_action=b.sb_action
   JOIN perm_tag_actions granted ON (granted.pta_provider,granted.pta_tag,granted.pta_action)=(p.pt_provider,p.pt_tag,a.sa_legacy_action)
@@ -32,15 +32,27 @@ export const companyScopeJoins=`FROM perm_tags p
   JOIN perm_owners o ON (o.po_customer,o.po_template_id)=(d.sad_company,d.sad_template_id) AND o.po_trashed_at IS NULL
   JOIN templates t ON t.tpl_id=o.po_template_id`;
 
-const catalogMembership=`
-  SELECT t.tpl_id AS id,bool_or(b.sb_action IN ('read','edit')) AS can_read,
-         bool_or(b.sb_action='versions') AS can_view_versions
-  ${companyScopeJoins}
-  WHERE (p.pt_provider,p.pt_public_id) = ($1,$2) AND t.tpl_workspace_id=$3
-  GROUP BY t.tpl_id HAVING bool_or(b.sb_action='list')`;
+// A workspace-issued tag belongs to one key and is never a member tag.
+export function apiScopeRows(company:string,tag:string,workspace:string,managedKeyId:string){
+  return `SELECT t.tpl_id AS id,b.sb_action AS action
+    ${companyScopeJoins}
+    WHERE ${managedKeyId}::uuid IS NULL AND (p.pt_provider,p.pt_public_id)=(${company},${tag})
+      AND t.tpl_workspace_id=${workspace}
+    UNION ALL
+    SELECT t.tpl_id,g.wakg_action
+    FROM workspace_api_key_grants g
+    JOIN templates t ON t.tpl_id=g.wakg_template_id
+    JOIN perm_owners o ON o.po_template_id=t.tpl_id
+    WHERE g.wakg_key_id=${managedKeyId} AND ${tag}::uuid IS NOT NULL
+      AND t.tpl_workspace_id=${workspace} AND o.po_customer=${company} AND o.po_trashed_at IS NULL`;
+}
 
-function catalogQuery(status:boolean, version:boolean){
-  return `WITH visible AS (${catalogMembership}), catalog AS (
+function catalogQuery(status:boolean,version:boolean,managedKeyParam:string){
+  return `WITH visible AS (
+    SELECT id,bool_or(action IN ('read','edit')) AS can_read,bool_or(action='versions') AS can_view_versions
+    FROM (${apiScopeRows('$1','$2','$3',managedKeyParam)}) granted
+    GROUP BY id HAVING bool_or(action='list')
+  ), catalog AS (
     SELECT t.tpl_id AS "templateId",t.tpl_doc_key AS "docKey",t.tpl_name AS name,
       v.can_read AS "canRead",v.can_view_versions AS "canViewVersions",
       t.tpl_updated_at AS updated_at,cat.tcc_id AS category_id,cat.tcc_name AS category_name
@@ -162,9 +174,9 @@ const summaryExpressions:Record<SummaryGroup,string>={
 };
 
 export async function summarizeCatalog(db:PoolClient,scope:Scope,groups:SummaryGroup[]){
-  return (await db.query(`${catalogQuery(groups.includes('statusCounts'),false)}
+  return (await db.query(`${catalogQuery(groups.includes('statusCounts'),false,'$4')}
     SELECT transaction_timestamp() AS "asOf",${groups.map(group=>summaryExpressions[group]).join(',')}`,
-    [scope.company,scope.tag,scope.workspace])).rows[0];
+    [scope.company,scope.tag,scope.workspace,scope.managedKeyId])).rows[0];
 }
 
 export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:CatalogFilters;cursor:string|null}){
@@ -178,7 +190,7 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
        sql:'name COLLATE "C","templateId" COLLATE "C"'}
     : {seek:'(updated_at,"templateId" COLLATE "C") < ($8::timestamptz,$9::text COLLATE "C")',
        sql:'updated_at DESC,"templateId" COLLATE "C" DESC'};
-  const result=await db.query<CatalogRow>(`${catalogQuery(true,true)}
+  const result=await db.query<CatalogRow>(`${catalogQuery(true,true,'$11')}
     SELECT "templateId","docKey",name,"canRead","canViewVersions",status,"apiVersion",
       CASE WHEN category_id IS NOT NULL THEN json_build_object('id',category_id,'name',category_name) END AS category,
       to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt"
@@ -189,7 +201,7 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
       AND ($8::text IS NULL OR ${order.seek})
     ORDER BY ${order.sql}
     LIMIT $10`,[scope.company,scope.tag,scope.workspace,companyConsumer(scope.company).ownerKey,
-    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1]);
+    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1,scope.managedKeyId]);
   const shown=result.rows.slice(0,filters.limit);
   const last=shown.at(-1);
   let nextCursor=null;

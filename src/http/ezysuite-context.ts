@@ -11,7 +11,7 @@ import type {TemplateDefinition} from '@flowdoc/core';
 
 import type {DocumentJobRenderer} from '../jobs/render.js';
 import {createPublishedPdfRenderer} from './render-published-pdf.js';
-import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,companyScopeJoins,listCatalog,readCatalogFilters,
+import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,apiScopeRows,listCatalog,readCatalogFilters,
   readSummaryQuery,summarizeCatalog,summaryQueryProperties,summaryResponse,usesPagedCatalog} from './ezysuite-catalog.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -151,33 +151,33 @@ const renderSchema={
     429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
 };
 
-const scopedDocuments = `${companyScopeJoins}
-  WHERE (p.pt_provider,p.pt_public_id)=(k.ek_company,g.ekt_tag_id)`;
+const scopedDocuments = `FROM (${apiScopeRows('k.company','k.tag_id','k.workspace_id','k.managed_key_id')}) granted
+  JOIN templates t ON t.tpl_id=granted.id`;
 
 // The grant and its current per-document bindings must be read in the same snapshot.
 const listProjection = `, ARRAY(
   SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
-    'canRead',bool_or(b.sb_action IN ('read','edit')), 'canViewVersions',bool_or(b.sb_action='versions'))
+    'canRead',bool_or(granted.action IN ('read','edit')), 'canViewVersions',bool_or(granted.action='versions'))
   ${scopedDocuments}
-  GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name HAVING bool_or(b.sb_action='list')
+  GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name HAVING bool_or(granted.action='list')
   ORDER BY t.tpl_name,t.tpl_id
 ) AS items`;
 
 const detailProjection = `, (
   SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
     'draftRevision',COALESCE((SELECT tc_revision FROM template_current WHERE tc_template_id=t.tpl_id),0),
-    'readable',bool_or(b.sb_action IN ('read','edit')))
+    'readable',bool_or(granted.action IN ('read','edit')))
   ${scopedDocuments}
-    AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit')
+    WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit')
   GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name
 ) AS detail`;
 
-const versionsProjection = `, (SELECT bool_or(b.sb_action='versions')
-  ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions')
+const versionsProjection = `, (SELECT bool_or(granted.action='versions')
+  ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions')
 ) AS versions_allowed`;
 
-const schemaProjection = `, (SELECT bool_or(b.sb_action='schema')
-  ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema')
+const schemaProjection = `, (SELECT bool_or(granted.action='schema')
+  ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions','schema')
 ) AS schema_allowed`;
 
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, renderer?:DocumentJobRenderer) {
@@ -200,13 +200,22 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
       if (operation !== 'context' && operation !== 'list' && operation !== 'summary') values.push((request.params as {templateId:string}).templateId);
-      const projection = paged?'':{context: '', summary:'', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.sb_action='render') ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
-        SELECT k.ek_company AS company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.ekt_tag_id AS tag_id ${projection}
-        FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.ek_workspace_id
-        LEFT JOIN ezysuite_key_tags g
-          ON g.ekt_company = k.ek_company AND g.ekt_digest = k.ek_digest AND g.ekt_tag_id = $2
-        WHERE k.ek_digest = $1
+      const projection = paged?'':{context: '', summary:'', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; managed_key_id:string|null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+        WITH key_context AS (
+          SELECT k.ek_company AS company,k.ek_workspace_id AS workspace_id,g.ekt_tag_id AS tag_id,NULL::uuid AS managed_key_id
+          FROM ezysuite_keys k
+          LEFT JOIN ezysuite_key_tags g
+            ON g.ekt_company=k.ek_company AND g.ekt_digest=k.ek_digest AND g.ekt_tag_id=$2
+          WHERE k.ek_digest=$1
+          UNION ALL
+          SELECT w.ws_legacy_workspace_key,k.wak_workspace_id,
+            CASE WHEN k.wak_tag_uuid=$2 THEN k.wak_tag_uuid END,k.wak_id
+          FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
+          WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL
+        )
+        SELECT k.company,k.workspace_id,w.ws_display_name AS display_name,k.tag_id,k.managed_key_id ${projection}
+        FROM key_context k JOIN workspaces w ON w.ws_id=k.workspace_id
       `, values);
       // Keep permissions, published versions and the company's pin in one read snapshot.
       function fail(status:number, code:string) {
@@ -220,7 +229,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
         if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'TAG_NOT_ALLOWED');
         if (!validTag) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
-        const catalogScope={company:context.company,workspace:context.workspace_id,tag:context.tag_id,credentialDigest:digest};
+        const catalogScope={company:context.company,workspace:context.workspace_id,tag:context.tag_id,credentialDigest:digest,managedKeyId:context.managed_key_id};
         if(operation==='summary'||paged){
           const client=db as PoolClient; // Catalog operations use the read transaction below.
           if(operation==='summary'){

@@ -53,6 +53,10 @@ if(personal){
   const {registerCompanySpaces}=await import('./company-spaces.mjs');
   await registerLibrary(app,pool);
   registerCompanySpaces(app,pool);
+  if(process.env.PERMISSION_DOCUMENT_SCOPES==='1'){
+    const {registerWorkspaceApiKeys}=await import('./workspace-api-keys.mjs');
+    registerWorkspaceApiKeys(app,pool);
+  }
   const {registerGuide}=await import('./guide.mjs');
   const {registerEzySuiteContext}=await import('../../dist/http/ezysuite-context.js');
   app.register(async routes=>{

@@ -8,6 +8,7 @@ import {renderDocumentJob} from '../jobs/render.js';
 
 import {createFontPreflightGate} from '../fonts/preflight-gate.js';
 import {transaction} from '../db/connection.js';
+import {fontRoot} from '../fonts/snapshot.js';
 import type {DocumentJobRenderer} from '../jobs/render.js';
 
 export function createPublishedPdfRenderer(render:DocumentJobRenderer=renderDocumentJob){
@@ -27,7 +28,7 @@ export function createPublishedPdfRenderer(render:DocumentJobRenderer=renderDocu
   const {snapshot}=await transaction(pool,client=>resolveFontReadiness(client,template.definition,template.fingerprint,refs,
     {document:document.value,input},undefined,{deferFiles:true,preflight}));
   if(!snapshot)return {error:'RENDER_UNAVAILABLE',status:503} as const;
-  const pdf=await render({document:document.value,images:{}},undefined,snapshot);
+  const pdf=await render({document:document.value,images:{}},undefined,snapshot,fontRoot());
   if(!pdf.ok)return {error:'RENDER_UNAVAILABLE',status:503} as const;
   return {bytes:Buffer.from(pdf.value.bytes)} as const;
  };
