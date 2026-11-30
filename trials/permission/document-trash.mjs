@@ -28,7 +28,6 @@ export function registerDocumentTrash(app,pool){
         }
         if(result.rows[0].trashed_at)return 409;
         await c.query('UPDATE perm_owners SET po_trashed_at=clock_timestamp(),po_trashed_by=$3 WHERE po_customer=$1 AND po_template_id=$2',[company,id,owner.rows[0].account_id]);
-        await c.query('DELETE FROM scope_documents WHERE sd_company=$1 AND sd_template_id=$2',[company,id]);
         return 204;
       });
       return reply.code(code).send();

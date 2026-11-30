@@ -38,6 +38,11 @@ export function apiScopeRows(company:string,tag:string,workspace:string,managedK
     ${companyScopeJoins}
     WHERE ${managedKeyId}::uuid IS NULL AND (p.pt_provider,p.pt_public_id)=(${company},${tag})
       AND t.tpl_workspace_id=${workspace}
+      AND (NOT o.po_api_regrant_required OR EXISTS (
+        SELECT FROM scope_documents picked
+        WHERE picked.sd_scope_id=b.sb_scope_id AND picked.sd_company=d.sad_company
+          AND picked.sd_template_id=t.tpl_id
+      ))
     UNION ALL
     SELECT t.tpl_id,g.wakg_action
     FROM workspace_api_key_grants g

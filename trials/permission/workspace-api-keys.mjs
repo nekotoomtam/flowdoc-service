@@ -92,8 +92,6 @@ export function registerWorkspaceApiKeys(app,pool){
         const locked=await client.query('SELECT wak_revoked_at AS revoked FROM workspace_api_keys WHERE wak_workspace_id=$1 AND wak_id=$2 FOR UPDATE',[workspaceId,keyId]);
         if(!locked.rowCount)return [404];
         if(locked.rows[0].revoked)return [409,{code:'API_KEY_REVOKED'}];
-        before=await readKey(client,workspaceId,keyId);
-        if(req.body?.expectedRevision!==before.revision)return [409,{code:'API_KEY_SCOPE_CHANGED'}];
       }
       const docs=await client.query(String.raw`
         SELECT t.tpl_id FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
@@ -101,6 +99,11 @@ export function registerWorkspaceApiKeys(app,pool){
           AND EXISTS (SELECT FROM template_versions v WHERE v.tv_template_id=t.tpl_id)
         FOR SHARE OF t,o`,[workspaceId,company,selection.templateIds]);
       if(docs.rowCount!==selection.templateIds.length)return [400,{code:'INVALID_API_KEY_SCOPE'}];
+      // Trash can clear selected grants while a patch waits on the document lock.
+      if(method==='PATCH'){
+        before=await readKey(client,workspaceId,keyId);
+        if(req.body?.expectedRevision!==before.revision)return [409,{code:'API_KEY_SCOPE_CHANGED'}];
+      }
 
       let key;
       if(method==='POST'){
