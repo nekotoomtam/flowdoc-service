@@ -91,6 +91,9 @@ const countSchema={type:'integer',minimum:0};
 const countKeys=['total',...statuses];
 export const summaryResponse={
   description:'ชุดสรุปที่ขอ นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ',
+    example:{asOf:'2026-11-30T09:00:00.000Z',
+      statusCounts:{total:8,published:4,changed:1,needsFix:1,draft:2,unknown:0},
+      categoryCounts:[{categoryId:'billing',name:'Billing',count:5},{categoryId:null,name:null,count:3}]},
   type:'object',required:['asOf'],additionalProperties:false,properties:{
     asOf:{type:'string',format:'date-time'},
     statusCounts:{type:'object',required:countKeys,properties:Object.fromEntries(countKeys.map(key=>[key,countSchema]))},

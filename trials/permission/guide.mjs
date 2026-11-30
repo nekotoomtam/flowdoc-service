@@ -7,6 +7,29 @@ const file = name => new URL(name,import.meta.url);
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}):'');
 
+
+function catalogWalkthrough(){
+  const examples=[
+    ['catalog-summary-request','ขอสรุปหลายชุด','/flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts'],
+    ['catalog-list-request','ค้นหาและกรองหน้าแรก','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed'],
+    ['catalog-next-request','โหลดหน้าถัดไป','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed&cursor=<nextCursor>']
+  ];
+  const requests=examples.map(([id,title,path])=>
+    '<div class="snippet"><div class="snippet-head"><strong>'+escape(title)+'</strong>'
+      +'<button type="button" class="copy" data-copy="'+id+'" aria-label="คัดลอก '+escape(title)+'">คัดลอก</button></div>'
+      +'<pre id="'+id+'">'+escape('GET '+path)+'</pre></div>').join('');
+  return '<section id="catalog" data-topic tabindex="-1"><h2>อ่านคลังโครง</h2>'
+    +'<p>ตอนเปิดคลังให้เรียก <a href="#api-summarizeTemplateCatalog">Summary</a> และ <a href="#api-listTemplates">List</a> พร้อมกัน '
+    +'ใช้กุญแจบริษัทกับ UUID ของแท็กชุดเดียวกันในทั้งสองคำขอ</p>'
+    +'<ul><li><strong>Summary</strong> ขอหลายชุดใน <code>include</code> ได้ในครั้งเดียว '
+    +'ตัวเลขนับทั้งคลังที่แท็กมีสิทธิ์เห็นและคงเดิมเมื่อค้นหาหรือกดตัวกรอง</li>'
+    +'<li><strong>List</strong> ใช้ <code>q</code>, <code>categoryId</code> และ <code>status</code> กรองรายการ '
+    +'ส่ง <code>limit</code> เพื่อเปิดโหมดโหลดทีละหน้า</li>'
+    +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมตัวกรองและลำดับเดิม '
+    +'เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li></ul>'
+    + requests + '</section>';
+}
+
 export function registerGuide(app,pool,origin) {
   for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-schema.js','text/javascript'],['guide-navigation.js','text/javascript']]){
     app.get('/'+name,async(_,reply)=>reply.type(type).send(await readFile(file(name))));
@@ -36,6 +59,7 @@ export function registerGuide(app,pool,origin) {
     const library=urlFor('/library.html',company)+(company?'&':'?')+'phase1=1';
     const doc=space?.canReadGuide?JSON.parse(await spec()):null;
     const operations=Object.entries(doc?.paths??{}).flatMap(([path,methods])=>Object.entries(methods).filter(([m])=>/^(get|put|post|delete|options|head|patch|trace)$/.test(m)).map(([method,op])=>({path,method:method.toUpperCase(),op})));
+    const hasCatalog=operations.some(({op})=>op.operationId==='summarizeTemplateCatalog');
     const groups=new Map((doc?.tags??[]).map(tag=>[tag.name,[]]));
     for(const entry of operations){
       const category=entry.op.tags?.[0]??'ทั่วไป';
@@ -55,6 +79,7 @@ export function registerGuide(app,pool,origin) {
         +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
         +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
         +'<h2>ตรวจการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจแท็ก</a> เมื่อเริ่มตั้งค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
+      if(hasCatalog)body+=catalogWalkthrough();
       for(const [category,entries] of groups){
         if(!entries.length)continue;
         body+='<h2 class="category">'+escape(category)+'</h2>';
@@ -100,6 +125,6 @@ export function registerGuide(app,pool,origin) {
       body+=download;
     }
     const {rows:[user]}=await pool.query(`SELECT login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
-    return reply.code(denied?403:200).type('text/html; charset=utf-8').send('<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>คู่มือ API · FlowDoc</title><link rel="stylesheet" href="/guide.css"><header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header><div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'+(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+links:'')+'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div><main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div><script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
+    return reply.code(denied?403:200).type('text/html; charset=utf-8').send('<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>คู่มือ API · FlowDoc</title><link rel="stylesheet" href="/guide.css"><header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header><div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'+(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+(hasCatalog?'<a class="nav" href="#catalog">อ่านคลังโครง</a>':'')+links:'')+'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div><main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div><script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
   });
 }

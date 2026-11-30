@@ -52,7 +52,11 @@ const listSchema = {
   querystring:{...contextSchema.querystring,properties:{...contextSchema.querystring.properties,...catalogQueryProperties}},
   response: {...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable, 200: {
     description: 'รายการโครงที่แท็กเห็นได้', type: 'object', required: ['items'],
-    example: {items: [{templateId: '3918cf27-f39a-4988-94d8-813300214abe', docKey: 'delivery-note', name: 'ใบส่งของ', canRead: false, canViewVersions: false}]},
+    example: {items: [{
+      templateId:'3918cf27-f39a-4988-94d8-813300214abe',docKey:'invoice-standard',name:'ใบแจ้งหนี้',
+      canRead:true,canViewVersions:true,category:{id:'billing',name:'Billing'},
+      status:'changed',updatedAt:'2026-11-29T08:31:00.000Z',apiVersion:1
+    }],nextCursor:null},
     properties: {
       nextCursor:{type:'string',nullable:true,description:'มีเฉพาะโหมดแบ่งหน้า null หมายถึงครบแล้ว'},
       items: {type: 'array', items: {type: 'object',
