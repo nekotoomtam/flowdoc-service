@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {companyAccess,permissionAccounts,workspaceActions} from './permission-identity.mjs';
 import {registerCompanyOffboarding} from './company-offboarding.mjs';
 import {beginPermissionAudit} from './permission-audit.mjs';
@@ -5,6 +6,8 @@ import {registerDocumentAccessSummary,registerDirectImpact,verifyDirectRemoval} 
 import {registerDocumentTrash} from './document-trash.mjs';
 import {registerScopeEditor} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
+
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function registerCompanySpaces(app, pool) {
   function cleanName(value){
@@ -16,11 +19,17 @@ export function registerCompanySpaces(app, pool) {
   registerDirectImpact(app,pool,scoped);
   if(scoped){registerCompanyOffboarding(app,pool);registerDocumentAccessSummary(app,pool);registerScopeEditor(app,pool,cleanName);registerDocumentTrash(app,pool);}
   app.post('/api/companies',async(req,reply)=>{
-    const company=cleanName(req.body?.name);
-    if(!company)return reply.code(400).send();
+    const displayName=cleanName(req.body?.name);
+    const requestId=req.body?.requestId;
+    if(!displayName||(requestId!==undefined&&(typeof requestId!=='string'||!uuid.test(requestId))))return reply.code(400).send();
     const result=await transaction(pool,async c=>{
       const {rows:[account]}=await c.query(`SELECT account_id FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
       if(!account)return 401;
+      // Allocate a compatibility key by creator and request so retrying a create
+      // can return the original workspace even after its display name changes.
+      const company=requestId
+        ? 'workspace-'+createHash('sha256').update(account.account_id+':'+requestId.toLowerCase()).digest('hex').slice(0,32)
+        : displayName;
       const args=[company,account.account_id];
       const created=await c.query(`INSERT INTO perm_company_spaces(pcs_company)
         SELECT $1 WHERE NOT EXISTS (SELECT pm_provider FROM perm_members WHERE pm_provider=$1
@@ -28,17 +37,44 @@ export function registerCompanySpaces(app, pool) {
           UNION ALL SELECT pd_customer FROM perm_delegations WHERE pd_customer=$1 OR pd_provider=$1
           UNION ALL SELECT po_customer FROM perm_owners WHERE po_customer=$1)
         ON CONFLICT DO NOTHING RETURNING pcs_company AS company`,[company]);
-      if(!created.rowCount)return 409;
+      if(!created.rowCount){
+        if(!requestId)return 409;
+        const {rows:[workspace]}=await c.query(`
+          SELECT w.ws_legacy_workspace_key AS company,w.ws_id AS "workspaceId",w.ws_display_name AS "displayName"
+          FROM workspaces w JOIN perm_company_owners o ON o.pco_company=w.ws_legacy_workspace_key
+          WHERE w.ws_kind='company' AND o.pco_company=$1 AND o.pco_account_id=$2`,args);
+        return workspace?{code:200,workspace}:409;
+      }
       await c.query('INSERT INTO perm_company_access(pca_company,pca_account_id,pca_invited_by,pca_accepted_at,pca_can_invite) VALUES ($1,$2,$2,now(),true)',args);
       await c.query('INSERT INTO perm_company_owners(pco_company,pco_account_id) VALUES ($1,$2)',args);
       await c.query("INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ($1,'viewer')",[company]);
       await c.query("INSERT INTO perm_tag_actions(pta_provider,pta_tag,pta_action) VALUES ($1,'viewer','view')",[company]);
       if(!scoped)await c.query("INSERT INTO perm_company_member_tags(pcmt_company,pcmt_account_id,pcmt_tag) VALUES ($1,$2,'viewer')",args);
       await c.query("INSERT INTO perm_company_tag_managers(pctm_company,pctm_account_id,pctm_tag) VALUES ($1,$2,'viewer')",args);
-      const {rows:[workspace]}=await c.query('SELECT ws_id AS workspace_id FROM workspaces WHERE ws_legacy_workspace_key=$1',[company]);
-      return {company,workspaceId:workspace.workspace_id};
+      const {rows:[workspace]}=await c.query(`
+        UPDATE workspaces SET ws_display_name=$2 WHERE ws_legacy_workspace_key=$1 AND ws_kind='company'
+        RETURNING ws_legacy_workspace_key AS company,ws_id AS "workspaceId",ws_display_name AS "displayName"`,[company,displayName]);
+      if(!workspace)throw Error('Workspace creation invariant failed');
+      return {code:201,workspace};
     });
-    return typeof result==='number'?reply.code(result).send():reply.code(201).send(result);
+    return typeof result==='number'?reply.code(result).send():reply.code(result.code).send(result.workspace);
+  });
+
+  app.patch('/api/workspaces/:workspaceId',async(req,reply)=>{
+    const {workspaceId}=req.params;
+    const displayName=cleanName(req.body?.displayName);
+    if(!uuid.test(workspaceId)||!displayName)return reply.code(400).send();
+    const {rows:[workspace]}=await pool.query(`
+      UPDATE workspaces w SET ws_display_name=$2
+      WHERE w.ws_id=$1 AND w.ws_kind='company' AND EXISTS (
+        SELECT 1 FROM perm_company_owners o
+        JOIN ${permissionAccounts} a ON a.account_id=o.pco_account_id
+        JOIN ${companyAccess} m ON (m.company,m.account_id)=(o.pco_company,o.pco_account_id)
+        WHERE o.pco_company=w.ws_legacy_workspace_key AND a.key_digest=$3 AND m.accepted_at IS NOT NULL
+      )
+      RETURNING w.ws_legacy_workspace_key AS company,w.ws_id AS "workspaceId",w.ws_display_name AS "displayName"`,
+      [workspaceId,displayName,req.webDigest]);
+    return workspace??reply.code(404).send();
   });
   app.post('/api/companies/:company/tags',async(req,reply)=>{
     const tag=cleanName(req.body?.name),actions=req.body?.actions;
@@ -133,9 +169,11 @@ export function registerCompanySpaces(app, pool) {
 
   app.get('/api/invitations', async req => {
     const {rows} = await pool.query(`
-      SELECT m.invitation_id AS id, m.company FROM ${companyAccess} m
+      SELECT m.invitation_id AS id,m.company,space.ws_id AS "workspaceId",space.ws_display_name AS "displayName"
+      FROM ${companyAccess} m
       JOIN ${permissionAccounts} w USING (account_id)
-      WHERE w.key_digest=$1 AND m.accepted_at IS NULL ORDER BY m.company`, [req.webDigest]);
+      JOIN workspaces space ON space.ws_legacy_workspace_key=m.company AND space.ws_kind='company'
+      WHERE w.key_digest=$1 AND m.accepted_at IS NULL ORDER BY space.ws_display_name,m.company`, [req.webDigest]);
     return {items:rows};
   });
 
