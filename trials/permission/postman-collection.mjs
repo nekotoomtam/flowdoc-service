@@ -20,6 +20,12 @@ export async function postmanCollection(spec) {
         query.value='{{workspaceId}}';
         query.disabled=true;
       }
+      if(query.key==='include')query.value='statusCounts,categoryCounts';
+      if(query.key==='limit'){
+        query.value='25';
+        query.disabled=false;
+      }
+      if(['q','categoryId','status','sort','cursor'].includes(query.key))query.disabled=true;
     }
     for(const header of request?.header??[]) {
       // Preserve the published FlowDoc environment variable for this header.

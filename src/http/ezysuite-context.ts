@@ -11,6 +11,8 @@ import type {TemplateDefinition} from '@flowdoc/core';
 
 import type {DocumentJobRenderer} from '../jobs/render.js';
 import {createPublishedPdfRenderer} from './render-published-pdf.js';
+import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,companyScopeJoins,listCatalog,readCatalogFilters,
+  readSummaryQuery,summarizeCatalog,summaryQueryProperties,summaryResponse,usesPagedCatalog} from './ezysuite-catalog.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -38,21 +40,37 @@ const contextSchema = {
   }
 };
 
+const catalogUnavailable=errorResponse('ไม่สามารถอ่านคลังโครงเอกสารได้','CATALOG_UNAVAILABLE');
+
 const listSchema = {
   ...contextSchema,
   operationId: 'listTemplates',
   'x-overview': 'ใช้ทำหน้าตัวเลือกโครงในระบบของคุณ ผู้ใช้เห็นเฉพาะรายการที่แท็กนี้เห็นได้ แล้วนำ templateId ของใบที่เลือกไปใช้ต่อ',
   tags: ['โครงเอกสาร'],
   summary: 'ดูรายการโครงเอกสาร',
-  description: 'แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ เมื่อแท็กใช้ได้แต่ไม่มีโครงที่ดูรายการได้ จะได้ 200 พร้อม items ว่าง สิทธิ์เปิดอ่านและดูรุ่นแสดงแยกสำหรับแต่ละใบ',
-  response: {...contextSchema.response, 200: {
+  description: 'แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ ระบุ limit เพื่อค้นหา กรอง และอ่านทีละหน้า เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ส่ง nextCursor เป็น cursor พร้อมตัวกรองเดิมเมื่อโหลดหน้าต่อไป โหมดแบ่งหน้าอ่านข้อมูลปัจจุบัน ให้เริ่มใหม่เมื่อรายการเปลี่ยนหรือ cursor หมดอายุ',
+  querystring:{...contextSchema.querystring,properties:{...contextSchema.querystring.properties,...catalogQueryProperties}},
+  response: {...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable, 200: {
     description: 'รายการโครงที่แท็กเห็นได้', type: 'object', required: ['items'],
     example: {items: [{templateId: '3918cf27-f39a-4988-94d8-813300214abe', docKey: 'delivery-note', name: 'ใบส่งของ', canRead: false, canViewVersions: false}]},
-    properties: {items: {type: 'array', items: {type: 'object',
-      required: ['templateId','docKey','name','canRead','canViewVersions'],
-      properties: {templateId: {type: 'string'}, docKey: {type: 'string'}, name: {type: 'string'},
-        canRead: {type: 'boolean'}, canViewVersions: {type: 'boolean'}}}}}
+    properties: {
+      nextCursor:{type:'string',nullable:true,description:'มีเฉพาะโหมดแบ่งหน้า null หมายถึงครบแล้ว'},
+      items: {type: 'array', items: {type: 'object',
+        required: ['templateId','docKey','name','canRead','canViewVersions'],
+        properties: {templateId: {type: 'string'}, docKey: {type: 'string'}, name: {type: 'string'},
+          canRead: {type: 'boolean'}, canViewVersions: {type: 'boolean'},...catalogItemProperties}}}
+    }
   }}
+};
+
+const summarySchema={
+  ...contextSchema,operationId:'summarizeTemplateCatalog',tags:listSchema.tags,
+  summary:'สรุปคลังโครงเอกสาร',
+  'x-overview':'ใช้โหลดตัวเลขการ์ดและหมวดของทั้งคลังที่แท็กมีสิทธิ์ดูรายการ ในคำขอเดียว',
+  description:'ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากทั้งคลังที่แท็กเห็นโดยไม่ใช้คำค้น หมวด หรือสถานะที่กรองใน API รายการ โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown',
+  querystring:{...contextSchema.querystring,required:['include'],
+    properties:{...contextSchema.querystring.properties,...summaryQueryProperties}},
+  response:{...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
 };
 
 const detailSchema = {
@@ -129,13 +147,7 @@ const renderSchema={
     429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
 };
 
-const scopedDocuments = `  FROM perm_tags p
-  JOIN scope_bindings b ON (b.sb_company,b.sb_issuer,b.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
-  JOIN scope_actions a ON a.sa_action=b.sb_action
-  JOIN perm_tag_actions granted ON (granted.pta_provider,granted.pta_tag,granted.pta_action)=(p.pt_provider,p.pt_tag,a.sa_legacy_action)
-  JOIN scope_allowed_docs d ON (d.sad_id,d.sad_company)=(b.sb_scope_id,b.sb_company)
-  JOIN perm_owners o ON (o.po_customer,o.po_template_id)=(d.sad_company,d.sad_template_id) AND o.po_trashed_at IS NULL
-  JOIN templates t ON t.tpl_id=o.po_template_id
+const scopedDocuments = `${companyScopeJoins}
   WHERE (p.pt_provider,p.pt_public_id)=(k.ek_company,g.ekt_tag_id)`;
 
 // The grant and its current per-document bindings must be read in the same snapshot.
@@ -167,7 +179,7 @@ const schemaProjection = `, (SELECT bool_or(b.sb_action='schema')
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, renderer?:DocumentJobRenderer) {
   const renderPublishedPdf=createPublishedPdfRenderer(renderer);
   let activeRenders=0;
-  function handler(operation: 'context' | 'list' | 'detail' | 'versions' | 'schema' | 'render') {
+  function handler(operation: 'context' | 'list' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -179,10 +191,12 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
       const tag = tags?.length === 1 ? tags[0] : undefined;
       const validTag = tag !== undefined && uuid.test(tag);
 
+      const query=new URL(request.url,'http://localhost').searchParams;
+      const paged=operation==='list'&&usesPagedCatalog(query);
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest, validTag ? tag : null];
-      if (operation !== 'context' && operation !== 'list') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context: '', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.sb_action='render') ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
+      if (operation !== 'context' && operation !== 'list' && operation !== 'summary') values.push((request.params as {templateId:string}).templateId);
+      const projection = paged?'':{context: '', summary:'', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(b.sb_action='render') ${scopedDocuments} AND t.tpl_id=$3 AND b.sb_action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
       const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         SELECT k.ek_company AS company, w.ws_id AS workspace_id,w.ws_display_name AS display_name,g.ekt_tag_id AS tag_id ${projection}
         FROM ezysuite_keys k JOIN workspaces w ON w.ws_id=k.ek_workspace_id
@@ -202,6 +216,20 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
         if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'TAG_NOT_ALLOWED');
         if (!validTag) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
+        const catalogScope={company:context.company,workspace:context.workspace_id,tag:context.tag_id,credentialDigest:digest};
+        if(operation==='summary'||paged){
+          const client=db as PoolClient; // Catalog operations use the read transaction below.
+          if(operation==='summary'){
+            const groups=readSummaryQuery(query);
+            if('code' in groups){reply.code(400);return groups;}
+            return summarizeCatalog(client,catalogScope,groups);
+          }
+          const catalogRequest=readCatalogFilters(query);
+          if('code' in catalogRequest){reply.code(400);return catalogRequest;}
+          const page=await listCatalog(client,catalogScope,catalogRequest);
+          if('code' in page)reply.code(400);
+          return page;
+        }
         if(operation==='render'){
           if(context.render_allowed==null)return fail(404,'TEMPLATE_NOT_FOUND');
           if(!context.render_allowed)return fail(403,'TEMPLATE_RENDER_DENIED');
@@ -257,6 +285,17 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
             .header('Content-Disposition','attachment; filename="document.pdf"').send(result.bytes);
         }finally{activeRenders--;}
       }
+      if(operation==='summary'||paged){
+        try{
+          return await transaction(pool,async client=>{
+            await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            return lookup(client);
+          });
+        }catch(error){
+          request.log.error({err:error},'Catalog read failed');
+          return fail(503,'CATALOG_UNAVAILABLE');
+        }
+      }
       if (operation === 'versions' || operation === 'schema') return transaction(pool,async client=>{
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         return lookup(client);
@@ -266,6 +305,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
   }
   app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler('context'));
   app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler('list'));
+  app.get('/flowdoc/v1/template-catalog/summary', {schema: summarySchema, attachValidation: true}, handler('summary'));
   app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
   app.get('/flowdoc/v1/templates/:templateId/versions', {schema: versionsSchema, attachValidation:true}, handler('versions'));
   app.get('/flowdoc/v1/templates/:templateId/schema', {schema:schemaOperation, attachValidation:true}, handler('schema'));

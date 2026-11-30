@@ -73,7 +73,10 @@ export function registerGuide(app,pool,origin) {
           return '<details '+(status.startsWith('2')?'open':'')+'><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><button type="button" class="copy" data-copy="'+prefix+'response-'+escape(status)+'">คัดลอกตัวอย่าง</button><pre id="'+prefix+'response-'+escape(status)+'">'+escape(JSON.stringify(sample,null,2)??Object.keys(r.content??{}).join(', '))+'</pre></details>';
         }).join('');
         const url = new URL(path, origin);
-        for(const p of params.filter(p=>p.in==='query' && p.required)) url.searchParams.set(p.name,p.example??p.schema?.example??'<value>');
+        for(const p of params.filter(p=>p.in==='query' && p.required)){
+          url.searchParams.set(p.name,p.name==='include'?'statusCounts,categoryCounts':p.example??p.schema?.example??'<value>');
+        }
+        if(op.operationId==='listTemplates')url.searchParams.set('limit','25');
         const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');
         const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
         const content=Object.entries(op.requestBody?.content??{})[0];

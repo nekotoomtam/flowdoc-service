@@ -4,7 +4,7 @@ import {mkdtemp,copyFile,appendFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';import {randomUUID} from 'node:crypto';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 import {migrate} from '../dist/db/migrate.js';import {assertRuntimeSchema} from '../dist/db/runtime-schema.js';
-import {importCurrent,loadCurrent} from '../dist/templates/current.js';import {publishCurrent} from '../dist/templates/publish.js';import {loadTemplate} from '../dist/templates/registry.js';
+import {importCurrent,loadCurrent} from '../dist/templates/current.js';import {publishCurrent} from '../dist/templates/publish.js';import {loadTemplate,registerTemplate} from '../dist/templates/registry.js';
 import {legacyModule} from './helpers/historical-service.mjs';
 import {model20Fixture} from './helpers/model20.mjs';
 const migration='029_model20_only.sql';
@@ -34,12 +34,26 @@ it('creates a fresh current namespace, publishes20 and preserves its exact defin
  const applied=ok(await migrate(pool)).applied;expect(applied).toHaveLength(migrations.length);expect(applied.slice(-upgrades.length)).toEqual(upgrades);await assertRuntimeSchema(pool);
  const t=template(),current=ok(await importCurrent(pool,JSON.stringify(t))),v=ok(await publishCurrent(pool,{templateId:t.templateId,requestId:'publish20'}));
  expect(ok(await loadCurrent(pool,t.templateId))).toEqual(current);expect(ok(await loadTemplate(pool,t.docKey,1)).template.definition).toEqual(t);
+ expect((await pool.query('SELECT tv_source_draft_revision FROM template_versions WHERE tv_id=$1',[v.versionId])).rows[0].tv_source_draft_revision).toBe(current.revision);
  const before=await snapshot(pool);expect(ok(await migrate(pool)).applied).toEqual([]);expect(await snapshot(pool)).toEqual(before);expect(v.version).toBe(1);
+}));
+it('records draft provenance when registration creates its current draft',async()=>withDb(async pool=>{
+ ok(await migrate(pool));
+ const t=template();
+ const first=ok(await registerTemplate(pool,JSON.stringify(t)));
+ expect((await pool.query('SELECT tv_source_draft_revision FROM template_versions WHERE tv_id=$1',[first.versionId])).rows[0].tv_source_draft_revision)
+  .toBe(ok(await loadCurrent(pool,t.templateId)).revision);
 }));
 it('upgrades028 containing only20 without changing definitions, rows or prior ledger checksums',async()=>withDb(async pool=>{
  const d=await directory();try{ok(await migrate(pool,d));const t=template();ok(await (await legacyModule('templates/current')).importCurrent(pool,JSON.stringify(t)));ok(await (await legacyModule('templates/publish')).publishCurrent(pool,{templateId:t.templateId,requestId:'one'}));
  const before=await snapshot(pool);await expect(assertRuntimeSchema(pool)).rejects.toMatchObject({code:'RUNTIME_SCHEMA_REQUIRED'});
- expect(ok(await migrate(pool)).applied).toEqual(upgrades);const after=await snapshot(pool);expect(after.schema_migrations.filter(r=>!upgrades.includes(r.row.name))).toEqual(before.schema_migrations);delete before.schema_migrations;delete after.schema_migrations;for(const {row} of after.templates){expect(row.workspace_id).toEqual(expect.any(String));delete row.workspace_id;}expect(after).toEqual(before);await assertRuntimeSchema(pool);
+ expect(ok(await migrate(pool)).applied).toEqual(upgrades);const after=await snapshot(pool);expect(after.schema_migrations.filter(r=>!upgrades.includes(r.row.name))).toEqual(before.schema_migrations);delete before.schema_migrations;delete after.schema_migrations;for(const {row} of after.templates){expect(row.workspace_id).toEqual(expect.any(String));delete row.workspace_id;}
+ for(const [table,fields] of Object.entries({
+  templates:['catalog_category_id'],template_current:['catalog_check','catalog_checked_revision'],template_versions:['source_draft_revision']
+ })){
+  for(const {row} of after[table])for(const field of fields){expect(row[field]).toBeNull();delete row[field];}
+ }
+ expect(after).toEqual(before);await assertRuntimeSchema(pool);
  }finally{await remove(d);}
 }));
 it.each([18,19])('refuses genuine legacy%d graphs/snapshots/jobs from the frozen old Service atomically',async model=>withDb(async pool=>{

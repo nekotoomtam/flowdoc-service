@@ -17,10 +17,19 @@ export async function registerTemplate(pool:Pool,rawJson:string):Promise<Result<
    await client.query('INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t.templateId,t.docKey,t.name]);
    const identity=await client.query<{id:string;doc_key:string}>('SELECT tpl_id AS id,tpl_doc_key AS doc_key FROM templates WHERE tpl_id=$1 OR tpl_doc_key=$2 ORDER BY tpl_id FOR UPDATE',[t.templateId,t.docKey]);
    if(identity.rows.length!==1||identity.rows[0]!.id!==t.templateId||identity.rows[0]!.doc_key!==t.docKey)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','template','Template ID and key belong to different identities');
-   const inserted=await client.query<{id:string}>('INSERT INTO template_versions(tv_id,tv_template_id,tv_version,tv_definition_json,tv_fingerprint) VALUES(uuidv7(),$1,$2,$3,$4) ON CONFLICT(tv_template_id,tv_version) DO NOTHING RETURNING tv_id AS id',[t.templateId,t.version,JSON.stringify(t),fingerprint]);
-   let versionId=inserted.rows[0]?.id;
+   const inserted=await client.query<{id:string;source_draft_revision:number|null}>(`INSERT INTO template_versions
+     (tv_id,tv_template_id,tv_version,tv_definition_json,tv_fingerprint,tv_source_draft_revision)
+     VALUES(uuidv7(),$1,$2,$3,$4,CASE WHEN NOT EXISTS(SELECT 1 FROM template_current WHERE tc_template_id=$1) THEN 1 END)
+     ON CONFLICT(tv_template_id,tv_version) DO NOTHING RETURNING tv_id AS id,tv_source_draft_revision AS source_draft_revision`,
+     [t.templateId,t.version,JSON.stringify(t),fingerprint]);
+   const insertedRow=inserted.rows[0];
+   let versionId=insertedRow?.id;
    if(!versionId){const existing=await client.query<{id:string;fingerprint:string}>('SELECT tv_id AS id,tv_fingerprint AS fingerprint FROM template_versions WHERE tv_template_id=$1 AND tv_version=$2',[t.templateId,t.version]);if(existing.rows[0]?.fingerprint!==fingerprint)throw new OperationError('TEMPLATE_VERSION_CONFLICT','version','Registered version has different content');versionId=existing.rows[0]!.id;}
-   if(inserted.rowCount===1){const record=await freshRecord(client,t);await writeSnapshot(client,record,versionId,true);if(!(await client.query('SELECT 1 FROM template_current WHERE tc_template_id=$1',[t.templateId])).rowCount)await writeCurrent(client,record);}
+   if(insertedRow){
+    const record=await freshRecord(client,t);
+    await writeSnapshot(client,record,versionId,true);
+    if(insertedRow.source_draft_revision!==null)await writeCurrent(client,record);
+   }
    return {templateId:t.templateId,docKey:t.docKey,version:t.version,versionId,fingerprint,created:inserted.rowCount===1};
   });return {ok:true,value,warnings:[]};
  }catch(error){return failure(error);}

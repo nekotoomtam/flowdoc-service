@@ -20,7 +20,7 @@ export async function publishLockedCurrent(c:PoolClient,command:{templateId:stri
  if(version>2147483647)throw new OperationError('VERSION_LIMIT','version','Version limit reached');
  const current=await readRecord(c,command.templateId),valid=validateTemplate(assemble(current,version));if(!valid.ok)throw new OperationError('INVALID_TEMPLATE',valid.issues[0]?.path??'template','Current template is not ready: '+valid.issues.map(x=>x.path).join(', '));
  const id=(await c.query('SELECT uuidv7() AS id')).rows[0].id;
- await c.query('INSERT INTO template_versions(tv_id,tv_template_id,tv_version,tv_definition_json,tv_fingerprint) VALUES($1,$2,$3,$4,$5)',[id,command.templateId,version,JSON.stringify(valid.value.definition),valid.value.fingerprint]);
+ await c.query('INSERT INTO template_versions(tv_id,tv_template_id,tv_version,tv_definition_json,tv_fingerprint,tv_source_draft_revision) VALUES($1,$2,$3,$4,$5,$6)',[id,command.templateId,version,JSON.stringify(valid.value.definition),valid.value.fingerprint,current.revision]);
  await writeSnapshot(c,current,id);
  await c.query('INSERT INTO publication_receipts(pr_template_id,pr_request_id,pr_version_id) VALUES($1,$2,$3)',[command.templateId,command.requestId,id]);
  return {templateId:command.templateId,docKey:identity.doc_key,version,versionId:id,fingerprint:valid.value.fingerprint,created:true};

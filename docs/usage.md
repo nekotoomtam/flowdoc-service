@@ -25,7 +25,7 @@ $env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.0'
 ```
 
 เริ่ม Service ชุดทดลองด้วยค่านี้ ตัวระบบตรวจ SHA-256 ของ Core ในอิมเมจ Preview ก่อนเปิดให้แสดงกระดาษหรือส่งออก PDF
-ต้องใช้ migration ถึง 051 ก่อนเริ่มแอป; Service/plugin คนละ pin ไม่ถือว่าเข้ากันเพียงเพราะ
+ต้องใช้ migration ถึง 052 ก่อนเริ่มแอป; Service/plugin คนละ pin ไม่ถือว่าเข้ากันเพียงเพราะ
 เลขรุ่น0.5.6เท่ากัน. หลักฐานรับรองข้าม repo อยู่ใน Project Control แผนเปลี่ยนเป็น20เท่านั้น.
 ไม่มีการติดตั้งหรือ release จากการแก้คู่มือนี้.
 
@@ -42,6 +42,24 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 ใช้ CLI จากอิมเมจ Service รุ่นเดียวกับที่จะเปิดใช้งาน และซ้อมกับฐานและพื้นที่เก็บไฟล์ที่กู้คืนจากสำเนาสำรอง
 เมื่ออัปเกรดแล้วให้รัน migration ซ้ำและตรวจว่าไม่มีไฟล์ใหม่ให้ใช้ จากนั้นทดสอบส่งออก PDF และ DOCX
 รวมถึงสิทธิ์ของ Workspace หากต้องย้อนกลับ ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจจากจุดสำรองเดียวกัน
+
+## คลังโครง EzySuite ในชุดทดลอง
+
+ทั้งสองคำขอใช้กุญแจบริษัทและ `X-FlowDoc-Tag` ตามสัญญาเดิม
+
+- `GET /flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts`
+  นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ โครงที่ยังไม่จัดหมวดคืน `categoryId: null`
+  และโครงที่ตรวจย้อนสถานะไม่ได้อยู่ใน `unknown`
+- `GET /flowdoc/v1/templates?limit=25` เปิดโหมดแบ่งหน้า รองรับ `q`,
+  `categoryId`, `status`, `sort` และ `cursor` ใช้ `categoryId=unassigned`
+  สำหรับโครงที่ยังไม่มีหมวด การเรียงเริ่มจาก `updatedAt:desc` และเลือก `name:asc` ได้
+  ขอหน้าต่อด้วย `nextCursor` และตัวกรองเดิม หากข้อมูลขยับระหว่างหน้าหรือ cursor
+  หมดอายุให้โหลดหน้าแรกใหม่ คำขอรายการเดิมที่ไม่มีพารามิเตอร์แบ่งหน้ายังใช้สัญญาเดิม
+- สถานะโครงและรุ่นที่ API ใช้อ่านแยกกัน เลขรุ่นในรายการคืนเมื่อแท็กมีสิทธิ์ดูรุ่น
+  ตัวกรองของรายการไม่มีผลต่อตัวเลข Summary
+- หากเปิด Service หลาย instance ให้ตั้ง `FLOWDOC_CATALOG_CURSOR_SECRET`
+  เป็นค่าที่แชร์กันอย่างน้อย 32 ไบต์ ค่าเริ่มต้นสำหรับทดลองมีอายุเท่ากับ process
+  และ cursor ที่ออกมีอายุ 10 นาที
 
 ## อัปเดตจาก0.5.2 เป็น0.5.5: เตรียมก่อนติดตั้ง
 
@@ -939,7 +957,7 @@ until their original expiry. A minimal credential entry has token (at least32
 characters), ownerKey, principalId, docKeys array and taskRead boolean; supply
 trusted server identities, never caller-claimed identities. Do not commit secrets.
 Use the same override file for migration/start/stop. Check actual Init=true,
-Service/Core versions and archive SHA, migrations through 051, authenticated
+Service/Core versions and archive SHA, migrations through 052, authenticated
 feedback/PDF/hash/closing boundary, denied-owner lookup and interruption cleanup
 in an isolated instance before enabling real requests. Backup task storage and
 credentials consistently with the DB. Roll back using a matching DB/files/image

@@ -48,7 +48,15 @@ async function writeDraft(c:PoolClient,id:string,principal:string,definition:any
  const previous=before.revision?await readRecord(c,id):undefined;
  await writeDraftCurrent(c,reconcileDefinition(v.value.definition,previous),previous);
  await c.query('UPDATE templates SET tpl_name=$2,tpl_updated_at=now() WHERE tpl_id=$1',[id,v.value.definition.name]);
- const after=await view(c,id),difference=definitionDiff(before.definition,after.definition);await audit(c,id,principal,after.revision,'save',difference);return {...after,...difference};
+ const after=await view(c,id);
+ const check=after.fontReadiness?.status;
+ if(check==='ready'||check==='blocked'){
+   await c.query('UPDATE template_current SET tc_catalog_check=$2,tc_catalog_checked_revision=$3 WHERE tc_template_id=$1 AND tc_revision=$3',
+     [id,check,after.revision]);
+ }
+ const difference=definitionDiff(before.definition,after.definition);
+ await audit(c,id,principal,after.revision,'save',difference);
+ return {...after,...difference};
 }
 export function definitionDiff(before:any,after:any){
  const diff:{path:string;change:string}[]=[];
