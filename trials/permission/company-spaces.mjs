@@ -4,7 +4,7 @@ import {registerCompanyOffboarding} from './company-offboarding.mjs';
 import {beginPermissionAudit} from './permission-audit.mjs';
 import {registerDocumentAccessSummary,registerDirectImpact,verifyDirectRemoval} from './document-access-summary.mjs';
 import {registerDocumentTrash} from './document-trash.mjs';
-import {registerScopeEditor} from './scope-editor.mjs';
+import {registerScopeEditor,writeTagTransaction} from './scope-editor.mjs';
 import {transaction} from '../../dist/db/connection.js';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -79,19 +79,18 @@ export function registerCompanySpaces(app, pool) {
   app.post('/api/companies/:company/tags',async(req,reply)=>{
     const tag=cleanName(req.body?.name),actions=req.body?.actions;
     if(!tag||!Array.isArray(actions)||actions.some(a=>!['view','review','docs.read'].includes(a)))return reply.code(400).send();
-    const result=await transaction(pool,async c=>{
+    return writeTagTransaction(pool,reply,async c=>{
       const company=req.params.company;
       const {rows:[owner]}=await c.query(`SELECT o.pco_account_id AS account_id FROM perm_company_owners o JOIN ${permissionAccounts} w ON w.account_id=o.pco_account_id
         WHERE o.pco_company=$1 AND w.key_digest=$2 FOR SHARE`,[company,req.webDigest]);
       if(!owner)return 403;
       const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:'tag.create',tag,issuer:company});
       const created=await c.query('INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ($1,$2) ON CONFLICT DO NOTHING',[company,tag]);
-      if(!created.rowCount)return 409;
+      if(!created.rowCount)return 'TAG_NAME_TAKEN';
       await c.query('INSERT INTO perm_tag_actions(pta_provider,pta_tag,pta_action) SELECT $1,$2,unnest($3::text[])',[company,tag,[...new Set(actions)]]);
       await c.query('INSERT INTO perm_company_tag_managers(pctm_company,pctm_account_id,pctm_tag) VALUES ($1,$2,$3)',[company,owner.account_id,tag]);
       await audit.record();return 201;
     });
-    return reply.code(result).send();
   });
   app.get('/api/company-management',async(req)=>{
     const {rows}=await pool.query(`
@@ -162,7 +161,7 @@ export function registerCompanySpaces(app, pool) {
       });
       return reply.code(status).send();
     }catch(error){
-      if(error.code==='40001'||error.code==='40P01')return reply.code(409).send();
+      if(error.code==='40001'||error.code==='40P01')return reply.code(409).send({code:'TAG_WRITE_RETRY'});
       throw error;
     }
   }});
