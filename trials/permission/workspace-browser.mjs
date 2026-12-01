@@ -11,7 +11,7 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const SESSION_MAX_AGE = 30 * 60;
 const LOGIN_WINDOW_MS = 60_000;
 const readMethods = new Set(['GET', 'HEAD']);
-const anonymousReads = new Set(['/app.css', '/app.js']);
+const anonymousReads = new Set(['/app.css', '/app.js', '/ui-colors.css']);
 const tokenPattern = /^[a-f0-9]{64}$/;
 
 function getCookie(request, name) {
@@ -148,5 +148,5 @@ export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, edi
   registerCompanySpaces(app, pool);
   registerWorkspaceApiKeys(app, pool);
   registerTagManagement(app, pool, request => request.webDigest);
-  registerGuide(app, pool, canonical.origin);
+  registerGuide(app, pool, canonical.origin, { sharedTheme: true });
 }

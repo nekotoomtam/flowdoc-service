@@ -30,7 +30,7 @@ function catalogWalkthrough(){
     + requests + '</section>';
 }
 
-export function registerGuide(app,pool,origin) {
+export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
   for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-schema.js','text/javascript'],['guide-navigation.js','text/javascript']]){
     app.get('/'+name,async(_,reply)=>reply.type(type).send(await readFile(file(name))));
   }
@@ -129,6 +129,18 @@ export function registerGuide(app,pool,origin) {
       body+=download;
     }
     const {rows:[user]}=await pool.query(`SELECT login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
-    return reply.code(denied?403:200).type('text/html; charset=utf-8').send('<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>คู่มือ API · FlowDoc</title><link rel="stylesheet" href="/guide.css"><header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header><div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'+(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+(hasCatalog?'<a class="nav" href="#catalog">อ่านคลังโครง</a>':'')+links:'')+'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div><main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div><script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
+    if(!user)return reply.code(401).send();
+    const themeMeta=sharedTheme?'<meta name="flowdoc-account" content="'+escape(encodeURIComponent(user.login))+'">':'';
+    const themeStyles=sharedTheme?'<link rel="stylesheet" href="/ui-colors.css">':'';
+    const themeScript=sharedTheme?'<script type="module" src="/assets/flowdoc-ui-theme.js"></script>':'';
+    return reply.code(denied?403:200).type('text/html; charset=utf-8').send(
+      '<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      +'<title>คู่มือ API · FlowDoc</title>'+themeMeta+themeStyles+'<link rel="stylesheet" href="/guide.css">'+themeScript
+      +'<header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header>'
+      +'<div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'
+      +(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+(hasCatalog?'<a class="nav" href="#catalog">อ่านคลังโครง</a>':'')+links:'')
+      +'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div>'
+      +'<main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div>'
+      +'<script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
   });
 }
