@@ -86,7 +86,7 @@ export async function registerLibrary(app,pool,options={}){
     try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
     catch{return reply.code(404).send();}
   });
-  for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf']){
+  for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf','flowdoc-sample.png']){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';

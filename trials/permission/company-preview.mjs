@@ -1,7 +1,8 @@
 import {execFile} from 'node:child_process';
+import {access,readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
 import {rendererIdentity} from '../../dist/fonts/snapshot.js';
-import {resolve,join} from 'node:path';
+import {dirname,isAbsolute,resolve,join} from 'node:path';
 import {validateTemplate} from '@flowdoc/core';
 import {readReferences,verifyReferences} from '../../dist/fonts/retention.js';
 import {resolveFontReadiness} from '../../dist/fonts/readiness.js';
@@ -15,6 +16,17 @@ const lifetime=5*60*1000;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 const inspect=promisify(execFile);
+const bundledWorker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
+let bundledProbe;
+function bundledWorkerReady(){
+  if(process.platform!=='linux'||process.arch!=='x64'||!isAbsolute(bundledWorker))return false;
+  bundledProbe??=Promise.all([
+    access(bundledWorker),
+    access(join(dirname(bundledWorker),'preview-watermark-runtime.cjs')),
+    readFile(join(dirname(bundledWorker),'vendor.json'),'utf8'),
+  ]).then(([, , manifest])=>JSON.parse(manifest).sha256===rendererIdentity.sha256).catch(()=>false);
+  return bundledProbe;
+}
 let probe;
 async function rendererImage(){
   const name=process.env.FLOWDOC_COMPANY_PREVIEW_IMAGE||'flowdoc-company-preview:local';
@@ -26,19 +38,37 @@ async function rendererImage(){
     }).catch(()=>null);
   probe={name,until:Date.now()+10000,result};return result;
 }
-export async function companyPreviewReady(){return Boolean(await rendererImage());}
+export async function companyPreviewReady(){
+  return bundledWorker?bundledWorkerReady():Boolean(await rendererImage());
+}
 async function render(input){
+  const fonts=resolve(process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets'));
+  if(bundledWorker){
+    if(!await bundledWorkerReady())throw Error('Renderer unavailable');
+    return runRenderer(process.execPath,[bundledWorker],input,{
+      PATH:process.env.PATH,
+      PYTHON_EXECUTABLE:process.env.PYTHON_EXECUTABLE,
+      FLOWDOC_PREVIEW_FONT_DIR:fonts,
+      FLOWDOC_SECTION_BACKGROUND_DIR:process.env.FLOWDOC_SECTION_BACKGROUND_DIR,
+    });
+  }
   const image=await rendererImage();
   if(!image)throw Error('Renderer unavailable');
   const args=['run','--pull=never','--rm','-i','--network=none','--read-only','--cap-drop=ALL',
     '--security-opt=no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=384m','--memory=1g','--cpus=2','--pids-limit=96'];
   if(input.snapshot.bindings.length){
-    const assets=process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets');
-    args.push('--mount','type=bind,readonly,src='+resolve(assets)+',dst=/fonts',
+    args.push('--mount','type=bind,readonly,src='+fonts+',dst=/fonts',
       '-e','FLOWDOC_PREVIEW_FONT_DIR=/fonts');
   }
+  if(process.env.FLOWDOC_SECTION_BACKGROUND_DIR){
+    args.push('--mount','type=bind,readonly,src='+resolve(process.env.FLOWDOC_SECTION_BACKGROUND_DIR)+',dst=/backgrounds',
+      '-e','FLOWDOC_SECTION_BACKGROUND_DIR=/backgrounds');
+  }
+  return runRenderer('docker',[...args,image],input);
+}
+function runRenderer(command,args,input,env){
   return new Promise((yes,no)=>{
-    const child=execFile('docker',[...args,image],{windowsHide:true,timeout:110000,maxBuffer:48*1024*1024},(error,stdout)=>{
+    const child=execFile(command,args,{env,windowsHide:true,timeout:110000,maxBuffer:48*1024*1024},(error,stdout)=>{
       if(error)return no(error);
       try{yes(JSON.parse(stdout));}catch(error){no(error);}
     });
