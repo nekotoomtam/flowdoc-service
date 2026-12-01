@@ -9,8 +9,8 @@ import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
 
 export async function registerLibrary(app,pool,options={}){
   registerCompanyLibrary(app,pool,options);
-  const dist=process.env.PERSONAL_EDITOR_DIST;
-  const ui=process.env.PERMISSION_WEB_ROOT;
+  const dist=options.editorDist??process.env.PERSONAL_EDITOR_DIST;
+  const ui=options.webRoot??process.env.PERMISSION_WEB_ROOT;
   async function identity(req){
     const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
     return user && {principal:'personal:'+user.account_id,login:user.login};

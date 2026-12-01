@@ -10,7 +10,8 @@ import {publicInputFields} from '../templates/public-input-fields.js';
 import type {TemplateDefinition} from '@flowdoc/core';
 
 import type {DocumentJobRenderer} from '../jobs/render.js';
-import {createPublishedPdfRenderer} from './render-published-pdf.js';
+import {createPublishedPdfRenderer,type PublishedPdfDependencies} from './render-published-pdf.js';
+import {withRequestSignal} from './request-signal.js';
 import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,apiScopeRows,listCatalog,readCatalogFilters,
   readSummaryQuery,summarizeCatalog,summaryQueryProperties,summaryResponse,usesPagedCatalog} from './ezysuite-catalog.js';
 
@@ -180,8 +181,8 @@ const schemaProjection = `, (SELECT bool_or(granted.action='schema')
   ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions','schema')
 ) AS schema_allowed`;
 
-export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, renderer?:DocumentJobRenderer) {
-  const renderPublishedPdf=createPublishedPdfRenderer(renderer);
+export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:DocumentJobRenderer|PublishedPdfDependencies) {
+  const renderPublishedPdf=createPublishedPdfRenderer(pdf);
   let activeRenders=0;
   function handler(operation: 'context' | 'list' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
@@ -292,10 +293,13 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, render
         activeRenders++;
         try{
           const {docKey,version}=grant.renderTarget;
-          const result=await renderPublishedPdf(pool,docKey,version,request.body as Record<string,unknown>);
+          const result=await withRequestSignal(request,reply,signal=>
+            renderPublishedPdf(pool,docKey,version,request.body as Record<string,unknown>,signal));
           if(!result.bytes)return fail(result.status,result.error);
           return reply.type('application/pdf').header('X-FlowDoc-Version',version)
             .header('Content-Disposition','attachment; filename="document.pdf"').send(result.bytes);
+        }catch{
+          return fail(503,'RENDER_UNAVAILABLE');
         }finally{activeRenders--;}
       }
       if(operation==='summary'||paged){

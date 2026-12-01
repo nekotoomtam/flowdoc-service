@@ -85,6 +85,8 @@ it('keeps an already assigned workspace and resolves an explicit legacy company 
   [jobId,registered.value.versionId,request,prepared.value,JSON.stringify(prepared.value.warnings),JSON.stringify(prepared.value.skippedContentIndices)]);
  await db.query("INSERT INTO upload_job_claims(upload_id,job_id,resource_ids) SELECT id,$1,'[]' FROM upload_sessions WHERE request_key='linked'",[jobId]);
  expect((await migrate(db)).ok).toBe(true);
+ expect((await db.query("SELECT po_customer,po_workspace_id FROM perm_owners WHERE po_template_id='permission-owner'")).rows)
+  .toEqual([{po_customer:'B',po_workspace_id:b.workspace_id}]);
  expect((await db.query('SELECT tpl_id AS id,tpl_workspace_id AS workspace_id FROM templates WHERE tpl_id<>$1 ORDER BY tpl_id',[template.templateId])).rows).toEqual([
   {id:'assigned',workspace_id:b.workspace_id},{id:'legacy-owner',workspace_id:b.workspace_id},{id:'legacy-unowned',workspace_id:a.workspace_id},{id:'permission-owner',workspace_id:b.workspace_id},
  ]);

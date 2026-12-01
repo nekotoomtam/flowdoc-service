@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomBytes,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {migrate} from '../../dist/db/migrate.js';
+import {migrateThrough,standalonePermissionBaseline} from './migrate-staged.mjs';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {checkTagManagement} from './check-tags.mjs';
 import {scopedEditor} from './editor.mjs';
@@ -14,7 +14,7 @@ const pool = new Pool({connectionString:url.href});
 const app = scopedEditor(pool);
 try {
   assert.equal((await pool.query("SELECT to_regclass('public.templates') AS t")).rows[0].t,null,'use a fresh trial database');
-  assert.equal((await migrate(pool)).ok,true);
+  assert.equal((await migrateThrough(pool,standalonePermissionBaseline)).ok,true);
   await pool.query((await readFile(new URL('./schema.sql',import.meta.url),'utf8')).replace('REFERENCES templates(id)','REFERENCES templates'));
   await pool.query(await readFile(new URL('../../migrations/038_permission_principal_columns.sql',import.meta.url),'utf8'));
   await pool.query(await readFile(new URL('../../migrations/041_permission_tag_ownership_columns.sql',import.meta.url),'utf8'));

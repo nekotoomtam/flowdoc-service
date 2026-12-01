@@ -1,13 +1,15 @@
 import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
-import {readFileSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {prepareGeneration} from '@flowdoc/core';
 import {migrate} from '../dist/db/migrate.js';
 import {registerTemplate,loadTemplate} from '../dist/templates/registry.js';
+import {createAuthoring} from '../dist/authoring/service.js';
+import {createWorkspaceAccount} from '../dist/db/workspace-account.js';
 if(!process.env.DATABASE_URL)throw Error('DATABASE_URL must name an isolated test database');
 const db=isolatedDatabase(),pool=db.pool;
 const original=JSON.parse(readFileSync('examples/srs-template.json','utf8'));
@@ -16,13 +18,43 @@ const register=t=>registerTemplate(pool,JSON.stringify(t));
 const unwrap=r=>{expect(r.ok,JSON.stringify(r)).toBe(true);return r.value;};
 beforeAll(async()=>{await db.setup();unwrap(await migrate(pool));});
 afterAll(()=>db.close());
-it('replays checksummed migrations without duplicate domain tables',async()=>{expect(unwrap(await migrate(pool)).applied).toEqual([]);const r=await pool.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema()");expect(r.rows.map(r=>r.tablename).sort()).toEqual(['task_findings','tasks','task_files','task_resource_reservations','task_events','task_usage','section_instance_history','font_height_profiles','font_height_profile_reviews','font_height_profile_assignments','font_height_adjustment_proposals','font_reviews','font_reference_sets','font_reference_bindings','job_font_snapshots','job_font_assets','font_families','font_assets','font_imports','font_import_files','font_source_evidence','font_releases','font_faces','font_receipts','font_audit_events','authoring_audit','authoring_receipts','authoring_templates','document_baselines','document_outputs','formats','format_versions','generation_jobs','job_processing','publication_receipts','schema_migrations','sections','section_versions','template_catalog_categories','template_current','template_snapshots','template_versions','templates','upload_sessions','upload_items','upload_job_claims','variable_schema_versions','variable_schemas','variable_types','variable_versions','variables','workspaces'].sort());});
+it('replays checksummed migrations without duplicate domain tables',async()=>{expect(unwrap(await migrate(pool)).applied).toEqual([]);const r=await pool.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema()");expect(r.rows.map(r=>r.tablename).sort()).toEqual(['task_findings','tasks','task_files','task_resource_reservations','task_events','task_usage','section_instance_history','font_height_profiles','font_height_profile_reviews','font_height_profile_assignments','font_height_adjustment_proposals','font_reviews','font_reference_sets','font_reference_bindings','job_font_snapshots','job_font_assets','font_families','font_assets','font_imports','font_import_files','font_source_evidence','font_releases','font_faces','font_receipts','font_audit_events','authoring_audit','authoring_receipts','authoring_templates','document_baselines','document_outputs','formats','format_versions','generation_jobs','job_processing','publication_receipts','schema_migrations','sections','section_versions','template_catalog_categories','template_current','template_snapshots','template_versions','templates','upload_sessions','upload_items','upload_job_claims','variable_schema_versions','variable_schemas','variable_types','variable_versions','variables','workspaces',
+ 'ezysuite_key_tags','ezysuite_keys','perm_actions','perm_assignable_actions','perm_assignments','perm_company_member_tags',
+ 'perm_company_owners','perm_company_spaces','perm_company_tag_managers','perm_delegations','perm_draft_contributors','perm_draft_reviews',
+ 'perm_keys','perm_management_keys','perm_members','perm_owners','perm_provider_tag_editor_actions','perm_publication_boundaries',
+ 'perm_tag_actions','perm_tags','perm_web_accounts','permission_audit_events','scope_actions','scope_bindings',
+ 'scope_ceilings','scope_documents','scope_sets','workspace_api_key_grants','workspace_api_keys','workspace_members'].sort());});
 it('registers raw JSON, loads exact/latest and preserves previous definitions',async()=>{
  const t=make('versions');const v1=unwrap(await register(t));expect(v1.created).toBe(true);expect(unwrap(await register(t))).toMatchObject({created:false,versionId:v1.versionId});
  const second={...t,version:2,name:'New revision'};unwrap(await register(second));
  const latest=unwrap(await loadTemplate(pool,t.docKey));expect(latest.template.definition.version).toBe(2);const old=unwrap(await loadTemplate(pool,t.docKey,1));expect(old.versionId).toBe(v1.versionId);expect(old.template.definition.name).toBe(t.name);
  expect(await register({...t,name:'overwrite'})).toMatchObject({ok:false,issues:[{code:'TEMPLATE_VERSION_CONFLICT'}]});
  expect(await loadTemplate(pool,'missing')).toMatchObject({ok:false,issues:[{code:'TEMPLATE_NOT_FOUND'}]});expect(await loadTemplate(pool,t.docKey,99)).toMatchObject({ok:false,issues:[{code:'VERSION_NOT_FOUND'}]});
+});
+it('binds browser drafts to their company or personal Workspace UUID on a standard database',async()=>{
+ const company='fresh-draft-company';
+ const directory=mkdtempSync(join(tmpdir(),'workspace-account-'));
+ const passwordFile=join(directory,'password');
+ writeFileSync(passwordFile,'fixture-operator-password',{mode:0o600});
+ let accountId;
+ try{
+  ({accountId}=await createWorkspaceAccount(pool,'fixture.operator',passwordFile));
+  await expect(createWorkspaceAccount(pool,'fixture.operator',passwordFile)).rejects.toMatchObject({code:'CONFLICT',path:'login'});
+ }finally{
+  unlinkSync(passwordFile);
+  rmdirSync(directory);
+ }
+ const personal='personal:'+accountId;
+ await pool.query('INSERT INTO perm_company_spaces(pcs_company) VALUES ($1)',[company]);
+ const definition=JSON.parse(readFileSync('examples/area-document-template.json','utf8'));
+ for(const [workspaceKey,principal] of [[company,'company:'+company+':'+accountId],[personal,personal]]){
+  const authoring=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1});
+  const draft=unwrap(await authoring.createInitial({definition:{...definition,docKey:'editor-draft-workspace',examples:[]},expectedRevision:0,idempotencyKey:randomUUID()}));
+  const {rows:[workspace]}=await pool.query('SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key=$1',[workspaceKey]);
+  const {rows:[template]}=await pool.query('SELECT tpl_workspace_id AS id FROM templates WHERE tpl_id=$1',[draft.templateId]);
+  expect(template.id).toBe(workspace.id);
+  if(workspaceKey===company)await pool.query('INSERT INTO perm_owners(po_template_id,po_customer) VALUES($1,$2)',[draft.templateId,company]);
+ }
 });
 it('rejects raw duplicate keys, invalid definitions and invalid examples before writes',async()=>{
  const t=make('invalid');const raw=JSON.stringify(t);expect(await registerTemplate(pool,raw.slice(0,-1)+',"docKey":"overwritten"}')).toMatchObject({ok:false,issues:[{code:'INVALID_TEMPLATE'}]});

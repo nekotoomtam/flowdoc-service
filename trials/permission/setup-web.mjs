@@ -1,33 +1,17 @@
 import {randomBytes,createHash,scryptSync} from 'node:crypto';
-import {copyFile,mkdtemp,readdir,readFile,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/db/migrate.js';
 import {transaction} from '../../dist/db/connection.js';
+import {migrateThrough,standalonePermissionBaseline} from './migrate-staged.mjs';
 
 const migrations=new URL('../../migrations/',import.meta.url);
 const lastLegacyMigration='031_document_baselines.sql';
 const personal=process.env.PERMISSION_PERSONAL_LIBRARY==='1';
 const impact=process.env.PERMISSION_IMPACT_DEMO==='1';
 
-async function migrateLab(pool,directory){
-  const result=await migrate(pool,directory);
+function checkMigration(result){
   if(!result.ok) throw Error('Permission lab migration failed: '+result.issues[0]?.message);
-}
-
-async function createLegacyBase(pool){
-  // Stage the unchanged migrations whose physical names the historical fixtures use.
-  const directory=await mkdtemp(join(tmpdir(),'flowdoc-permission-bootstrap-'));
-  try {
-    const names=(await readdir(migrations)).filter(
-      name=>/^\d{3}_[a-zA-Z0-9_-]+\.sql$/.test(name)&&name<=lastLegacyMigration).sort();
-    if(names.at(-1)!==lastLegacyMigration) throw Error('Missing permission lab base migration');
-    await Promise.all(names.map(name=>copyFile(new URL(name,migrations),join(directory,name))));
-    await migrateLab(pool,directory);
-  } finally {
-    await rm(directory,{force:true,recursive:true});
-  }
 }
 
 async function loadPersonalWorkspaceFixtures(c){
@@ -51,8 +35,7 @@ const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL}
 try {
   const db=await pool.query('select current_database() db');
   if(db.rows[0].db!=='permission_lab') throw Error('Dedicated permission_lab required');
-  if(personal) await createLegacyBase(pool);
-  else await migrateLab(pool);
+  checkMigration(await migrateThrough(pool,personal?lastLegacyMigration:standalonePermissionBaseline));
   const credentials=await transaction(pool,async c=>{
     const schema=await readFile(new URL('./schema.sql',import.meta.url),'utf8');
     await c.query(personal?schema:schema.replace('REFERENCES templates(id)','REFERENCES templates'));
@@ -108,6 +91,6 @@ try {
     }
     return credentials;
   });
-  if(personal) await migrateLab(pool);
+  if(personal) checkMigration(await migrate(pool));
   await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
 } finally {await pool.end();}

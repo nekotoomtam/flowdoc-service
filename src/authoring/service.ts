@@ -76,7 +76,10 @@ export function definitionDiff(before:any,after:any){
 async function createIdentity(c:PoolClient, principal:string, name:string, docKey:string){
   // Workspace-scoped databases require the authenticated authoring context on insert.
   await c.query("SELECT set_config('flowdoc.authoring_principal',$1,true)",[principal]);
-  const id=randomUUID();const created=await c.query('INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING tpl_id AS id',[id,docKey,name]);
+  const workspaceKey=principal.startsWith('personal:')?principal:principal.startsWith('company:')?principal.split(':',2)[1]:undefined;
+  const workspace=workspaceKey?await c.query<{id:string}>('SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key=$1',[workspaceKey]):null;
+  if(workspaceKey&&!workspace?.rowCount)throw new OperationError('ACCESS_DENIED','workspace','Workspace unavailable');
+  const id=randomUUID();const created=await c.query('INSERT INTO templates(tpl_id,tpl_doc_key,tpl_name,tpl_workspace_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING tpl_id AS id',[id,docKey,name,workspace?.rows[0]?.id??null]);
     if(!created.rowCount)throw new OperationError('TEMPLATE_IDENTITY_CONFLICT','docKey','Document key already exists');
     await c.query('INSERT INTO authoring_templates(at_template_id,at_principal) VALUES($1,$2)',[id,principal]);await audit(c,id,principal,0,'create',{});
   return id;
