@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {companyAccess,permissionAccounts,workspaceActions} from './permission-identity.mjs';
 import {transaction} from '../../dist/db/connection.js';
 import {ownerQuery,createGrant} from './scope-editor.mjs';
@@ -35,8 +38,49 @@ export function documentAccess(action,id){
 const blockedReview=scopedLibrary?`perm_review_blocked($3,(SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$3),
   (SELECT account_id FROM ${permissionAccounts} WHERE key_digest=$1))`:'FALSE';
 
+const backgroundId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const backgroundHash=/^[a-f0-9]{64}$/;
+const backgroundTypes={png:'image/png',jpeg:'image/jpeg'};
+
+function registerRecoveredBackgrounds(app,pool,base,directory){
+  // Oracle exported section backgrounds separately from the document definition.
+  app.get(base+'/drafts/:id/section-backgrounds/:sha256?',async(req,reply)=>{
+    const {company,id,sha256}=req.params;
+    if(!backgroundId.test(id)||(sha256!==undefined&&!backgroundHash.test(sha256)))return reply.code(404).send();
+    const allowed=await pool.query(`SELECT 1 FROM perm_owners o
+      WHERE o.po_customer=$2 AND o.po_template_id=$3 AND o.po_trashed_at IS NULL
+        AND ${documentAccess('read','$3')}`,[req.webDigest,company,id]);
+    if(!allowed.rowCount)return reply.code(404).send();
+
+    try{
+      const record=await readFile(join(directory,id,'sections.json'),'utf8').catch(error=>{
+        if(error.code==='ENOENT')return '{}';
+        throw error;
+      });
+      const value=Object.fromEntries(Object.entries(JSON.parse(record)).map(([section,item])=>{
+        const {sha256,name,format}=item??{};
+        if(!backgroundId.test(section)||typeof sha256!=='string'||!backgroundHash.test(sha256)||
+          typeof name!=='string'||typeof format!=='string'||!Object.hasOwn(backgroundTypes,format)){
+          throw new Error('Invalid section background entry');
+        }
+        return [section,{sha256,name,format}];
+      }));
+      if(sha256===undefined)return {value,editable:false};
+      const asset=Object.values(value).find(item=>item.sha256===sha256);
+      if(!asset)return reply.code(404).send();
+      const bytes=await readFile(join(directory,id,`${sha256}.${asset.format}`));
+      if(createHash('sha256').update(bytes).digest('hex')!==sha256)return reply.code(503).send();
+      return reply.type(backgroundTypes[asset.format]).send(bytes);
+    }catch{
+      return reply.code(503).send();
+    }
+  });
+}
+
 export function registerCompanyLibrary(app,pool,options={}) {
   const base='/api/companies/:company';
+  const backgroundDirectory=options.sectionBackgroundDirectory??process.env.FLOWDOC_SECTION_BACKGROUND_DIR;
+  if(scopedLibrary&&backgroundDirectory)registerRecoveredBackgrounds(app,pool,base,backgroundDirectory);
   const importer=scopedLibrary?registerCompanyImport(app,pool,options.companyImportOptions):undefined;
   if(scopedLibrary){
     for(const method of ['GET','PUT'])app.route({method,url:base+'/review-rules',async handler(req,reply){
