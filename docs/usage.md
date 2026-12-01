@@ -25,9 +25,27 @@ $env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.0'
 ```
 
 เริ่ม Service ชุดทดลองด้วยค่านี้ ตัวระบบตรวจ SHA-256 ของ Core ในอิมเมจ Preview ก่อนเปิดให้แสดงกระดาษหรือส่งออก PDF
-ต้องใช้ migration ถึง 052 ก่อนเริ่มแอป; Service/plugin คนละ pin ไม่ถือว่าเข้ากันเพียงเพราะ
-เลขรุ่น0.5.6เท่ากัน. หลักฐานรับรองข้าม repo อยู่ใน Project Control แผนเปลี่ยนเป็น20เท่านั้น.
-ไม่มีการติดตั้งหรือ release จากการแก้คู่มือนี้.
+สำหรับรุ่นที่อธิบายไว้เดิม ต้องใช้ migration ถึง 052 ก่อนเริ่มแอป Service/plugin คนละ pin อาจใช้ร่วมกันไม่ได้แม้เลขรุ่นจะตรงกัน
+
+### สร้างอิมเมจเว็บ Workspace พร้อม Preview
+
+ใช้ checkout ของ Frontend และ Service ที่ต้องการใช้งานคู่กัน ติดตั้ง dependency และ build Frontend ด้วย `npm ci` กับ `npm run build` จากนั้นรันคำสั่งต่อไปนี้ใน checkout ของ Service
+
+```powershell
+docker build --target runtime -t flowdoc-service:workspace-base .
+node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:workspace-base flowdoc-service:workspace workspace
+```
+
+อิมเมจ `flowdoc-service:workspace` รวมหน้าเข้าสู่ระบบ คลังบัญชี Editor ตัวจัดหน้า Preview และชุดส่งออก PDF/Word จาก checkout ที่ใช้ build ตรวจ pin ของ Core ระหว่างประกอบอิมเมจ ทางรันเดิมที่ใช้ตัวจัดหน้าเป็นอิมเมจแยกยังใช้เป้าหมาย `worker` ได้
+
+ก่อนเริ่ม Service ให้ใช้ CLI จากอิมเมจเดียวกันรัน `migrate` กับฐาน Workspace ที่จะใช้ ชุดนี้มี migration ถึง 055 บัญชีและข้อมูลเดิมต้องมาจากการกู้ฐานที่ตรงกัน ใช้ `DATABASE_URL` จากไฟล์ค่าตั้งเครื่องและระบุ `FLOWDOC_WORKSPACE_ORIGIN` เป็น URL ที่เบราว์เซอร์ใช้จริง ตัวอย่างรันพอร์ตทดลองบนเครื่องโดยใช้เครือข่ายที่เข้าถึงฐานได้
+
+```powershell
+docker run --rm --network $workspaceNetwork --env-file $workspaceEnv --entrypoint node flowdoc-service:workspace /app/dist/cli.js migrate
+docker run --init --network $workspaceNetwork --env-file $workspaceEnv -p 127.0.0.1:5421:5421 -e HOST=0.0.0.0 -e PORT=5421 -e FLOWDOC_WORKSPACE_ORIGIN=http://127.0.0.1:5421 flowdoc-service:workspace
+```
+
+เมื่อนำฐานเดิมมาใช้ ให้ผูกที่เก็บฟอนต์ที่ตรงกับฐานผ่าน `FONT_STORAGE_DIR` และที่เก็บภาพพื้นหลังกระดาษเดิมผ่าน `FLOWDOC_SECTION_BACKGROUND_DIR` ที่เก็บภาพใช้โฟลเดอร์ตาม UUID ของโครง ภายในเก็บ `sections.json` และไฟล์ภาพชื่อ SHA-256 ตามนามสกุลเดิม ข้อมูลทั้งสองส่วนต้องย้ายพร้อมสำเนาฐานและไฟล์ของระบบ
 
 ส่ง `Document-Version` เป็นเลขเวอร์ชันในคำขอสร้างเอกสารแบบ multipart
 เพื่อเลือกเวอร์ชันที่เผยแพร่แล้ว หากไม่ส่ง Service ใช้รุ่นที่ตั้งไว้สำหรับแม่แบบและผู้เรียกตาม ownerKey กับ principalId หากยังไม่ได้ตั้งจะใช้รุ่นเผยแพร่ล่าสุด

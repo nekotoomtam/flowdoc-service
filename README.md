@@ -55,6 +55,9 @@ that a second migration applies no files and check document creation, PDF and
 DOCX output, and Workspace membership on the resulting schema. To roll back,
 restore the database, storage, configuration and image from the same backup.
 
+For the Workspace web app, follow the [Workspace image build and run instructions](docs/usage.md#สร้างอิมเมจเว็บ-workspace-พร้อม-preview).
+Build the Workspace image using the Service and Frontend checkouts for the same deployment.
+
 ### Manual/runtime boundaries before release
 
 | Surface | Service 0.6.0 contract |
