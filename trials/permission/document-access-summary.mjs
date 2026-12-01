@@ -49,18 +49,30 @@ const tagQuery=`SELECT 'direct' AS kind,$1::text AS issuer,a.pcmt_tag AS tag,tru
 async function summary(client,company,login,id,query){
   const {rows:[person]}=await client.query('SELECT * FROM ('+people+') p WHERE login=$2',[company,login]);
   if(!person)return [404];
-  const {rows:[document]}=await client.query(`SELECT t.tpl_id AS id,t.tpl_name AS name FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
-    WHERE o.po_customer=$1 AND t.tpl_id=$2 AND o.po_trashed_at IS NULL`,[company,id]);
-  if(!document)return [404];
+  const {rows:[record]}=await client.query(`SELECT t.tpl_id AS id,t.tpl_name AS name,c.tc_revision AS revision,
+    o.po_review_required AS review_required,perm_review_blocked(t.tpl_id,c.tc_revision,$3) AS review_blocked,
+    (SELECT max(r.pdr_revision) FROM perm_draft_reviews r JOIN ${permissionAccounts} w ON w.account_id=r.pdr_reviewer
+      WHERE r.pdr_template_id=t.tpl_id AND NOT perm_review_blocked(r.pdr_template_id,r.pdr_revision,r.pdr_reviewer)) AS evidence_revision
+    FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
+    LEFT JOIN template_current c ON c.tc_template_id=t.tpl_id
+    WHERE o.po_customer=$1 AND t.tpl_id=$2 AND o.po_trashed_at IS NULL`,[company,id,person.account_id]);
+  if(!record)return [404];
   const {rows}=await client.query(sourceQuery,[company,person.key_digest,id,person.account_id]);
   const {rows:removals}=await client.query(tagQuery,[company,person.account_id,person.key_digest]);
-  const current={document,login,actions:effective(rows),removals};
+  const effectiveActions=effective(rows);
+  const allowed=action=>effectiveActions.some(rule=>rule.action===action&&rule.allowed);
+  const {revision,review_required,review_blocked,evidence_revision}=record;
+  const blocker=revision===null?'no_draft':!allowed('read')?'missing_read':!allowed('review')?'review_not_granted':
+    review_blocked?'independent_reviewer_required':null;
+  const current={revision,review:{required:review_required,evidenceMatchesCurrent:revision!==null&&evidence_revision===revision,
+    evidenceRevision:evidence_revision,blocker}};
+  const response={document:{id:record.id,name:record.name},login,actions:effectiveActions,removals,current};
   const {removeKind,issuer,tag}=query;
-  if(removeKind===undefined&&issuer===undefined&&tag===undefined)return [200,current];
+  if(removeKind===undefined&&issuer===undefined&&tag===undefined)return [200,response];
   const remove=removals.find(r=>r.kind===removeKind&&r.issuer===issuer&&r.tag===tag);
   if(!remove)return [400];
   const after=effective(rows.filter(row=>!match(row,remove)));
-  const result={...current,after};
+  const result={...response,after};
   const [code,impact]=await memberRemovalImpact(client,{
     company,login,issuer:remove.issuer,kind:remove.kind,tag:remove.tag,viewerDigest:query.viewerDigest,owner:true
   });
