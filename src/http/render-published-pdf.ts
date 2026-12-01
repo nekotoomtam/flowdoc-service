@@ -33,6 +33,6 @@ export function createPublishedPdfRenderer(deps?:DocumentJobRenderer|PublishedPd
   if(!snapshot)return {error:'RENDER_UNAVAILABLE',status:503} as const;
   const pdf=await render({document:document.value,images:{}},signal,snapshot,fontRoot());
   if(!pdf.ok)return {error:'RENDER_UNAVAILABLE',status:503} as const;
-  return {bytes:Buffer.from(pdf.value.bytes)} as const;
+  return {bytes:Buffer.from(pdf.value.bytes),warnings:pdf.warnings} as const;
  };
 }

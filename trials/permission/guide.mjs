@@ -91,7 +91,11 @@ export function registerGuide(app,pool,origin) {
         const authHeaders=security.filter(s=>s.scheme==='bearer').map(()=>'Authorization: Bearer <token>');
         const fields=params.map(p=>'<div class="row"><code>'+escape(p.name)+'</code>'+escape(p.description??p.in)+'</div>').join('');
         const answers=Object.entries(op.responses).map(([status,r])=>{
-          if(r.content?.['application/pdf'])return '<details open><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><code>application/pdf</code></details>';
+          if(r.content?.['application/pdf']){
+            const responseHeaders=Object.entries(r.headers??{}).map(([name,header])=>
+              '<div class="row"><code>'+escape(name)+'</code>'+escape(header.description??'')+'</div>').join('');
+            return '<details open><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><p><code>application/pdf</code></p>'+responseHeaders+'</details>';
+          }
           const media=r.content?.['application/json'];
           const schema=media?.schema;
           const sample=media?.example??schema?.example??(schema?.properties?Object.fromEntries(Object.entries(schema?.properties??{}).map(([k,p])=>[k,p.enum?.[0]??(k==='company'?company:p.format==='uuid'?'4919402a-77e1-456c-9979-36ab1bd72515':'…')])):schema);
@@ -109,7 +113,7 @@ export function registerGuide(app,pool,origin) {
         const example=content?.[1]?.example??content?.[1]?.schema?.example??content?.[1]?.schema?.examples?.[0]??Object.values(content?.[1]?.examples??{})[0]?.value;
         const json=example===undefined?null:JSON.stringify(example);
         const quoted=json===null?null:"'"+json.replaceAll("'","'\\''")+"'";
-        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--output','document.pdf']:[])].join(' ');
+        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--dump-header','document.headers','--output','document.pdf']:[])].join(' ');
         const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
         body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><h4>ใช้ทำอะไร</h4><p>'+escape(op['x-overview'])+'</p><p>'+escape(op.description)+'</p>'
           +(op.operationId==='getTemplateInputSchema'?'<section id="schema-builder"><h2>ตัวแปรของรุ่นที่ API ใช้</h2><label>โครงเอกสาร<select name="template"><option value="">เลือกโครงเอกสาร</option></select></label><p role="status"></p><div class="schema-result schema-table" hidden><table><thead><tr><th>ช่องข้อมูล</th><th>ชนิดค่า</th><th>ต้องส่งเมื่อไหร่</th></tr></thead><tbody></tbody></table></div></section>':'')

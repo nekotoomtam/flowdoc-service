@@ -144,13 +144,30 @@ const renderSchema={
   body:{type:'object',required:['sections'],additionalProperties:false,properties:{
     data:{type:'object',additionalProperties:true},sections:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}}}},
   response:{...detailSchema.response,
-    200:{description:'ไฟล์ PDF พร้อมเลขรุ่นใน X-FlowDoc-Version',headers:{'X-FlowDoc-Version':{schema:{type:'integer'},description:'รุ่นที่ใช้จริง'}},
+    200:{description:'ไฟล์ PDF พร้อมเลขรุ่นและคำเตือนจากการสร้างไฟล์',headers:{
+      'X-FlowDoc-Version':{type:'integer',description:'รุ่นที่ใช้จริง'},
+      'X-FlowDoc-Warnings':{type:'integer',minimum:0,example:1,description:'จำนวนคำเตือนทั้งหมดจากการสร้าง PDF ค่า 0 หมายถึงไม่มีคำเตือน'},
+      'X-FlowDoc-Warning-Codes':{type:'string',maxLength:1024,example:'FORMAT_CONTENT_OMITTED',
+        description:'รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส'}},
       content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
     403:{description:'แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้',type:'object',required:['code'],properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_RENDER_DENIED']}}},
     409:errorResponse('ยังไม่มีรุ่นเผยแพร่','NO_PUBLISHED_VERSION'),
     422:{description:'ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด',type:'object',required:['code'],properties:{code:{type:'string',enum:['INVALID_DOCUMENT_DATA','IMAGE_UPLOAD_REQUIRED']}}},
     429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
 };
+
+function pdfWarningCodes(warnings:readonly {code:string}[]):string {
+  // Leave room for the catch-all while keeping even maximum-length codes below 1 KiB.
+  const codes=new Set<string>();
+  let other=false;
+  for(const {code} of warnings){
+    if(codes.has(code))continue;
+    if(codes.size<15&&/^[A-Z][A-Z0-9_]{0,63}$/.test(code))codes.add(code);
+    else other=true;
+  }
+  if(other)codes.add('OTHER_WARNING');
+  return [...codes].sort().join(',');
+}
 
 const scopedDocuments = `FROM (${apiScopeRows('k.company','k.tag_id','k.workspace_id','k.managed_key_id')}) granted
   JOIN templates t ON t.tpl_id=granted.id`;
@@ -296,6 +313,8 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           const result=await withRequestSignal(request,reply,signal=>
             renderPublishedPdf(pool,docKey,version,request.body as Record<string,unknown>,signal));
           if(!result.bytes)return fail(result.status,result.error);
+          reply.header('X-FlowDoc-Warnings',result.warnings.length);
+          if(result.warnings.length)reply.header('X-FlowDoc-Warning-Codes',pdfWarningCodes(result.warnings));
           return reply.type('application/pdf').header('X-FlowDoc-Version',version)
             .header('Content-Disposition','attachment; filename="document.pdf"').send(result.bytes);
         }catch{

@@ -28,7 +28,7 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
  const pool={query,connect:async()=>({query,release(){}})};
  const bytes=Buffer.from('%PDF-1.7\nfixture\n');
  const valid={ok:true,value:{bytes,mediaType:'application/pdf'},warnings:[]};
- const probe=vi.fn(async()=>valid);
+ const probe=vi.fn(async()=>({...valid,warnings:[{code:'PROBE_WARNING',path:'probe',message:'Only the probe saw this'}]}));
  const render=vi.fn(async()=>valid);
  const preflight=createFontPreflightGate(undefined,probe);
  const app=Fastify();
@@ -43,26 +43,62 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
  });
  vi.stubEnv('FLOWDOC_WORKER_ISOLATION','required');
  try{
-  await app.register(registerEzySuiteApi,{pool,pdf:{render,preflight}});
+  await app.register(registerEzySuiteApi,{pool,pdf:{render,preflight},offlineExport:true});
   const request={method:'POST',url:'/flowdoc/v1/templates/'+definition.templateId+'/render',
    headers:{authorization:'Bearer '+'local-test-credential'.repeat(2),'x-flowdoc-tag':tag},payload:{data,sections}};
   const output=await app.inject(request);
   expect(output.statusCode,output.statusCode===200?undefined:output.payload).toBe(200);
   expect(output.headers).toMatchObject({
    'content-type':'application/pdf','content-disposition':'attachment; filename="document.pdf"',
-   'x-flowdoc-version':'1','cache-control':'no-store'
+   'x-flowdoc-version':'1','x-flowdoc-warnings':'0','cache-control':'no-store'
   });
   expect(output.rawPayload).toEqual(bytes);
+  expect(output.headers).not.toHaveProperty('x-flowdoc-warning-codes');
   expect(probe).toHaveBeenCalledTimes(1);
   expect(render).toHaveBeenCalledTimes(1);
   expect(probe.mock.invocationCallOrder[0]).toBeLessThan(render.mock.invocationCallOrder[0]);
   expect(probe.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
   expect(render.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
 
+  const missingContent={code:'FORMAT_CONTENT_OMITTED',path:'sections.private',message:'Private fixture text'};
+  render.mockResolvedValueOnce({...valid,warnings:[missingContent,
+    {code:'FORMAT_FRAME_NOT_SHOWN',path:'formats.private',message:'Private layout identifier'},missingContent]});
+  const withWarnings=await app.inject(request);
+  expect(withWarnings.statusCode).toBe(200);
+  expect(withWarnings.headers).toMatchObject({
+   'content-type':'application/pdf','x-flowdoc-warnings':'3',
+   'x-flowdoc-warning-codes':'FORMAT_CONTENT_OMITTED,FORMAT_FRAME_NOT_SHOWN'
+  });
+  expect(withWarnings.rawPayload).toEqual(bytes);
+  expect(JSON.stringify(withWarnings.headers)).not.toContain('private');
+
+  render.mockResolvedValueOnce({...valid,warnings:Array.from({length:20},(_,i)=>({
+   code:'WARNING_'+i+'_'.repeat(48),path:'fixture',message:'fixture'
+  }))});
+  const manyWarnings=await app.inject(request);
+  expect(manyWarnings.statusCode).toBe(200);
+  expect(manyWarnings.headers['x-flowdoc-warnings']).toBe('20');
+  const codes=manyWarnings.headers['x-flowdoc-warning-codes'];
+  expect(codes.length).toBeLessThanOrEqual(1024);
+  expect(codes.split(',')).toContain('OTHER_WARNING');
+  expect(manyWarnings.rawPayload).toEqual(bytes);
+
   render.mockRejectedValueOnce(Object.assign(new Error('Worker unavailable'),{code:'WORKER_BROKER_UNAVAILABLE'}));
   const unavailable=await app.inject(request);
   expect(unavailable.statusCode).toBe(503);
+  expect(unavailable.headers).not.toHaveProperty('x-flowdoc-warnings');
+  expect(unavailable.headers).not.toHaveProperty('x-flowdoc-warning-codes');
   expect(unavailable.json()).toEqual({code:'RENDER_UNAVAILABLE'});
+
+  const spec=await app.inject('/flowdoc/v1/docs/json');
+  expect(spec.statusCode).toBe(200);
+  const contract=spec.json().paths['/flowdoc/v1/templates/{templateId}/render'].post.responses['200'];
+  expect(contract.content['application/pdf'].schema).toEqual({type:'string',format:'binary'});
+  expect(contract.headers).toMatchObject({
+   'X-FlowDoc-Version':{schema:{type:'integer'}},
+   'X-FlowDoc-Warnings':{schema:{type:'integer',minimum:0}},
+   'X-FlowDoc-Warning-Codes':{schema:{type:'string',maxLength:1024}}
+  });
  }finally{
   await app.close();
   await preflight.stop();

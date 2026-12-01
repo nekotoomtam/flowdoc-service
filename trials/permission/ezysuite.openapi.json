@@ -1425,15 +1425,29 @@
         "x-overview": "ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด",
         "responses": {
           "200": {
-            "description": "ไฟล์ PDF พร้อมเลขรุ่นใน X-FlowDoc-Version",
+            "description": "ไฟล์ PDF พร้อมเลขรุ่นและคำเตือนจากการสร้างไฟล์",
             "headers": {
               "X-FlowDoc-Version": {
                 "schema": {
-                  "schema": {
-                    "type": "integer"
-                  }
+                  "type": "integer"
                 },
                 "description": "รุ่นที่ใช้จริง"
+              },
+              "X-FlowDoc-Warnings": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "example": 1
+                },
+                "description": "จำนวนคำเตือนทั้งหมดจากการสร้าง PDF ค่า 0 หมายถึงไม่มีคำเตือน"
+              },
+              "X-FlowDoc-Warning-Codes": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "example": "FORMAT_CONTENT_OMITTED"
+                },
+                "description": "รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส"
               }
             },
             "content": {
