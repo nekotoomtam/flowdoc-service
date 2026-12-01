@@ -8,13 +8,19 @@ import {createAuthoring} from '../../dist/authoring/service.js';
 import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
 
 export async function registerLibrary(app,pool,options={}){
-  registerCompanyLibrary(app,pool,options);
   const dist=options.editorDist??process.env.PERSONAL_EDITOR_DIST;
   const ui=options.webRoot??process.env.PERMISSION_WEB_ROOT;
   async function identity(req){
     const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
-    return user && {principal:'personal:'+user.account_id,login:user.login};
+    return user && {accountId:user.account_id,principal:'personal:'+user.account_id,login:user.login};
   }
+  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/structure|\/access)?)?$/;
+  app.addHook('preHandler',async(req,reply)=>{
+    const expected=req.headers['x-flowdoc-editor-account'];
+    if(expected===undefined||!editorRoute.test(req.routeOptions.url))return;
+    if((await identity(req))?.accountId!==expected)return reply.code(401).send();
+  });
+  registerCompanyLibrary(app,pool,options);
   for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/permission-history.mjs','permission-history.mjs','text/javascript'],['/team-tag-removal.js','team-tag-removal.js','text/javascript'],['/app.css','app.css','text/css'],['/company-offboarding.js','company-offboarding.js','text/javascript']]){
     app.get(url,async(_,reply)=>reply.type(type).send(await readFile(join(ui,file))));
   }
@@ -48,6 +54,7 @@ export async function registerLibrary(app,pool,options={}){
           #catalog-start p{margin:32px}</style>`)
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
+        if(req.query.view!=='paper')html=html.replace('<head>',`<head><meta name="flowdoc-editor-account" content="${encodeURIComponent(user.accountId)}"><meta name="flowdoc-editor-login" content="${encodeURIComponent(user.login)}">`);
         if(req.query.company&&req.query.new==='1')html=html.replace('<head>','<head><meta name="flowdoc-cell-rules" content="1">');
         if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
           html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');

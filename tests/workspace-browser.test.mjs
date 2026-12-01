@@ -7,7 +7,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 const origin = 'https://workspace.example.test:8443';
 const host = new URL(origin).host;
-const account = { login: 'workspace-test', password: 'fixture-password', salt: 'fixture-salt', keyDigest: 'fixture-digest' };
+const account = { login: 'workspace-test', password: 'fixture-password', salt: 'fixture-salt', keyDigest: 'fixture-digest',
+  id: 'b91aa8cd-235a-4290-a64a-d8154eea62f8' };
 let registerWorkspaceBrowser;
 
 beforeAll(async () => {
@@ -20,10 +21,10 @@ function fixturePool() {
   const verifier = scryptSync(account.password, account.salt, 32);
   const query = vi.fn(async (statement, values) => {
     if (statement.includes('FROM perm_web_accounts WHERE pwa_login=$1')) {
-      return { rows: values[0] === account.login ? [{ salt: account.salt, verifier, key_digest: account.keyDigest }] : [] };
+      return { rows: values[0] === account.login ? [{ salt: account.salt, verifier, key_digest: account.keyDigest, account_id: account.id }] : [] };
     }
     if (statement.includes('SELECT account_id,login') && values[0] === account.keyDigest) {
-      return { rows: [{ account_id: 'account-1', login: account.login }] };
+      return { rows: [{ account_id: account.id, login: account.login }] };
     }
     throw new Error('Unexpected fixture query');
   });
@@ -100,5 +101,37 @@ it('does not mount account login on a non-loopback HTTP origin', async () => {
     await expect(app.ready()).rejects.toThrow('canonical HTTPS origin or loopback HTTP origin');
   } finally {
     await app.close();
+  }
+});
+
+it('binds Editor retry to the account that opened the page', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'flowdoc-editor-session-'));
+  const editor = join(root, 'phase1-editor.html');
+  const app = Fastify();
+  try {
+    await writeFile(editor, '<html><head></head><body></body></html>');
+    app.register(registerWorkspaceBrowser, { pool: fixturePool(), origin, webRoot: root, editorDist: root });
+    const login = { method: 'POST', url: '/login', payload: { login: account.login, password: account.password } };
+    const expected = { 'x-flowdoc-editor-account': account.id };
+    const changed = { 'x-flowdoc-editor-account': '33ef87fb-b941-4fb3-aaca-ad175f92adf2' };
+    const wrong = await app.inject({ ...login, headers: { host, origin, ...changed } });
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.headers).not.toHaveProperty('set-cookie');
+    const accepted = await app.inject({ ...login, headers: { host, origin, ...expected } });
+    expect(accepted.statusCode).toBe(204);
+    const cookie = accepted.headers['set-cookie'].split(';', 1)[0];
+    const page = await app.inject({ url: '/phase1-editor.html?new=1', headers: { host, cookie } });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('name="flowdoc-editor-account" content="' + account.id + '"');
+    expect(page.body).toContain('name="flowdoc-editor-login" content="' + account.login + '"');
+    const routes = ['/api/editor-phase1/drafts/draft/structure', '/api/companies/space/drafts/draft/structure'];
+    for (const url of routes) {
+      const denied = await app.inject({ method: 'PUT', url, payload: {}, headers: { host, origin, cookie, ...changed } });
+      expect(denied.statusCode).toBe(401);
+    }
+  } finally {
+    await app.close();
+    await unlink(editor).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rmdir(root);
   }
 });

@@ -119,10 +119,12 @@ export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, edi
     pendingLogins++;
     try {
       const { rows: [account] } = await pool.query(
-        'SELECT pwa_salt AS salt,pwa_verifier AS verifier,pwa_key_digest AS key_digest FROM perm_web_accounts WHERE pwa_login=$1', [login]);
+        'SELECT pwa_salt AS salt,pwa_verifier AS verifier,pwa_key_digest AS key_digest,pwa_account_id AS account_id FROM perm_web_accounts WHERE pwa_login=$1', [login]);
       const proof = await derive(password, account?.salt ?? 'unavailable-account', 32);
       const verifier = account?.verifier;
-      if (!Buffer.isBuffer(verifier) || verifier.length !== proof.length || !timingSafeEqual(verifier, proof)) {
+      const expected = request.headers['x-flowdoc-editor-account'];
+      if (!Buffer.isBuffer(verifier) || verifier.length !== proof.length || !timingSafeEqual(verifier, proof) ||
+          (expected !== undefined && expected !== account.account_id)) {
         return reply.code(401).send();
       }
       const issued = Date.now();
