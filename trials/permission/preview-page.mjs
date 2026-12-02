@@ -20,31 +20,4 @@ export function glyphPaths(draw,resources){
     proc.stdin.end(JSON.stringify(faces));
   });
 }
-export function projectOriginalPage(cache,index){
-  const {commands,images,...page}=cache.draw.pages[index];
-  const glyphs=Object.create(null);
-  const lines=commands.map(command=>{
-    const {text,bounds,fontId,fontSizePt,baselineOffsetPt,color,glyphs:run}=command;
-    const [units,paths]=cache.paths[fontId];
-    const font=cache.fonts.indexOf(fontId), scale=fontSizePt/units;
-    let advance=0;
-    const glyphUses=[];
-    for(const g of run){
-      const d=paths[g.glyphId], key='g'+font+'-'+g.glyphId;
-      if(d){glyphs[key]=d;glyphUses.push([key,bounds.xPt+advance+g.offsetXPt,bounds.yPt+baselineOffsetPt-g.offsetYPt]);}
-      advance+=g.advancePt;
-    }
-    const owner=cache.bindings?.lines.get(command);
-    let edit;
-    if(owner){
-      let x=0;
-      const clusters=run.map(g=>{
-        const cluster=[x,owner.blank?0:owner.start+g.clusterStartOffset,owner.blank?0:owner.start+g.clusterEndOffset];
-        x+=g.advancePt;return cluster;
-      });
-      edit={...owner,clusters,...cache.bindings.tab.get(owner.occurrence)};
-    }
-    return {text,...bounds,fontSizePt,baselineOffsetPt,color,scale,glyphUses,...(cache.sources?{sourceId:cache.sources[command.nodeId]?.sourceId}:{}),...(edit?{edit}:{})};
-  });
-  return {...page,sampleImages:images??[],glyphs,lines,formMarks:cache.bindings?.formMarks[index]};
-}
+export {projectTrialPage as projectOriginalPage} from './trial-preview-projection.mjs';
