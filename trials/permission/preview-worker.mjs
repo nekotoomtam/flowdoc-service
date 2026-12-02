@@ -83,9 +83,11 @@ async function render({draft,body,operation,snapshot}){
     }
   }
   const vendor=JSON.parse(await readFile(new URL('./vendor.json',import.meta.url),'utf8'));
+  const workerFonts=snapshot.legacy.length&&!snapshot.bindings.length
+    ?resources.fonts.map(({id,sha256})=>({id,sha256})):undefined;
   return {status:200,body:{pages,pageCount:pages.length,fieldPages:bindings.fieldPages,formulaResults,
     previewId:randomUUID(),revision:draft.revision,fingerprint:draft.fingerprint,engineVersion:vendor.version,
-    layoutHash,blankMarkersOmitted,renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
+    layoutHash,workerFonts,blankMarkersOmitted,renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
     assets:[...assets].map(([id,asset])=>({id,type:asset.type,bytes:asset.bytes.toString('base64')}))};
 }
 let result;
