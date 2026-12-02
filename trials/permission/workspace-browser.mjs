@@ -93,6 +93,9 @@ export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, edi
         const company = typeof request.query?.company === 'string' ? request.query.company.slice(0, 80) : '';
         return reply.header('Set-Cookie', cookie(guideCookie, encodeURIComponent(company), 300)).redirect('/');
       }
+      if (read && !paper && (pathname === '/library.html' || pathname === '/phase1-editor.html')) {
+        return reply.redirect('/?' + new URLSearchParams({ returnTo: request.url }));
+      }
       if (read && pathname.endsWith('.html')) return reply.redirect('/');
       return reply.code(401).send();
     }

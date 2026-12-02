@@ -76,8 +76,8 @@ function runRenderer(command,args,input,env){
     child.stdin.end(JSON.stringify(input));
   });
 }
-export function registerCompanyPreview(app,pool,clearSample){
-  const base='/api/companies/:company/drafts/:id',runs=new Map();
+export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
+  const companyBase='/api/companies/:company/drafts/:id',runs=new Map();
   let active=0,cacheBytes=0;
   const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
   const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
@@ -91,8 +91,13 @@ export function registerCompanyPreview(app,pool,clearSample){
     return doc;
   };
   async function permitted(req,action){
-    if(req.params.id==='unsaved')return canStart(req);
+    const {company,id}=req.params;
+    if(id==='unsaved')return company!==undefined&&canStart(req);
     if(!uuid.test(req.params.id))return false;
+    if(company===undefined){
+      const user=await personalIdentity?.(req);
+      return !!user&&(await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,id])).rowCount>0;
+    }
     try{await grant(req,action)(pool);return true;}catch(error){if(error.code==='TEMPLATE_NOT_FOUND')return false;throw error;}
   }
   function retain(req,id,action,assets){
@@ -103,20 +108,20 @@ export function registerCompanyPreview(app,pool,clearSample){
     const timer=setTimeout(()=>drop(id),lifetime);timer.unref();
     runs.set(id,{scope:scope(req),action,files,size,timer});cacheBytes+=size;
   }
-  app.get(base+'/preview-runs/:run/assets/:asset',async(req,reply)=>{
+  async function serveAsset(req,reply){
     const entry=runs.get(req.params.run),file=entry?.files.get(req.params.asset);
     if(!file||entry.scope!==scope(req)||!await permitted(req,entry.action))return reply.code(404).send();
     return reply.header('Cache-Control','no-store').type(file.type).send(file.bytes);
-  });
-  app.delete(base+'/temporary-data',async(req,reply)=>{
+  }
+  app.delete(companyBase+'/temporary-data',async(req,reply)=>{
     if(!await permitted(req,'read'))return reply.code(404).send();
     for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
     await clearSample?.(req.params.company,req.webDigest,req.params.id);
     return reply.code(204).send();
   });
-  for(const operation of ['preview','working-preview','export']){
+  function renderRequest(operation){
     const working=operation==='working-preview',action=working?'edit':'read';
-    app.post(base+'/'+operation,{bodyLimit:8*1024*1024},async(req,reply)=>{
+    return async function handlePreview(req,reply){
       const {company,id}=req.params,body=req.body??{};
       let draft;
       if(id==='unsaved'){
@@ -125,7 +130,10 @@ export function registerCompanyPreview(app,pool,clearSample){
         draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
       }else{
         if(!uuid.test(id))return reply.code(404).send();
-        const service=createAuthoring(pool,'company:'+company+':'+req.webDigest,{imagesEnabled:false,maxOutstanding:1},grant(req,action));
+        const personal=company===undefined?await personalIdentity?.(req):undefined;
+        if(company===undefined&&!personal)return reply.code(401).send();
+        const principal=personal?.principal??'company:'+company+':'+req.webDigest;
+        const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
         const result=await service.get(id);
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
@@ -167,6 +175,12 @@ export function registerCompanyPreview(app,pool,clearSample){
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
       finally{active--;}
-    });
+    };
   }
+  function registerPreviewRoutes(base,operations){
+    app.get(base+'/preview-runs/:run/assets/:asset',serveAsset);
+    for(const operation of operations)app.post(base+'/'+operation,{bodyLimit:8*1024*1024},renderRequest(operation));
+  }
+  registerPreviewRoutes(companyBase,['preview','working-preview','export']);
+  if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
 }

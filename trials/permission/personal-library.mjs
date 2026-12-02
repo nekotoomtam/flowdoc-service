@@ -14,13 +14,13 @@ export async function registerLibrary(app,pool,options={}){
     const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
     return user && {accountId:user.account_id,principal:'personal:'+user.account_id,login:user.login};
   }
-  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/structure|\/access)?)?$/;
+  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
   app.addHook('preHandler',async(req,reply)=>{
     const expected=req.headers['x-flowdoc-editor-account'];
     if(expected===undefined||!editorRoute.test(req.routeOptions.url))return;
     if((await identity(req))?.accountId!==expected)return reply.code(401).send();
   });
-  registerCompanyLibrary(app,pool,options);
+  registerCompanyLibrary(app,pool,{...options,personalIdentity:identity});
   for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/permission-history.mjs','permission-history.mjs','text/javascript'],['/team-tag-removal.js','team-tag-removal.js','text/javascript'],['/app.css','app.css','text/css'],['/company-offboarding.js','company-offboarding.js','text/javascript']]){
     app.get(url,async(_,reply)=>reply.type(type).send(await readFile(join(ui,file))));
   }
@@ -45,6 +45,9 @@ export async function registerLibrary(app,pool,options={}){
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
       }
       let html=await readFile(join(dist,page),'utf8');
+      if(!req.query.company&&process.env.PERMISSION_DOCUMENT_SCOPES==='1'&&await companyPreviewReady()){
+        html=html.replace('<head>','<head><meta name="flowdoc-personal-preview" content="1">');
+      }
       if(page==='library.html'){
         html=html.replace('</body>','<script type="module" src="/guide-navigation.js"></script></body>');
         html=html.replace('<head>',`<head><meta name="flowdoc-account" content="${encodeURIComponent(user.login)}">
@@ -55,6 +58,10 @@ export async function registerLibrary(app,pool,options={}){
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
         if(req.query.view!=='paper')html=html.replace('<head>',`<head><meta name="flowdoc-editor-account" content="${encodeURIComponent(user.accountId)}"><meta name="flowdoc-editor-login" content="${encodeURIComponent(user.login)}">`);
+        if(req.query.view!=='paper'&&typeof req.query.company==='string'&&(req.query.id!==undefined||req.query.new==='1')){
+          const {rows:[space]}=await pool.query('SELECT ws_display_name FROM workspaces WHERE ws_legacy_workspace_key=$1',[req.query.company]);
+          if(space)html=html.replace('<head>',`<head><meta name="flowdoc-workspace-name" content="${encodeURIComponent(space.ws_display_name)}">`);
+        }
         if(req.query.company&&req.query.new==='1')html=html.replace('<head>','<head><meta name="flowdoc-cell-rules" content="1">');
         if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
           html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');

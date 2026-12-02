@@ -104,7 +104,7 @@ export function registerCompanyLibrary(app,pool,options={}) {
     }});
     registerCompanyReleases(app,pool);
     registerCompanyMeasurements(app,pool,importer.readSample);
-    registerCompanyPreview(app,pool,importer.clearSample);
+    registerCompanyPreview(app,pool,importer.clearSample,options.personalIdentity);
   }
   if(scopedLibrary)app.post(base+'/drafts',async(req,reply)=>{
     const company=req.params.company;

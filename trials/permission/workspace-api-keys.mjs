@@ -9,6 +9,7 @@ const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const capabilities=new Set(['list','read','versions','schema','render']);
 const documentsQuery=String.raw`
   SELECT t.tpl_id AS id,t.tpl_name AS name,latest.tv_version AS "latestVersion",
+         pin.db_version AS "pinnedVersion",
          COALESCE(pin.db_version,latest.tv_version) AS "apiVersion"
   FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
   CROSS JOIN LATERAL (
