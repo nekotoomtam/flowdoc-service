@@ -22,8 +22,10 @@ not migrations committed by earlier runs. Restore a matched backup/image/config 
 namespace, never with old binaries against an upgraded DB. The Oracle-tested
 512MiB worker guarantee requires a separately prepared host broker/cgroup
 deployment and required isolation mode; existing Compose does not provision it.
-FlowDocMake remains a separately tested private candidate, not a released or
-installed client. Git snapshot/tag publication does not perform deployment.
+For an existing migration-031 installation, follow the
+[0.6.1 upgrade and rollback checklist](docs/usage.md#อัปเกรดจาก-migration-031-เป็น-055).
+Use the matching Model 20 FlowDocMake profile documented in Project Control.
+Git publication and runtime installation are separate steps.
 
 ## Service 0.6.1 and Core 0.6.1
 
