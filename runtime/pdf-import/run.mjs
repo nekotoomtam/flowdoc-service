@@ -12,6 +12,9 @@ const usage = `PDF Import operator tool
 
 Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 30).
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
+Image-only pages use OpenCV and Tesseract during prepare when available.
+Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
+to select installed languages (default eng, for example tha+eng).
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
 Generate sends only the selected pages to OpenAI. Configure OPENAI_API_KEY and PDF_IMPORT_MODEL.
 Submit uses AUTHORING_URL and AUTHORING_TOKEN for FlowDoc Service and queues a draft preview.
@@ -50,7 +53,10 @@ async function main(){
     });
     if(result.error||result.status!==0)throw new Error('PDF preparation failed');
     const metadata=await json(join(out,'prepared.json'));
-    console.log(JSON.stringify({sourcePageCount:metadata.sourcePageCount,selectedPages:metadata.selectedPages,assets:metadata.assets.length}));
+    const summary={sourcePageCount:metadata.sourcePageCount,selectedPages:metadata.selectedPages,assets:metadata.assets.length};
+    const scans=metadata.evidence.scanLayouts;
+    if(scans)summary.scans={layouts:scans.groups.length,pagesRead:scans.occurrences.length,unreadPages:scans.unreadPages};
+    console.log(JSON.stringify(summary));
     return;
   }
   if(args.length||!['generate','submit'].includes(command))throw new Error(usage);

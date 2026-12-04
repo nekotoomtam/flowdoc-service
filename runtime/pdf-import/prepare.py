@@ -2,6 +2,7 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -136,6 +137,39 @@ def source_outlines(page, observations, assets, original_page):
     return report
 
 
+def scan_image_page(page, text, native_page):
+    area = page.width * page.height
+    for image in page.images:
+        width = max(0, min(page.width, image["x1"]) - max(0, image["x0"]))
+        height = max(0, min(page.height, image["bottom"]) - max(0, image["top"]))
+        if width * height >= .75 * area:
+            if not text:
+                return True
+            # OCR added by a scanner may be in an invisible text layer.
+            return not any(span["type"] != 3 and span.get("opacity", 1) > 0
+                           for span in native_page.get_texttrace())
+    return False
+
+
+def scan_runtime():
+    configured = os.environ.get("PDF_IMPORT_TESSERACT")
+    tesseract = shutil.which(configured or "tesseract")
+    if not tesseract and not configured and os.name == "nt":
+        installed = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Tesseract-OCR" / "tesseract.exe"
+        if installed.is_file():
+            tesseract = str(installed)
+    if not tesseract:
+        return None, "tesseract-unavailable"
+    try:
+        from scan_reader import read_scan
+    except ImportError:
+        return None, "opencv-unavailable"
+    language = os.environ.get("PDF_IMPORT_OCR_LANG", "eng").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+)*", language):
+        return None, "invalid-ocr-language"
+    return (read_scan, tesseract, language), None
+
+
 def evidence_for(selected, original_pages, assets, scratch):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
@@ -143,15 +177,29 @@ def evidence_for(selected, original_pages, assets, scratch):
     shapes = ElementTree.parse(geometry).getroot().findall("page")
     canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
     result = []
+    scans, unread = [], []
+    runtime = None
     with pdfplumber.open(selected) as pdf, pymupdf.open(selected) as native:
         for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
             text = text_observations(page)
+            native_page = native[page.page_number - 1]
+            if scan_image_page(page, text, native_page):
+                runtime = runtime if runtime is not None else scan_runtime()
+                config, unavailable = runtime
+                if unavailable:
+                    unread.append({"originalPage": original, "reason": unavailable})
+                else:
+                    read_scan, tesseract, language = config
+                    try:
+                        scans.append(read_scan(native_page, original, scratch, tesseract, language))
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        unread.append({"originalPage": original, "reason": "scan-read-failed"})
             with Image.open(raster) as bitmap:
                 rules = writing_rules(page, bitmap, assets)
             result.append({
                 "file_page": page.page_number, "originalPage": original, "page_size_pt": [page.width, page.height],
                 "typography_observations": text,
-                "table_observations": page_tables(native[page.page_number - 1]),
+                "table_observations": page_tables(native_page),
                 "vector_lines": [drawing(line) for line in page.lines],
                 "vector_rectangles": [
                     {**drawing(rect), "fill": bool(rect.get("fill")), "stroke": bool(rect.get("stroke"))}
@@ -161,7 +209,15 @@ def evidence_for(selected, original_pages, assets, scratch):
                 "source_writing_rules": rules,
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
-    return {"coordinates": "PDF points from the top left", "pages": result}
+    evidence = {"coordinates": "PDF points from the top left", "pages": result}
+    if scans or unread:
+        from scan_layout import group_scanned_pages
+        evidence["scanLayouts"] = {
+            "coordinates": "PDF points from the top left of the deskewed page",
+            **group_scanned_pages(scans),
+            "unreadPages": unread,
+        }
+    return evidence
 
 
 def writing_rules(page, bitmap, assets):
