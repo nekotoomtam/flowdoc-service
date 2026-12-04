@@ -1,6 +1,6 @@
 # FlowDoc Service
 
-Service `0.6.0` uses Core `0.6.0` from commit `b2efe07`, the source used by the browser Preview Worker.
+Service `0.6.0` pins Core `0.6.0` at `9fb7e97`, the source used by the browser Preview Worker.
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check the archive checksum in `vendor/manifest.json` when rebuilding an existing installation.
 
@@ -73,7 +73,7 @@ Build the Workspace image using the Service and Frontend checkouts for the same 
 See the matching usage guide for explicit image selection, development migration029
 (the retained v0.5.2 release used026),
 consistent DB/files backup and separately verified restore/post-install checks.
-This integration pins Core source b2efe07 with R1 prefix-fit measurement,
+This integration pins Core source 9fb7e97 for Thai wrapping and retains R1 prefix-fit measurement,
 M1 merged-label inset mapping, and native text-run coalescing within
 authored spans and unchanged XML limits; the exact archive is in manifest/lock.
 Use the matching private model20 FlowDocMake candidate profile for that archive;
@@ -413,9 +413,9 @@ ordinary operations; admins disabling triggers are outside this guarantee.
 
 ## Package boundary
 
-This candidate vendors Core 0.6.0, installed solely from `vendor/flowdoc-core-0.6.0-0d1e0a5.tgz`.
-This model20-only candidate uses `flowdoc-core-0.6.0-0d1e0a5.tgz`;
-its exact SHA256 is `fcec314b4658895fb21733a7b99da260cbb3e76541cfbbabcbf000386876ae39`.
+This candidate vendors Core 0.6.0, installed solely from `vendor/flowdoc-core-0.6.0-9fb7e97.tgz`.
+This model20-only candidate uses `flowdoc-core-0.6.0-9fb7e97.tgz`;
+its exact SHA256 is `45827a3deef28c523896e6eabbad881857b6be860ada7c840d4189958b7ef748`.
 The old SDK is retained in offline evidence/Git, not as an active runtime archive.
 Exact SHA256 and Core source commit are recorded in `vendor/manifest.json` and
 the lockfile; earlier candidate archives remain immutable. Service0.5.0 uses
