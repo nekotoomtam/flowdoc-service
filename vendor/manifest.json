@@ -1,12 +1,12 @@
 {
   "name": "@flowdoc/core",
-  "version": "0.6.0",
-  "file": "flowdoc-core-0.6.0-b2efe07.tgz",
-  "sha256": "fcec314b4658895fb21733a7b99da260cbb3e76541cfbbabcbf000386876ae39",
-  "sourceCommit": "b2efe07f9045562d078878442ceaf51b3a6b6c6a",
-  "sourceArtifact": "npm pack from compiled b2efe07; Linux native resources verified against the previous package",
+  "version": "0.6.1",
+  "file": "flowdoc-core-0.6.1-898259a.tgz",
+  "sha256": "024dd582926e35fdd3b8362c7eae81a81ded45000dc255799485c22c189ae27b",
+  "sourceCommit": "898259a50c560fed08d9d3716d2ddcff754e7570",
+  "sourceArtifact": "Compiled Core 898259a with the verified Linux native resources from the previous pin",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
-  "delivery": "Service 0.6.0 Core pin",
+  "delivery": "Service development Core pin",
   "capabilities": {
     "imageOmissions": "docx-image-omissions/1",
     "nodeModelVersions": [

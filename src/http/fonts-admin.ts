@@ -1,3 +1,4 @@
+import {fontReviewsRead} from '../fonts/column-projections.js';
 import type {FontInspector} from '../fonts/inspection.js';
 import type {FontPreflightGate} from '../fonts/preflight-gate.js';
 import {renderDocumentJob} from '../jobs/render.js';
@@ -29,13 +30,13 @@ export async function registerFontsAdmin(app:FastifyInstance,deps:{pool:Pool;roo
  app.put('/admin/fonts/releases/:id/height-profile',handler(r=>height.assign(r.params.id,r.body)));
  app.post('/admin/fonts/families',handler(r=>lib.createFamily(r.body),201));
  app.post('/admin/fonts/imports',handler(r=>lib.createImport(r.body),201));
- app.get('/admin/fonts/imports/:id',handler(async r=>({...await lib.getImport(r.params.id),audit:(await deps.pool.query(`SELECT actor,action,reason,created_at AS "createdAt",summary FROM font_audit_events WHERE summary->>'importId'=$1 AND actor=$2 ORDER BY created_at DESC LIMIT 20`,[r.params.id,deps.access.principal])).rows})));
+ app.get('/admin/fonts/imports/:id',handler(async r=>({...await lib.getImport(r.params.id),audit:(await deps.pool.query(`SELECT fae_actor AS actor,fae_action AS action,fae_reason AS reason,fae_created_at AS "createdAt",fae_summary AS summary FROM font_audit_events WHERE fae_summary->>'importId'=$1 AND fae_actor=$2 ORDER BY fae_created_at DESC LIMIT 20`,[r.params.id,deps.access.principal])).rows})));
  app.post('/admin/fonts/imports/:id/inspect',handler(r=>lib.inspectImport(r.params.id,r.body)));
  // Stream binary data straight through the existing size/hash/session guards.
  app.addContentTypeParser('application/octet-stream',(req,payload,done)=>done(null,payload));
  app.put('/admin/fonts/imports/:id/files/:key',{bodyLimit:FONT_LIMITS.fileBytes},handler(r=>lib.receive(r.params.id,r.params.key,r.body,AbortSignal.timeout(120000))));
  app.post('/admin/fonts/releases',handler(r=>lib.stageRelease(r.body),201));
- app.get('/admin/fonts/releases/:id',handler(async r=>({...await lib.getRelease(r.params.id),reviews:(await deps.pool.query('SELECT id,status,purpose,manifest_digest AS "manifestDigest",report_digest AS "reportDigest",approved_by AS "approvedBy" FROM font_reviews WHERE release_id=$1 ORDER BY created_at DESC LIMIT 20',[r.params.id])).rows,audit:(await deps.pool.query('SELECT actor,action,reason,created_at AS "createdAt",summary FROM font_audit_events WHERE release_id=$1 ORDER BY created_at DESC LIMIT 20',[r.params.id])).rows})));
+ app.get('/admin/fonts/releases/:id',handler(async r=>({...await lib.getRelease(r.params.id),reviews:(await deps.pool.query(`SELECT id,status,purpose,manifest_digest AS "manifestDigest",report_digest AS "reportDigest",approved_by AS "approvedBy" FROM ${fontReviewsRead} AS font_reviews WHERE release_id=$1 ORDER BY created_at DESC LIMIT 20`,[r.params.id])).rows,audit:(await deps.pool.query('SELECT fae_actor AS actor,fae_action AS action,fae_reason AS reason,fae_created_at AS "createdAt",fae_summary AS summary FROM font_audit_events WHERE fae_release_id=$1 ORDER BY fae_created_at DESC LIMIT 20',[r.params.id])).rows})));
  app.patch('/admin/fonts/releases/:id',handler(r=>life.editRelease(r.params.id,r.body)));
  for(const [action,method] of [['submit-review','submitReview'],['withdraw-review','withdrawReview'],['activate','activate'],['retire','retire'],['reactivation-review','reactivationReview']] as const)app.post('/admin/fonts/releases/:id/'+action,handler(r=>life[method](r.params.id,r.body)));
  app.delete('/admin/fonts/releases/:id',handler(r=>life.deleteRelease(r.params.id,r.body)));

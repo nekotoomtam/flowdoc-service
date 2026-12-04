@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 import {migrate} from '../dist/db/migrate.js';
@@ -21,12 +22,12 @@ it('saves/readbacks unresolved drafts, rejects malformed/foreign/stale atomicall
  expect(await api.save(id.templateId,{definition,expectedRevision:0,idempotencyKey:'stale'})).toMatchObject({ok:false,issues:[{code:'STALE_CURRENT'}]});expect(await counts()).toEqual(before);
  expect(ok(await api.save(id.templateId,input))).toEqual(saved);
  const preview=await api.preview(id.templateId,{expectedRevision:1,sampleRequest:{...sample,docKey:id.docKey},idempotencyKey:'blocked'});expect(preview).toMatchObject({ok:false,issues:[{code:'FONT_NOT_SELECTED'}]});
- expect((await pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe('0');
+ expect((await pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe('0');
 });
 it('grants only active exact tuples; preserves retired tuples through rename and removes them after omission',async()=>{
- const f=await stageFont(pool,root);await pool.query("UPDATE font_releases SET state='active',ever_activated_at=now() WHERE id=$1",[f.id]);
+ const f=await stageFont(pool,root);await pool.query("UPDATE font_releases SET frel_state='active',frel_ever_activated_at=now() WHERE frel_id=$1",[f.id]);
  const {id,definition}=await draft(f.fontSelection);expect(ok(await api.save(id.templateId,{definition,expectedRevision:0,idempotencyKey:'active'})).fontReadiness.status).toBe('ready');
- await pool.query("UPDATE font_releases SET state='retired' WHERE id=$1",[f.id]);
+ await pool.query("UPDATE font_releases SET frel_state='retired' WHERE frel_id=$1",[f.id]);
  expect(api).not.toHaveProperty('cloneDraft');
  expect(ok(await api.get(id.templateId)).fontReadiness.status).toBe('ready');
  const rename=structuredClone(definition);rename.styles.extra=structuredClone(Object.values(rename.styles)[0]);expect(ok(await api.save(id.templateId,{definition:rename,expectedRevision:1,idempotencyKey:'rename'})).fontReadiness.status).toBe('ready');
@@ -39,7 +40,7 @@ it('saves unknown, preparing and missing faces with issues; JSON cannot confer r
  for(const [selection,code] of [[{...f.fontSelection,releaseId:randomUUID()},'FONT_RELEASE_NOT_FOUND'],[f.fontSelection,'FONT_RELEASE_NOT_ACTIVE']]){
   const {id,definition}=await draft(selection);expect(ok(await api.save(id.templateId,{definition,expectedRevision:0,idempotencyKey:'save'})).fontReadiness).toMatchObject({status:'blocked',issues:[{code}]});
  }
- await pool.query("UPDATE font_releases SET state='active',ever_activated_at=now() WHERE id=$1",[f.id]);
+ await pool.query("UPDATE font_releases SET frel_state='active',frel_ever_activated_at=now() WHERE frel_id=$1",[f.id]);
  const {id,definition}=await draft({...f.fontSelection,style:'italic'});expect(ok(await api.save(id.templateId,{definition,expectedRevision:0,idempotencyKey:'save'})).fontReadiness).toMatchObject({status:'blocked',issues:[{code:'FONT_FACE_UNAVAILABLE'}]});
  Object.values(definition.styles)[0].font.retained=true;
  expect(await api.save(id.templateId,{definition,expectedRevision:1,idempotencyKey:'injected'})).toMatchObject({ok:false,issues:[{code:'INVALID_FONT_SELECTION'}]});
@@ -50,12 +51,12 @@ it('adds readiness without dropping existing Core data warnings',async()=>{
  const result=await api.validate({definition,sampleRequest:input});expect(result.ok).toBe(true);expect(result.warnings).toEqual([...p.warnings,...d.warnings]);
 });
 it('saves a missing asset as incomplete and blocks previews with missing provenance',async()=>{
- const f=await stageFont(pool,root);await pool.query("UPDATE font_releases SET state='active',ever_activated_at=now() WHERE id=$1",[f.id]);
+ const f=await stageFont(pool,root);await pool.query("UPDATE font_releases SET frel_state='active',frel_ever_activated_at=now() WHERE frel_id=$1",[f.id]);
  const {id,definition}=await draft(f.fontSelection);await rm(join(root,'assets',f.sha256+'.bin'));
  try{expect(ok(await api.save(id.templateId,{definition,expectedRevision:0,idempotencyKey:'missing'}))).toMatchObject({revision:1,fontReadiness:{status:'incomplete',issues:[{code:'FONT_ASSET_UNAVAILABLE'}]}});}finally{await writeFile(join(root,'assets',f.sha256+'.bin'),f.font);}
  const empty=await draft();ok(await api.save(empty.id.templateId,{definition:empty.definition,expectedRevision:0,idempotencyKey:'saved'}));
  await pool.query('ALTER TABLE font_reference_sets DISABLE TRIGGER font_refs_immutable');
- try{await pool.query('DELETE FROM font_reference_sets WHERE template_id=$1',[empty.id.templateId]);}finally{await pool.query('ALTER TABLE font_reference_sets ENABLE TRIGGER font_refs_immutable');}
+ try{await pool.query('DELETE FROM font_reference_sets WHERE frs_template_id=$1',[empty.id.templateId]);}finally{await pool.query('ALTER TABLE font_reference_sets ENABLE TRIGGER font_refs_immutable');}
  expect(ok(await api.get(empty.id.templateId)).fontReadiness.status).toBe('incomplete');
  expect(await api.preview(empty.id.templateId,{expectedRevision:1,sampleRequest:{...sample,docKey:empty.id.docKey},idempotencyKey:'restored-without-provenance'})).toMatchObject({ok:false,issues:[{code:'FONT_CHECK_UNAVAILABLE'}]});
 });

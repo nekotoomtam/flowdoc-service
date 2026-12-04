@@ -15,8 +15,8 @@ vi.mock('../dist/tasks/repository.js',async original=>({...(await original()),ta
 import {createTaskIntake} from '../dist/tasks/intake.js';
 let root,intake;
 const pool={async connect(){return{query:pool.query,release(){}};},async query(sql,args=[]){
- if(sql.startsWith('SELECT storage_held_bytes'))return {rows:[{storage_held_bytes:'16777216'}]};
- if(sql.startsWith('UPDATE tasks SET cleanup_status=')){const r=state.rows.get(args[0]);r.cleanup_status=args.length>1?args[1]:'running';}
+ if(sql.startsWith('SELECT trr_storage_held_bytes'))return {rows:[{storage_held_bytes:'16777216'}]};
+ if(sql.startsWith('UPDATE tasks SET task_cleanup_status=')){const r=state.rows.get(args[0]);r.cleanup_status=args.length>1?args[1]:'running';}
  return{rows:[],rowCount:0};
 }};
 const opening={authorization:'Bearer audit',docKey:'test',contentType:'multipart/form-data; boundary=audit'};

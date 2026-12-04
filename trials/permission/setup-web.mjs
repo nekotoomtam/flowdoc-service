@@ -1,16 +1,44 @@
 import {randomBytes,createHash,scryptSync} from 'node:crypto';
-import {writeFile,readFile} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
 import {migrate} from '../../dist/db/migrate.js';
 import {transaction} from '../../dist/db/connection.js';
+import {migrateThrough,standalonePermissionBaseline} from './migrate-staged.mjs';
+
+const migrations=new URL('../../migrations/',import.meta.url);
+const lastLegacyMigration='031_document_baselines.sql';
+const personal=process.env.PERMISSION_PERSONAL_LIBRARY==='1';
+const impact=process.env.PERMISSION_IMPACT_DEMO==='1';
+
+function checkMigration(result){
+  if(!result.ok) throw Error('Permission lab migration failed: '+result.issues[0]?.message);
+}
+
+async function loadPersonalWorkspaceFixtures(c){
+  for(const name of [
+    'document-scopes','document-trash','create-scopes','draft-version-scopes',
+    'publish-scopes','guide','review-policy','independent-review',
+    'legacy-review-boundaries','permission-audit'
+  ]){
+    await c.query(await readFile(new URL('./'+name+'.sql',import.meta.url),'utf8'));
+  }
+  for(const name of ['api-schema-scope','api-render-scope','ezysuite-tags','workspaces','workspace-uuids']){
+    const sql=await readFile(new URL('./'+name+'.sql',import.meta.url),'utf8');
+    // Keep the standalone fixture's statements inside the setup transaction.
+    const body=/^BEGIN;\r?\n([\s\S]*)\r?\nCOMMIT;\s*$/.exec(sql)?.[1];
+    if(body===undefined) throw Error('Missing transaction wrapper for '+name);
+    await c.query(body);
+  }
+}
 
 const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL});
 try {
   const db=await pool.query('select current_database() db');
   if(db.rows[0].db!=='permission_lab') throw Error('Dedicated permission_lab required');
-  if(!(await migrate(pool)).ok) throw Error('Migration failed');
-  await transaction(pool,async c=>{
-    await c.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+  checkMigration(await migrateThrough(pool,personal?lastLegacyMigration:standalonePermissionBaseline));
+  const credentials=await transaction(pool,async c=>{
+    const schema=await readFile(new URL('./schema.sql',import.meta.url),'utf8');
+    await c.query(personal?schema:schema.replace('REFERENCES templates(id)','REFERENCES templates'));
     await c.query(`CREATE TABLE perm_web_accounts (
       login text PRIMARY KEY, salt text NOT NULL, verifier bytea NOT NULL,
       key_digest text UNIQUE NOT NULL REFERENCES perm_keys ON DELETE CASCADE);
@@ -19,13 +47,11 @@ try {
       INSERT INTO perm_tag_actions VALUES ('P','reviewer','view'),('P','reviewer','review'),('P','publisher','publish');
       INSERT INTO perm_delegations VALUES ('A','P','view'),('A','P','review'),('A','P','publish');
       INSERT INTO perm_assignable_actions VALUES ('P','Lead','A','view'),('P','Lead','A','review');`);
-    const personal=process.env.PERMISSION_PERSONAL_LIBRARY==="1";
     if(personal){
       await c.query("ALTER TABLE perm_web_accounts ADD COLUMN account_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid()");
       await c.query(await readFile(new URL('./company-spaces.sql',import.meta.url),'utf8'));
       await c.query("INSERT INTO perm_members VALUES ('P','A'),('P','B')");
     }
-    const impact=process.env.PERMISSION_IMPACT_DEMO==='1';
     if(impact) await c.query(await readFile(new URL('./impact-fixture.sql',import.meta.url),'utf8'));
     const credentials=[];
     for(const login of (personal?['A','B','May','Lead']:impact?['Owner','Lead','May']:['Lead','May'])){
@@ -43,6 +69,8 @@ try {
     }
     if(personal){
       await c.query("INSERT INTO perm_company_spaces VALUES ('A')");
+      // The impact fixture already delegates to B. Register its workspace with no new memberships.
+      if(impact) await c.query("INSERT INTO perm_company_spaces VALUES ('B')");
       await c.query(`INSERT INTO perm_company_access(company,account_id,invited_by,accepted_at,can_invite)
         SELECT 'A',account_id,account_id,now(),true FROM perm_web_accounts WHERE login='A'`);
       await c.query(await readFile(new URL('./company-owners.sql',import.meta.url),'utf8'));
@@ -52,6 +80,17 @@ try {
           FROM perm_web_accounts w CROSS JOIN perm_tags t
           WHERE w.login='A' AND t.provider='A' AND t.tag IN ('reviewer','viewer')`);
     }
-    await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
+    if(personal) await loadPersonalWorkspaceFixtures(c);
+    else {
+      // Standard Service migrations already ran before this standalone fixture was created.
+      for(const name of [
+        '038_permission_principal_columns.sql',
+        '041_permission_tag_ownership_columns.sql',
+        '042_permission_identity_columns.sql'
+      ]) await c.query(await readFile(new URL(name,migrations),'utf8'));
+    }
+    return credentials;
   });
+  if(personal) checkMigration(await migrate(pool));
+  await writeFile(process.env.TRIAL_LOGIN_FILE,credentials.join('\n'),{flag:'wx',mode:0o600});
 } finally {await pool.end();}

@@ -28,12 +28,20 @@ function evidence(id:string,e:any){
 export async function readRecoveryArtifact(path:string):Promise<any>{try{const s=await lstat(path);if(!s.isFile()||s.size>65536)throw Error();const b=await readFile(path);if(b.length>65536)throw Error();return JSON.parse(b.toString('utf8'));}catch{throw error('RECOVERY_INPUT_INVALID');}}
 async function target(c:PoolClient){const r=(await c.query("SELECT s.system_identifier::text AS cluster,(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database,current_schema() AS schema FROM pg_control_system() s")).rows[0];if(!r?.cluster||!r.database||!r.schema)throw error('RECOVERY_UNAVAILABLE');return digest(r);}
 async function snapshot(c:PoolClient,id:string){
- const row=(await c.query('SELECT to_jsonb(t) AS row FROM tasks t WHERE id=$1',[id])).rows[0]?.row;if(!row)throw error('TASK_NOT_FOUND');
- const size=(await c.query("SELECT (SELECT coalesce(sum(octet_length(to_jsonb(f)::text)),0) FROM task_findings f WHERE task_id=$1)+(SELECT coalesce(sum(octet_length(to_jsonb(e)::text)),0) FROM task_events e WHERE task_id=$1) AS bytes",[id])).rows[0].bytes;
+ const row=(await c.query('SELECT (SELECT jsonb_object_agg(substr(key,6),value) FROM jsonb_each(to_jsonb(t))) AS row FROM tasks t WHERE t.task_id=$1',[id])).rows[0]?.row;if(!row)throw error('TASK_NOT_FOUND');
+ const findingRows=`SELECT tfd_id AS id,tfd_task_id AS task_id,tfd_sequence AS sequence,tfd_code AS code,
+   tfd_section_id AS section_id,tfd_pointer AS pointer,tfd_locator_sha256 AS locator_sha256,tfd_affected_placement_count AS affected_placement_count,
+   tfd_created_at AS created_at,tfd_detail AS detail
+   FROM task_findings WHERE tfd_task_id=$1`;
+ const eventRows=`SELECT te_id AS id,te_task_id AS task_id,te_sequence AS sequence,te_event_key AS event_key,
+   te_event_type AS event_type,te_previous_state AS previous_state,te_new_state AS new_state,te_actor AS actor,
+   te_reason AS reason,te_detail AS detail,te_created_at AS created_at
+   FROM task_events WHERE te_task_id=$1`;
+ const size=(await c.query(`SELECT (SELECT coalesce(sum(octet_length(to_jsonb(f)::text)),0) FROM (${findingRows}) f)+(SELECT coalesce(sum(octet_length(to_jsonb(e)::text)),0) FROM (${eventRows}) e) AS bytes`,[id])).rows[0].bytes;
  if(Number(size)>8*1048576)return {row,limited:true};
- const findings=(await c.query('SELECT to_jsonb(f) AS value FROM task_findings f WHERE task_id=$1 ORDER BY sequence',[id])).rows.map(r=>r.value);
- const events=(await c.query('SELECT to_jsonb(e) AS value FROM task_events e WHERE task_id=$1 ORDER BY sequence',[id])).rows.map(r=>r.value);
- const reservation=(await c.query('SELECT to_jsonb(r) AS value FROM task_resource_reservations r WHERE task_id=$1',[id])).rows[0]?.value;
+ const findings=(await c.query(`SELECT to_jsonb(f) AS value FROM (${findingRows}) f ORDER BY sequence`,[id])).rows.map(r=>r.value);
+ const events=(await c.query(`SELECT to_jsonb(e) AS value FROM (${eventRows}) e ORDER BY sequence`,[id])).rows.map(r=>r.value);
+ const reservation=(await c.query('SELECT to_jsonb(r) AS value FROM (SELECT trr_task_id AS task_id,trr_storage_held_bytes AS storage_held_bytes,trr_storage_used_bytes AS storage_used_bytes,trr_queue_slot_held AS queue_slot_held,trr_policy_version AS policy_version,trr_created_at AS created_at,trr_updated_at AS updated_at,trr_released_at AS released_at FROM task_resource_reservations WHERE trr_task_id=$1) r',[id])).rows[0]?.value;
  return {row,findings,events,reservation,limited:false};
 }
 function classify(s:any):any{
@@ -77,14 +85,14 @@ export async function applyLegacyDiagnostics(pool:Pick<Pool,'connect'>,plan:any,
  if(evidence(plan.taskId,writerEvidence)!==plan.writerEvidenceDigest)throw error('RECOVERY_PLAN_MISMATCH');
  return run(pool,false,async c=>{
   if(await target(c)!==plan.databaseFingerprint)throw error('RECOVERY_TARGET_MISMATCH');
-  await c.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[plan.taskId]);
+  await c.query('SELECT task_id AS id FROM tasks WHERE task_id=$1 FOR UPDATE',[plan.taskId]);
   const s=await snapshot(c,plan.taskId),key='preparation-finding:legacy-recovery:'+plan.taskId,existing=s.events?.find((e:any)=>e.event_key===key);
   const detail={version:1,...plan.preparation,recovery:{kind:'legacy-reconstruction/1',proofDigest:plan.proofDigest,writerEvidenceDigest:plan.writerEvidenceDigest,databaseFingerprint:plan.databaseFingerprint}};
   if(existing){if(existing.event_type!=='preparation-finding'||digest(existing.detail)!==digest(detail))throw error('RECOVERY_CONFLICT');return {status:'already-applied',taskId:plan.taskId};}
   if(s.limited||digest(s)!==plan.snapshotDigest)throw error('RECOVERY_STALE_PLAN');
   const current=classify(s);if(current.decision!=='RECOVERABLE_EXACT'||digest(current.preparation)!==digest(plan.preparation))throw error('RECOVERY_PLAN_MISMATCH');
   const actor='legacy-diagnostics-cli:'+ (writerEvidence as any).operator;
-  await c.query("INSERT INTO task_events(task_id,sequence,event_key,event_type,previous_state,new_state,actor,reason,detail) SELECT $1,coalesce(max(sequence),0)+1,$2,'preparation-finding',$3,$3,$4,'Exact retained legacy finding reconstruction; no execution',$5 FROM task_events WHERE task_id=$1",[plan.taskId,key,s.row.status,actor,JSON.stringify(detail)]);
+  await c.query("INSERT INTO task_events(te_task_id,te_sequence,te_event_key,te_event_type,te_previous_state,te_new_state,te_actor,te_reason,te_detail) SELECT $1,coalesce(max(te_sequence),0)+1,$2,'preparation-finding',$3,$3,$4,'Exact retained legacy finding reconstruction; no execution',$5 FROM task_events WHERE te_task_id=$1",[plan.taskId,key,s.row.status,actor,JSON.stringify(detail)]);
   return {status:'applied',taskId:plan.taskId};
  });
 }

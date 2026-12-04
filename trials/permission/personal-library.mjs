@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
 import {ownerQuery,createGrant} from './scope-editor.mjs';
@@ -7,13 +8,19 @@ import {createAuthoring} from '../../dist/authoring/service.js';
 import {registerCompanyLibrary,documentAccess} from './company-library.mjs';
 
 export async function registerLibrary(app,pool,options={}){
-  registerCompanyLibrary(app,pool,options);
-  const dist=process.env.PERSONAL_EDITOR_DIST;
-  const ui=process.env.PERMISSION_WEB_ROOT;
+  const dist=options.editorDist??process.env.PERSONAL_EDITOR_DIST;
+  const ui=options.webRoot??process.env.PERMISSION_WEB_ROOT;
   async function identity(req){
-    const {rows:[user]}=await pool.query('SELECT account_id,login FROM perm_web_accounts WHERE key_digest=$1',[req.webDigest]);
-    return user && {principal:'personal:'+user.account_id,login:user.login};
+    const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
+    return user && {accountId:user.account_id,principal:'personal:'+user.account_id,login:user.login};
   }
+  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
+  app.addHook('preHandler',async(req,reply)=>{
+    const expected=req.headers['x-flowdoc-editor-account'];
+    if(expected===undefined||!editorRoute.test(req.routeOptions.url))return;
+    if((await identity(req))?.accountId!==expected)return reply.code(401).send();
+  });
+  registerCompanyLibrary(app,pool,{...options,personalIdentity:identity});
   for(const [url,file,type] of [['/','personal-login.html','text/html'],['/app.js','personal.js','text/javascript'],['/permission-history.mjs','permission-history.mjs','text/javascript'],['/team-tag-removal.js','team-tag-removal.js','text/javascript'],['/app.css','app.css','text/css'],['/company-offboarding.js','company-offboarding.js','text/javascript']]){
     app.get(url,async(_,reply)=>reply.type(type).send(await readFile(join(ui,file))));
   }
@@ -32,13 +39,17 @@ export async function registerLibrary(app,pool,options={}){
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
         const allowed=req.query.company!==undefined
-          ? await pool.query(`SELECT 1 FROM perm_owners WHERE template_id=$3 AND customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE po_template_id=$3 AND po_customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
             [req.webDigest,req.query.company,req.query.id])
-          : await pool.query('SELECT 1 FROM authoring_templates WHERE principal=$1 AND template_id=$2',[user.principal,req.query.id]);
+          : await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
       }
       let html=await readFile(join(dist,page),'utf8');
+      if(!req.query.company&&process.env.PERMISSION_DOCUMENT_SCOPES==='1'&&await companyPreviewReady()){
+        html=html.replace('<head>','<head><meta name="flowdoc-personal-preview" content="1">');
+      }
       if(page==='library.html'){
+        html=html.replace('</body>','<script type="module" src="/guide-navigation.js"></script></body>');
         html=html.replace('<head>',`<head><meta name="flowdoc-account" content="${encodeURIComponent(user.login)}">
           <style>html:has(#catalog-start) body>:not(#catalog-start){display:none!important}
           #catalog-start{margin:0;color:var(--ink);font:inherit}
@@ -46,6 +57,11 @@ export async function registerLibrary(app,pool,options={}){
           #catalog-start p{margin:32px}</style>`)
           .replace(/(<body\b[^>]*>)/i,'$1<div id="catalog-start" role="status"><header>FlowDoc</header><p>กำลังเปิดคลังโครงเอกสาร…</p></div>');
       }else{
+        if(req.query.view!=='paper')html=html.replace('<head>',`<head><meta name="flowdoc-editor-account" content="${encodeURIComponent(user.accountId)}"><meta name="flowdoc-editor-login" content="${encodeURIComponent(user.login)}">`);
+        if(req.query.view!=='paper'&&typeof req.query.company==='string'&&(req.query.id!==undefined||req.query.new==='1')){
+          const {rows:[space]}=await pool.query('SELECT ws_display_name FROM workspaces WHERE ws_legacy_workspace_key=$1',[req.query.company]);
+          if(space)html=html.replace('<head>',`<head><meta name="flowdoc-workspace-name" content="${encodeURIComponent(space.ws_display_name)}">`);
+        }
         if(req.query.company&&req.query.new==='1')html=html.replace('<head>','<head><meta name="flowdoc-cell-rules" content="1">');
         if(req.query.company&&req.query.new==='1'&&await companyPreviewReady()){
           html=html.replace('<head>','<head><meta name="flowdoc-working-preview" content="1">');
@@ -77,7 +93,7 @@ export async function registerLibrary(app,pool,options={}){
     try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
     catch{return reply.code(404).send();}
   });
-  for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf']){
+  for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf','flowdoc-sample.png']){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';
@@ -86,9 +102,9 @@ export async function registerLibrary(app,pool,options={}){
     : reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
   app.get(api+'/catalog',async(req,reply)=>{
     const user=await identity(req);if(!user)return reply.code(401).send();
-    const {rows}=await pool.query(`SELECT t.id AS "templateId", t.doc_key AS "docKey",t.name,NULL::text AS description,
-      c.revision,t.updated_at AS "updatedAt" FROM authoring_templates a JOIN templates t ON t.id=a.template_id
-      JOIN template_current c ON c.template_id=t.id WHERE a.principal=$1 ORDER BY t.updated_at DESC,t.id`,[user.principal]);
+    const {rows}=await pool.query(`SELECT t.tpl_id AS "templateId", t.tpl_doc_key AS "docKey",t.tpl_name AS name,NULL::text AS description,
+      c.tc_revision AS revision,t.tpl_updated_at AS "updatedAt" FROM authoring_templates a JOIN templates t ON t.tpl_id=a.at_template_id
+      JOIN template_current c ON c.tc_template_id=t.tpl_id WHERE a.at_principal=$1 ORDER BY t.tpl_updated_at DESC,t.tpl_id`,[user.principal]);
     return {items:rows};
   });
   for(const [method,path,operation] of [['POST','/drafts','createInitial'],['GET','/drafts/:id','get'],['PUT','/drafts/:id/structure','save']]){

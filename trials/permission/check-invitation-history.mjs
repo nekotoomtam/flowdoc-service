@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
@@ -10,7 +11,7 @@ try{
   const {rows:[db]}=await pool.query('SELECT current_database() AS name');
   assert.match(db.name,/^permission_audit_/);
   assert.equal(process.env.PERMISSION_DOCUMENT_SCOPES,'1');
-  const {rows}=await pool.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','May','B')");
+  const {rows}=await pool.query(`SELECT login,key_digest FROM ${permissionAccounts} WHERE login IN ('A','May','B')`);
   const keys=new Map(rows.map(r=>[r.login,r.key_digest]));
   let actor='A';
   app.addHook('onRequest',async req=>{req.webDigest=keys.get(actor);});

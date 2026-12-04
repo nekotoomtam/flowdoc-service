@@ -1,0 +1,1650 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "FlowDoc API",
+    "version": "0.1.0-trial",
+    "description": "คู่มือ API สำหรับเรียกจากระบบหลังบ้านขององค์กร ในชุดทดลอง"
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "กุญแจของระบบลูกค้า ส่งผ่าน Authorization header"
+      }
+    },
+    "schemas": {}
+  },
+  "paths": {
+    "/flowdoc/v1/context": {
+      "get": {
+        "operationId": "getIntegrationContext",
+        "summary": "ตรวจสิทธิ์ใช้แท็กของบริษัท",
+        "tags": [
+          "สิทธิ์การเชื่อมต่อ"
+        ],
+        "description": "ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้ตอนตั้งค่าการเชื่อมต่อ เพื่อยืนยันว่ากุญแจกับแท็กที่เลือกใช้ร่วมกันได้ ก่อนเริ่มค้นหาโครง",
+        "responses": {
+          "200": {
+            "description": "กุญแจใช้แท็กนี้ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจใช้แท็กนี้ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "company",
+                    "workspaceId",
+                    "tagId"
+                  ],
+                  "properties": {
+                    "workspaceId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "company": {
+                      "type": "string"
+                    },
+                    "tagId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/templates": {
+      "get": {
+        "operationId": "listTemplates",
+        "summary": "ดูรายการโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ ระบุ limit เพื่อค้นหา กรอง และอ่านทีละหน้า เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ส่ง nextCursor เป็น cursor พร้อมตัวกรองเดิมเมื่อโหลดหน้าต่อไป โหมดแบ่งหน้าอ่านข้อมูลปัจจุบัน ให้เริ่มใหม่เมื่อรายการเปลี่ยนหรือ cursor หมดอายุ",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "description": "ค้นหาชื่อหรือรหัสโครง"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "in": "query",
+            "name": "categoryId",
+            "required": false,
+            "description": "รหัสหมวด หรือ unassigned สำหรับโครงที่ยังไม่มีหมวด"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "published",
+                "changed",
+                "needsFix",
+                "draft",
+                "unknown"
+              ]
+            },
+            "in": "query",
+            "name": "status",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "updatedAt:desc",
+                "name:asc"
+              ]
+            },
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "description": "ค่าเริ่มต้น updatedAt:desc ในโหมดแบ่งหน้า"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "ระบุเพื่อเปิดโหมดแบ่งหน้า"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "description": "ค่าจาก nextCursor ส่งพร้อมตัวกรองและ limit เดิม"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้ทำหน้าตัวเลือกโครงในระบบของคุณ ผู้ใช้เห็นเฉพาะรายการที่แท็กนี้เห็นได้ แล้วนำ templateId ของใบที่เลือกไปใช้ต่อ",
+        "responses": {
+          "200": {
+            "description": "รายการโครงที่แท็กเห็นได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รายการโครงที่แท็กเห็นได้",
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "example": {
+                    "items": [
+                      {
+                        "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                        "docKey": "invoice-standard",
+                        "name": "ใบแจ้งหนี้",
+                        "canRead": true,
+                        "canViewVersions": true,
+                        "category": {
+                          "id": "billing",
+                          "name": "Billing"
+                        },
+                        "status": "changed",
+                        "updatedAt": "2026-11-29T08:31:00.000Z",
+                        "apiVersion": 1
+                      }
+                    ],
+                    "nextCursor": null
+                  },
+                  "properties": {
+                    "nextCursor": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "มีเฉพาะโหมดแบ่งหน้า null หมายถึงครบแล้ว"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "templateId",
+                          "docKey",
+                          "name",
+                          "canRead",
+                          "canViewVersions"
+                        ],
+                        "properties": {
+                          "templateId": {
+                            "type": "string"
+                          },
+                          "docKey": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "canRead": {
+                            "type": "boolean"
+                          },
+                          "canViewVersions": {
+                            "type": "boolean"
+                          },
+                          "category": {
+                            "type": "object",
+                            "nullable": true,
+                            "required": [
+                              "id",
+                              "name"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "published",
+                              "changed",
+                              "needsFix",
+                              "draft",
+                              "unknown"
+                            ]
+                          },
+                          "updatedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "apiVersion": {
+                            "type": "integer",
+                            "nullable": true,
+                            "minimum": 1,
+                            "description": "คืนเมื่อแท็กมีสิทธิ์ดูรุ่น"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "พารามิเตอร์ กุญแจสำหรับแบ่งหน้า หรือ UUID ของแท็กไม่ถูกต้อง",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "พารามิเตอร์ กุญแจสำหรับแบ่งหน้า หรือ UUID ของแท็กไม่ถูกต้อง",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_QUERY",
+                        "INVALID_CURSOR",
+                        "INVALID_TAG_HEADER"
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "CATALOG_UNAVAILABLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/template-catalog/summary": {
+      "get": {
+        "operationId": "summarizeTemplateCatalog",
+        "summary": "สรุปคลังโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากทั้งคลังที่แท็กเห็นโดยไม่ใช้คำค้น หมวด หรือสถานะที่กรองใน API รายการ โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "include",
+            "required": true,
+            "description": "ชุดสรุปคั่นด้วยจุลภาค statusCounts และ categoryCounts"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้โหลดตัวเลขการ์ดและหมวดของทั้งคลังที่แท็กมีสิทธิ์ดูรายการ ในคำขอเดียว",
+        "responses": {
+          "200": {
+            "description": "ชุดสรุปที่ขอ นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ชุดสรุปที่ขอ นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ",
+                  "example": {
+                    "asOf": "2026-11-30T09:00:00.000Z",
+                    "statusCounts": {
+                      "total": 8,
+                      "published": 4,
+                      "changed": 1,
+                      "needsFix": 1,
+                      "draft": 2,
+                      "unknown": 0
+                    },
+                    "categoryCounts": [
+                      {
+                        "categoryId": "billing",
+                        "name": "Billing",
+                        "count": 5
+                      },
+                      {
+                        "categoryId": null,
+                        "name": null,
+                        "count": 3
+                      }
+                    ]
+                  },
+                  "type": "object",
+                  "required": [
+                    "asOf"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "asOf": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "statusCounts": {
+                      "type": "object",
+                      "required": [
+                        "total",
+                        "published",
+                        "changed",
+                        "needsFix",
+                        "draft",
+                        "unknown"
+                      ],
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "published": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "changed": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "needsFix": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "draft": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "unknown": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "categoryCounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "categoryId",
+                          "name",
+                          "count"
+                        ],
+                        "properties": {
+                          "categoryId": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "พารามิเตอร์ กุญแจสำหรับแบ่งหน้า หรือ UUID ของแท็กไม่ถูกต้อง",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "พารามิเตอร์ กุญแจสำหรับแบ่งหน้า หรือ UUID ของแท็กไม่ถูกต้อง",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_QUERY",
+                        "INVALID_CURSOR",
+                        "INVALID_TAG_HEADER"
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจนี้ใช้แท็กที่ระบุไม่ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "CATALOG_UNAVAILABLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/templates/{templateId}": {
+      "get": {
+        "operationId": "getTemplate",
+        "summary": "ดูรายละเอียดโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้ยืนยันว่าเลือกเอกสารถูกใบ และตรวจเลขแก้ไขของร่างเมื่อเปิดหน้ารายละเอียด",
+        "responses": {
+          "200": {
+            "description": "รายละเอียดโครงที่เปิดอ่านได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รายละเอียดโครงที่เปิดอ่านได้",
+                  "type": "object",
+                  "required": [
+                    "templateId",
+                    "docKey",
+                    "name",
+                    "draftRevision"
+                  ],
+                  "properties": {
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "docKey": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "draftRevision": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "example": {
+                    "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                    "docKey": "delivery-note",
+                    "name": "ใบส่งของ",
+                    "draftRevision": 1
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_READ_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/templates/{templateId}/versions": {
+      "get": {
+        "operationId": "listTemplateVersions",
+        "summary": "ดูรุ่นที่เผยแพร่",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้ก่อนเปลี่ยนการเชื่อมต่อหรือไล่สาเหตุที่ไฟล์ออกมาต่างจากรุ่นล่าสุด เพื่อดูว่าบริษัทกำลังออกเอกสารด้วยรุ่นใด",
+        "responses": {
+          "200": {
+            "description": "รุ่นที่เผยแพร่และรุ่นที่ API ใช้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "รุ่นที่เผยแพร่และรุ่นที่ API ใช้",
+                  "type": "object",
+                  "required": [
+                    "templateId",
+                    "versions",
+                    "latestPublishedVersion",
+                    "pinnedVersion",
+                    "apiVersion"
+                  ],
+                  "properties": {
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "latestPublishedVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true
+                    },
+                    "pinnedVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true,
+                      "description": "รุ่นที่บริษัทปักไว้ หรือ null"
+                    },
+                    "apiVersion": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "nullable": true
+                    }
+                  },
+                  "example": {
+                    "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                    "versions": [
+                      2,
+                      1
+                    ],
+                    "latestPublishedVersion": 2,
+                    "pinnedVersion": 1,
+                    "apiVersion": 1
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_VERSIONS_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/templates/{templateId}/schema": {
+      "get": {
+        "operationId": "getTemplateInputSchema",
+        "summary": "ดูรูปแบบข้อมูลสำหรับออกเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้เมื่อระบบของคุณต้องอ่านโครงสร้างตัวแปร เช่น สร้างช่องกรอกเอง หรือเช็กว่าข้อมูลที่จับคู่ไว้ยังตรงกับรุ่นที่บริษัทเลือก",
+        "responses": {
+          "200": {
+            "description": "ช่องรับข้อมูลของรุ่นที่ใช้จริง แยกตามตำแหน่งในคำขอ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ช่องรับข้อมูลของรุ่นที่ใช้จริง แยกตามตำแหน่งในคำขอ",
+                  "type": "object",
+                  "required": [
+                    "templateId",
+                    "apiVersion",
+                    "data",
+                    "sections"
+                  ],
+                  "properties": {
+                    "templateId": {
+                      "type": "string"
+                    },
+                    "apiVersion": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "sections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "sectionKey",
+                          "data"
+                        ],
+                        "properties": {
+                          "sectionKey": {
+                            "type": "string"
+                          },
+                          "data": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "header": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "footer": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "example": {
+                    "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                    "apiVersion": 1,
+                    "data": [
+                      {
+                        "key": "customerName",
+                        "type": "string",
+                        "required": true
+                      }
+                    ],
+                    "sections": [
+                      {
+                        "sectionKey": "main",
+                        "data": []
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กไม่มีสิทธิ์ดูรูปแบบข้อมูลของใบนี้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กไม่มีสิทธิ์ดูรูปแบบข้อมูลของใบนี้",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_SCHEMA_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "NO_PUBLISHED_VERSION"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flowdoc/v1/templates/{templateId}/render": {
+      "post": {
+        "operationId": "renderTemplatePdf",
+        "summary": "ออกเอกสาร PDF",
+        "tags": [
+          "ออกเอกสาร"
+        ],
+        "description": "ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ส่ง JSON ที่มี data และ sections ของโครงและรุ่นนั้น หากมี Body จากหน้าเผยแพร่สำหรับ POST /documents ให้ใช้คู่มือของปลายทางนั้น เพราะใช้ form-data",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sections"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "sections": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "Company workspace identifier. When supplied it must match the workspace of the key."
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "templateId",
+            "required": true,
+            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "header",
+            "name": "x-flowdoc-tag",
+            "required": true,
+            "description": "UUID ของแท็กที่มอบให้กุญแจนี้"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด",
+        "responses": {
+          "200": {
+            "description": "ไฟล์ PDF พร้อมเลขรุ่นและคำเตือนจากการสร้างไฟล์",
+            "headers": {
+              "X-FlowDoc-Version": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "รุ่นที่ใช้จริง"
+              },
+              "X-FlowDoc-Warnings": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "example": 1
+                },
+                "description": "จำนวนคำเตือนทั้งหมดจากการสร้าง PDF ค่า 0 หมายถึงไม่มีคำเตือน"
+              },
+              "X-FlowDoc-Warning-Codes": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "example": "FORMAT_CONTENT_OMITTED"
+                },
+                "description": "รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส"
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ต้องส่ง UUID ของแท็กหนึ่งรายการ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_TAG_HEADER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TAG_NOT_ALLOWED",
+                        "TEMPLATE_RENDER_DENIED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ไม่พบโครงในขอบเขตของแท็ก",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่พบโครงในขอบเขตของแท็ก",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "TEMPLATE_NOT_FOUND"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ยังไม่มีรุ่นเผยแพร่",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ยังไม่มีรุ่นเผยแพร่",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "NO_PUBLISHED_VERSION"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_DOCUMENT_DATA",
+                        "IMAGE_UPLOAD_REQUIRED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RENDER_BUSY"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ไม่สามารถสร้าง PDF ได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่สามารถสร้าง PDF ได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "RENDER_UNAVAILABLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

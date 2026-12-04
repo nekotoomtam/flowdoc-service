@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import pg from 'pg';
@@ -7,11 +8,11 @@ const pool=new pg.Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_U
 const app=Fastify();
 try{
   assert.equal((await pool.query('SELECT current_database() db')).rows[0].db,'permission_may_versions');
-  const {rows:[doc]}=await pool.query(`SELECT o.template_id AS id,t.doc_key FROM perm_owners o JOIN templates t ON t.id=o.template_id
-    WHERE o.customer='A' AND o.trashed_at IS NULL AND EXISTS(SELECT FROM template_versions v WHERE v.template_id=t.id)
-    AND NOT EXISTS(SELECT FROM scope_paths sp JOIN perm_web_accounts w USING(key_digest)
-      WHERE w.login IN ('May','B') AND sp.company=o.customer AND sp.template_id=o.template_id AND sp.action='publish') LIMIT 1`);
-  const {rows}=await pool.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','May','B')");
+  const {rows:[doc]}=await pool.query(`SELECT o.po_template_id AS id,t.tpl_doc_key AS doc_key FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id
+    WHERE o.po_customer='A' AND o.po_trashed_at IS NULL AND EXISTS(SELECT FROM template_versions v WHERE v.tv_template_id=t.tpl_id)
+    AND NOT EXISTS(SELECT FROM scope_paths sp JOIN ${permissionAccounts} w ON w.key_digest=sp.sp_key_digest
+      WHERE w.login IN ('May','B') AND sp.sp_company=o.po_customer AND sp.sp_template_id=o.po_template_id AND sp.sp_action='publish') LIMIT 1`);
+  const {rows}=await pool.query(`SELECT login,key_digest FROM ${permissionAccounts} WHERE login IN ('A','May','B')`);
   const keys=new Map(rows.map(row=>[row.login,row.key_digest]));
   let login='May';
   app.addHook('onRequest',async req=>{req.webDigest=keys.get(login);});

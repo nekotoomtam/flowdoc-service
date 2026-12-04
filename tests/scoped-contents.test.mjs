@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises';
@@ -33,7 +34,7 @@ it('authors a separate whole definition via native tools, reorders/edits indepen
  for(const s of sample.sections){s.data.label='Copy'+s.data.label;s.data.parts.find(p=>p.format==='prose').data.text='Edited copied body\nรายละเอียดที่แก้เฉพาะสำเนา';}
  await tool('update_template_draft',{templateId:definition.templateId,expectedRevision:1,definition,idempotencyKey:'edit'});
  const rendered=await preview(definition.templateId,2,sample,'clone-preview');
- const pinned=(await pool.query('SELECT prepared_input,preview_definition FROM generation_jobs WHERE id=$1',[rendered.jobId])).rows[0];expect(pinned.prepared_input.schemaVersion).toBe(3);expect(pinned.preview_definition.sections.map(s=>s.id)).toEqual(definition.sections.map(s=>s.id));
+ const pinned=(await pool.query(`SELECT prepared_input,preview_definition FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[rendered.jobId])).rows[0];expect(pinned.prepared_input.schemaVersion).toBe(3);expect(pinned.preview_definition.sections.map(s=>s.id)).toEqual(definition.sections.map(s=>s.id));
  const source=await tool('get_template_draft',{templateId:t.templateId});expect(source.definition).toEqual(t);expect(source.revision).toBe(1);
  expect((await call('GET','/authoring/previews/'+original.jobId+'/pdf')).rawPayload.equals(original.bytes)).toBe(true);
  const bad=structuredClone(definition);const f=Object.values(bad.areaFormats).find(f=>f.key==='section-contents');f.fragment.nodes.toc.props.scope.kind='document';const invalid=await call('POST','/authoring/validate',{definition:bad,sampleRequest:sample});expect(invalid.statusCode,invalid.body).toBe(422);

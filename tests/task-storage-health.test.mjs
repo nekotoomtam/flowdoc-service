@@ -13,7 +13,7 @@ let intake,app,root,free,readFailure=false,runtimeReady=true;
 const identity=h=>h===auth?{ownerKey:'owner',principalId:'client',taskRead:true,docKeys:['health-fixture']}:null;
 const open=()=>intake.open({authorization:auth,docKey:'health-fixture',contentType:'multipart/form-data; boundary=health'});
 const health=()=>app.inject('/health');
-async function accounting(){return (await pool.query('SELECT * FROM task_resource_reservations ORDER BY task_id')).rows;}
+async function accounting(){return (await pool.query('SELECT trr_task_id AS task_id,trr_storage_held_bytes AS storage_held_bytes,trr_storage_used_bytes AS storage_used_bytes,trr_queue_slot_held AS queue_slot_held,trr_policy_version AS policy_version,trr_created_at AS created_at,trr_updated_at AS updated_at,trr_released_at AS released_at FROM task_resource_reservations ORDER BY trr_task_id')).rows;}
 beforeAll(async()=>{await db.setup();expect((await migrate(pool)).ok).toBe(true);const t=JSON.parse(readFileSync('examples/srs-template.json','utf8'));t.docKey=t.templateId='health-fixture';expect((await registerTemplate(pool,JSON.stringify(t))).ok).toBe(true);});
 beforeEach(async()=>{free=20_000_000_000;readFailure=false;runtimeReady=true;root=await mkdtemp(join(tmpdir(),'flowdoc-storage-health-'));intake=await createTaskIntake({pool,root,resolveCredential:identity,policy:{maxOwnerTasks:1},freeBytes:async()=>{if(readFailure)throw Error('private storage path');return free;}});app=createServer({pool,outputs:{},isReady:()=>runtimeReady&&intake.isReady(),tasks:{intake,processing:{}}});});
 afterEach(async()=>{await app?.close();await intake?.stop();await rm(root,{recursive:true,force:true});});

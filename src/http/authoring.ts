@@ -23,7 +23,7 @@ export async function registerAuthoring(app:FastifyInstance,deps:{pool:Pool;outp
   if(!deps.isReady())return reply.code(503).send(failure(new OperationError('UNAVAILABLE','service','Service unavailable')));
  });
  if(deps.uploads){const uploads=deps.uploads;
-  const owner=async(id:string)=>{if(!validJobId(id)||(await deps.pool.query('SELECT 1 FROM upload_sessions WHERE id=$1 AND authoring_principal=$2',[id,deps.access.principal])).rowCount!==1)throw new OperationError('UPLOAD_NOT_FOUND','uploadId','Upload not found');};
+  const owner=async(id:string)=>{if(!validJobId(id)||(await deps.pool.query('SELECT 1 FROM upload_sessions WHERE us_id=$1 AND us_authoring_principal=$2',[id,deps.access.principal])).rowCount!==1)throw new OperationError('UPLOAD_NOT_FOUND','uploadId','Upload not found');};
   await app.register(async routes=>registerUploads(routes,{...uploads,
    async create(input){return uploads.create(input,deps.access.principal);},
    async get(id){await owner(id);return uploads.get(id);},async finalize(id){await owner(id);return uploads.finalize(id);},async receive(id,item,input,signal){await owner(id);return uploads.receive(id,item,input,signal);}

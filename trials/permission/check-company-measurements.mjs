@@ -47,11 +47,11 @@ if(process.env.PERMISSION_MEASURE_DATABASE){
   const realPool=new Pool();
   const server=Fastify();
   try{
-    const {rows}=await realPool.query(`SELECT DISTINCT sp.company,sp.key_digest,sp.template_id
-      FROM scope_paths sp JOIN perm_owners o ON o.template_id=sp.template_id AND o.customer=sp.company
-      WHERE sp.action='read' AND o.trashed_at IS NULL AND NOT EXISTS(
-        SELECT FROM scope_paths e WHERE e.key_digest=sp.key_digest AND e.company=sp.company
-          AND e.template_id=sp.template_id AND e.action='edit')`);
+    const {rows}=await realPool.query(`SELECT DISTINCT sp.sp_company AS company,sp.sp_key_digest AS key_digest,sp.sp_template_id AS template_id
+      FROM scope_paths sp JOIN perm_owners o ON o.po_template_id=sp.sp_template_id AND o.po_customer=sp.sp_company
+      WHERE sp.sp_action='read' AND o.po_trashed_at IS NULL AND NOT EXISTS(
+        SELECT FROM scope_paths e WHERE e.sp_key_digest=sp.sp_key_digest AND e.sp_company=sp.sp_company
+          AND e.sp_template_id=sp.sp_template_id AND e.sp_action='edit')`);
     let target;
     for(const row of rows){
       const rights=await realPool.query(`SELECT ${documentAccess('edit','$3')} AS editable`,

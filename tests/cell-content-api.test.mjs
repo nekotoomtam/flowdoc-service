@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp} from 'node:fs/promises';
@@ -47,5 +48,5 @@ it('publishes model20 cell content, claims cell images, prepares them and downlo
  let view;for(let i=0;i<900;i++){view=ok((await app.inject('/jobs/'+job.jobId)).json());if(['failed','succeeded'].includes(view.status))break;await new Promise(r=>setTimeout(r,20));}
  expect(view.status,JSON.stringify(view)).toBe('succeeded');expect(view.processing).toMatchObject({stage:'complete',completed:2,total:2});expect(view.warnings.some(w=>w.code==='IMAGE_UNUSABLE')).toBe(true);
  const pdf=await app.inject(`/jobs/${job.jobId}/pdf`);expect(pdf.statusCode).toBe(200);expect(pdf.rawPayload.toString('latin1')).toContain('/Subtype /Image');
- expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[job.jobId])).rows[0].original_input).toEqual(request);
+ expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[job.jobId])).rows[0].original_input).toEqual(request);
 },60000);

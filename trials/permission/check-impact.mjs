@@ -9,9 +9,11 @@ const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL}
 const app=Fastify();
 registerRemoval(app,pool);
 try{
-  assert.equal((await pool.query('select current_database() db')).rows[0].db,'permission_lab');
+  assert.match((await pool.query('select current_database() db')).rows[0].db,/^permission_lab(?:_impact_[a-z0-9]+)?$/);
   await pool.query('CREATE TABLE templates(id text PRIMARY KEY)');
   await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+  await pool.query(await readFile(new URL('../../migrations/038_permission_principal_columns.sql',import.meta.url),'utf8'));
+  await pool.query(await readFile(new URL('../../migrations/041_permission_tag_ownership_columns.sql',import.meta.url),'utf8'));
   await pool.query(`CREATE TABLE impact_visibility(digest text REFERENCES perm_keys ON DELETE CASCADE,customer text,PRIMARY KEY(digest,customer));
     CREATE TABLE impact_history(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,changed_at timestamptz DEFAULT now(),provider text,actor text,tag text,action text,impact jsonb);
     INSERT INTO perm_members VALUES ('P','LeadA'),('P','Owner'),('P','May'),('P','Nid');
@@ -34,10 +36,12 @@ try{
   assert.equal((await call(lead,'apply')).statusCode,403);
   const full=(await call(owner,'preview')).json();
   assert.deepEqual(full.impact,[...limited.impact,{customer:'B',actor:'Nid',before:['reviewer'],after:[]}]);
-  const actual=async()=> (await pool.query(`SELECT a.customer,a.actor,g.action FROM perm_assignments a JOIN perm_tag_actions g USING(provider,tag)
-    JOIN perm_delegations d USING(provider,customer,action) GROUP BY a.customer,a.actor,g.action ORDER BY 1,2,3`)).rows;
+  const actual=async()=> (await pool.query(`SELECT a.pas_customer AS customer,a.pas_actor AS actor,g.pta_action AS action FROM perm_assignments a
+    JOIN perm_tag_actions g ON (g.pta_provider,g.pta_tag)=(a.pas_provider,a.pas_tag)
+    JOIN perm_delegations d ON (d.pd_provider,d.pd_customer,d.pd_action)=(a.pas_provider,a.pas_customer,g.pta_action)
+    GROUP BY a.pas_customer,a.pas_actor,g.pta_action ORDER BY 1,2,3`)).rows;
   assert.equal((await actual()).length,4);
-  await pool.query("DELETE FROM perm_assignments WHERE tag='backup'");
+  await pool.query("DELETE FROM perm_assignments WHERE pas_tag='backup'");
   assert.equal((await call(owner,'apply',{version:full.version})).statusCode,409);
   await pool.query("INSERT INTO perm_assignments VALUES ('P','May','A','backup')");
   assert.equal((await call(owner,'history')).json().length,0);

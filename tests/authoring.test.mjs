@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {createUploads} from '../dist/uploads/service.js';
 import {createResourceFiles} from '../dist/storage/resource-files.js';
 import {readUploadConfig} from '../dist/uploads/config.js';
@@ -33,11 +34,11 @@ it('creates a server ID before accepting a definition; no dummy current/version'
 it('saves schemas separately, preserves IDs, rejects stale or invalid update',async()=>{
  definition={...seed,templateId:id,docKey:'authoring-example'};
  const first=await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:0,definition,idempotencyKey:'save-1'});expect(first.statusCode,first.body).toBe(200);expect(first.json().value.revision).toBe(1);
- const ids=(await pool.query('SELECT id FROM variables ORDER BY id')).rows;
+ const ids=(await pool.query("SELECT id FROM (SELECT var_id AS id,var_schema_id AS schema_id,var_parent_id AS parent_id,var_key AS key,var_type_id AS type_id,var_position AS position,var_payload AS payload,var_created_at AS created_at,var_updated_at AS updated_at FROM variables) AS variables ORDER BY id")).rows;
  const invalid=structuredClone(definition);invalid.areaFormats.meeting.ownerAreaId='missing';
  expect((await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:1,definition:invalid,idempotencyKey:'invalid'})).statusCode).toBe(422);
  definition.name='Updated';const update=await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:1,definition,idempotencyKey:'save-2'});expect(update.statusCode,update.body).toBe(200);expect(update.json().value.revision).toBe(2);
- expect((await pool.query('SELECT id FROM variables ORDER BY id')).rows).toEqual(ids);
+ expect((await pool.query("SELECT id FROM (SELECT var_id AS id,var_schema_id AS schema_id,var_parent_id AS parent_id,var_key AS key,var_type_id AS type_id,var_position AS position,var_payload AS payload,var_created_at AS created_at,var_updated_at AS updated_at FROM variables) AS variables ORDER BY id")).rows).toEqual(ids);
  expect((await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:1,definition,idempotencyKey:'save-2'})).json().value.revision).toBe(2);
  expect((await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:1,definition,idempotencyKey:'stale'})).statusCode).toBe(409);
 });
@@ -50,12 +51,12 @@ it('pins preview revision without publication and hides it from public job endpo
  expect((await call('GET','/authoring/previews/'+jobId,undefined,other)).statusCode).toBe(404);
  definition.name='After preview';expect((await call('PUT',`/authoring/drafts/${id}`,{expectedRevision:2,definition,idempotencyKey:'save-3'})).statusCode).toBe(200);
  const status=await call('GET','/authoring/previews/'+jobId);expect(status.json().value).toMatchObject({revision:2,status:'queued'});
- const pinned=(await pool.query('SELECT preview_definition FROM generation_jobs WHERE id=$1',[jobId])).rows[0].preview_definition;expect(pinned.name).toBe('Updated');
+ const pinned=(await pool.query(`SELECT preview_definition FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[jobId])).rows[0].preview_definition;expect(pinned.name).toBe('Updated');
  expect((await call('POST',`/authoring/drafts/${id}/publish`,{})).statusCode).toBe(404);
 });
 
 it('renders pinned preview identically to direct rendering, permits repeat downloads, and expires output',async()=>{
- const row=(await pool.query('SELECT prepared_input,preview_definition FROM generation_jobs WHERE id=$1',[jobId])).rows[0];
+ const row=(await pool.query(`SELECT prepared_input,preview_definition FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[jobId])).rows[0];
  const direct=await renderPinnedJob(row.prepared_input,row.preview_definition);expect(direct.ok,JSON.stringify(direct)).toBe(true);
  const processor=await startProcessor({pool,files,policy:{retain:false,ttlHours:24,tempHours:24},pollMs:10});
  try{
@@ -64,7 +65,7 @@ it('renders pinned preview identically to direct rendering, permits repeat downl
   const one=await call('GET','/authoring/previews/'+jobId+'/pdf'),two=await call('GET','/authoring/previews/'+jobId+'/pdf');
   expect(one.statusCode).toBe(200);expect(two.statusCode).toBe(200);expect(one.rawPayload.equals(two.rawPayload)).toBe(true);
   expect(one.rawPayload.equals(Buffer.from(direct.value.bytes))).toBe(true);
-  await pool.query("UPDATE document_outputs SET expires_at=now()-interval '1 second' WHERE job_id=$1",[jobId]);await outputs.cleanup();
+  await pool.query("UPDATE document_outputs SET do_expires_at=now()-interval '1 second' WHERE do_job_id=$1",[jobId]);await outputs.cleanup();
   expect((await call('GET','/authoring/previews/'+jobId+'/pdf')).statusCode).toBe(410);
   expect((await call('GET','/authoring/previews/'+jobId)).json().value.outputAvailable).toBe(false);
  }finally{await processor.stop();}
@@ -87,7 +88,7 @@ it('binds uploads atomically to principal, prevents public/cross-owner access, a
  const manifest={requestKey:'image-one',items:[{key:'image',source:'upload',mediaType:'image/png',byteSize:3}]};
  const created=await call('POST','/authoring/uploads',manifest);expect(created.statusCode,created.body).toBe(201);const u=created.json().value;
  expect((await call('POST','/authoring/uploads',manifest)).json().value.uploadId).toBe(u.uploadId);
- expect((await pool.query('SELECT authoring_principal FROM upload_sessions WHERE id=$1',[u.uploadId])).rows[0].authoring_principal).toBe('owner-a');
+ expect((await pool.query('SELECT us_authoring_principal AS authoring_principal FROM upload_sessions WHERE us_id=$1',[u.uploadId])).rows[0].authoring_principal).toBe('owner-a');
  expect((await app.inject('/uploads/'+u.uploadId)).statusCode).toBe(404);
  expect((await call('GET','/authoring/uploads/'+u.uploadId,undefined,other)).statusCode).toBe(404);
  expect((await call('PUT','/authoring/uploads/'+u.uploadId+'/items/'+u.items[0].resourceId+'/base64',{data:'YWJj'})).statusCode).toBe(200);
@@ -96,7 +97,7 @@ it('binds uploads atomically to principal, prevents public/cross-owner access, a
  const foreign=await call('POST','/authoring/uploads',{...manifest,requestKey:'other'},other);
  expect((await call('POST','/authoring/drafts/'+id+'/previews',{expectedRevision:4,sampleRequest:{...sample,docKey:'authoring-example',uploadId:foreign.json().value.uploadId},idempotencyKey:'foreign'})).statusCode).toBe(404);
  const fresh=(await call('POST','/authoring/uploads',{...manifest,requestKey:'expired'})).json().value;
- await pool.query("UPDATE upload_sessions SET expires_at=now()-interval '1 second' WHERE id=$1",[fresh.uploadId]);
+ await pool.query("UPDATE upload_sessions SET us_expires_at=now()-interval '1 second' WHERE us_id=$1",[fresh.uploadId]);
  expect((await call('POST','/authoring/drafts/'+id+'/previews',{expectedRevision:4,sampleRequest:{...sample,docKey:'authoring-example',uploadId:fresh.uploadId},idempotencyKey:'expired'})).statusCode).toBe(410);
  expect((await pool.query('SELECT count(*) FROM template_versions')).rows[0].count).toBe('0');
 });

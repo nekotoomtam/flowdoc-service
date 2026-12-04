@@ -7,13 +7,13 @@ export async function fixture({launcher,holdBind,holdStop,unknown=false,pidFailu
  const root=await mkdtemp(join(tmpdir(),'p3-task-')),work=join(root,'work');await mkdir(work);const trace=[],id=randomUUID();
  const row={id,resource_policy:{stopMs:50,processMs:10000,memoryPauseBytes:1e9,memoryStopBytes:1e9,pdfBytes:52428800,docxBytes:33554432,imageBytes:52428800,findingDetails:20},normalized_file_id:'normalized',lease_token:'lease',output_format:'pdf',normalization_version:1,normalized_digest:'digest',normalization_summary:{coreVersion:'0.5.2',coreSha256:'pin'},template_pin:{fingerprint:'fingerprint'}};
  const snapshot={bindings:[]},published=[];let used=0;const query=async(sql,args)=>{
-  if(sql.includes('SELECT storage_used_bytes'))return{rows:[{storage_used_bytes:used}]};
+  if(sql.includes('SELECT trr_storage_used_bytes AS storage_used_bytes'))return{rows:[{storage_used_bytes:used}]};
   if(sql.includes("role='original_image'"))return{rows:[]};
-  if(sql.includes('SELECT storage_key FROM task_files'))return{rows:[{storage_key:'normalized'}]};
-  if(sql.includes('UPDATE tasks SET child_pid=$2')){trace.push('db-pid');if(pidFailure)throw Object.assign(Error('DB PID save failure'),{code:'DB_FAULT'});}
-  if(sql.includes('UPDATE tasks SET child_pid=NULL'))trace.push('db-clear');
-  if(sql.includes('UPDATE tasks SET generation_summary')&&summaryFailure)throw Object.assign(Error('DB result save failure'),{code:'DB_RESULT_FAULT'});
-  if(sql.includes('storage_used_bytes=storage_used_bytes+$2'))used+=args[1];
+  if(sql.includes('SELECT tf_storage_key AS storage_key FROM task_files'))return{rows:[{storage_key:'normalized'}]};
+  if(sql.includes('UPDATE tasks SET task_child_pid=$2')){trace.push('db-pid');if(pidFailure)throw Object.assign(Error('DB PID save failure'),{code:'DB_FAULT'});}
+  if(sql.includes('UPDATE tasks SET task_child_pid=NULL'))trace.push('db-clear');
+  if(sql.includes('UPDATE tasks SET task_generation_summary')&&summaryFailure)throw Object.assign(Error('DB result save failure'),{code:'DB_RESULT_FAULT'});
+  if(sql.includes('trr_storage_used_bytes=trr_storage_used_bytes+$2'))used+=args[1];
   return{rows:[],rowCount:1};
  };const pool={query,connect:async()=>({query,release(){}})};
  const files={workspace:async()=>work,path:async key=>join(root,key),async open(key){const p=join(root,key);await mkdir(dirname(p),{recursive:true});return open(p,'wx',0o600);},async publish(key){const target=key.replace(/\.part$/,'');await rename(join(root,key),join(root,target));published.push(target);return target;}};

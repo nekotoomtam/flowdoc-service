@@ -1,3 +1,4 @@
+import {fontAssetsRead} from '../dist/fonts/column-projections.js';
 import {Pool} from 'pg';
 import {readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -15,7 +16,7 @@ try{
   const inspection=await library.inspectImport(imported.id,{requestId:'persist-inspect',reason:'Isolated persistence check',expectedRevision:0}),file=inspection.files[0];
   const staged=await library.stageRelease({requestId:'persist-stage',reason:'Isolated persistence check',familyId:family.id,version:1,importId:imported.id,languageScope:['th','en'],faceBindings:[{assetId:file.assetId,sourceEvidenceId:file.sourceEvidenceId,sourceWeight:null,approvedWeight:null,style:'normal'}]});
   await library.recoverFiles();
-  const assets=(await pool.query('SELECT id,sha256,byte_length,storage_key FROM font_assets ORDER BY id')).rows;
+  const assets=(await pool.query(`SELECT id,sha256,byte_length,storage_key FROM ${fontAssetsRead} AS font_assets ORDER BY id`)).rows;
   await writeFile(root+'/proof.json',JSON.stringify({release:await library.getRelease(staged.id),assets}));
  }else if(mode==='read'){
   const saved=JSON.parse(await readFile(root+'/proof.json','utf8')),current=await library.getRelease(saved.release.id);

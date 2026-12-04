@@ -95,7 +95,7 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
           idempotencyKey:'pdf-import-'+job.id,expectedRevision:0,
           definition:{...definition,docKey:'editor-draft-'+job.id,examples:[]},
         });
-        await client.query('INSERT INTO perm_owners(template_id,customer) VALUES ($1,$2)',[value.templateId,job.company]);
+        await client.query('INSERT INTO perm_owners(po_template_id,po_customer) VALUES ($1,$2)',[value.templateId,job.company]);
         return value;
       });
       sample.importSample={...sample.importSample,docKey:saved.docKey};
@@ -142,7 +142,7 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
   app.get(sampleRoute,async(req,reply)=>{
     const {company,id}=req.params;
     if(!await owns(pool,company,req.webDigest))return reply.code(403).send({});
-    if(!(await pool.query('SELECT FROM perm_owners WHERE customer=$1 AND template_id=$2 AND trashed_at IS NULL',[company,id])).rowCount)return reply.code(404).send({});
+    if(!(await pool.query('SELECT FROM perm_owners WHERE po_customer=$1 AND po_template_id=$2 AND po_trashed_at IS NULL',[company,id])).rowCount)return reply.code(404).send({});
     return samples.get(JSON.stringify([company,req.webDigest,id]))??{};
   });
   function clearSample(company,digest,id){
@@ -151,7 +151,7 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
   async function readSample(company,digest,id){
     const sample=samples.get(JSON.stringify([company,digest,id]));
     if(!sample||!await owns(pool,company,digest))return {};
-    const live=await pool.query('SELECT FROM perm_owners WHERE customer=$1 AND template_id=$2 AND trashed_at IS NULL',[company,id]);
+    const live=await pool.query('SELECT FROM perm_owners WHERE po_customer=$1 AND po_template_id=$2 AND po_trashed_at IS NULL',[company,id]);
     return live.rowCount?sample:{};
   }
   return {available,readSample,clearSample};

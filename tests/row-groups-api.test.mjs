@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
@@ -43,15 +44,15 @@ async function waitJob(id){let view;for(let i=0;i<400;i++){view=ok((await app.in
 it('returns nested input schemas without graphs and rejects invalid nested values before enqueue',async()=>{
  const r=request(),contract=ok((await app.inject('/templates/'+r.docKey+'/contract?version=1')).json());
  expect(contract.areaFormats.meeting.inputSchema.fields.companies.items.fields.members.items.fields.photo.type).toBe('image');expect(JSON.stringify(contract)).not.toContain('rowTemplateIds');
- const count=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+ const count=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
  for(const members of [null,'wrong',[{name:123}],undefined]){const bad=request();bad.sections[0].data.content[0].data.companies[0]={name:'Company',...(members===undefined?{}:{members})};const res=await app.inject({method:'POST',url:'/jobs',payload:bad});expect(res.statusCode).toBe(422);expect(res.json().issues.some(i=>i.path.includes('companies[0].members'))).toBe(true);}
- expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(count);
+ expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(count);
 });
 it('returns an actionable client error for Core expansion limits without enqueueing',async()=>{
  const r=request();r.sections[0].data.content[0].data.companies=[{name:'Large',members:[{name:'x\n'.repeat(50001)}]}];
- const count=(await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count;
+ const count=(await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count;
  const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(422);expect(res.json().issues[0].code).toBe('EXPANSION_LIMIT');
- expect((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count).toBe(count);
+ expect((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count).toBe(count);
 });
 it('reloads nested prepared data, renders member images/links, and retains pinned published input',async()=>{
  for(const staged of [false,true]){
@@ -61,15 +62,15 @@ it('reloads nested prepared data, renders member images/links, and retains pinne
   const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(202);const id=ok(res.json()).jobId;
   const view=await waitJob(id);expect(view.status,JSON.stringify(view)).toBe('succeeded');const pdf=await app.inject('/jobs/'+id+'/pdf');expect(pdf.statusCode).toBe(200);expect(pdf.rawPayload.subarray(0,5).toString()).toBe('%PDF-');
   const bytes=pdf.rawPayload.toString('latin1');expect(bytes).toContain('/URI');if(staged)expect(bytes).toContain('/Subtype /Image');
-  expect((await db.pool.query('SELECT original_input FROM generation_jobs WHERE id=$1',[id])).rows[0].original_input).toEqual(r);
+  expect((await db.pool.query(`SELECT original_input FROM ${generationJobsRead} AS generation_jobs WHERE id=$1`,[id])).rows[0].original_input).toEqual(r);
  }
 },30000);
 it('supports empty arrays and refuses forged nested prepared values on worker reload',async()=>{
  for(const companies of [[],[{name:'Empty',members:[]}]]){const r=request();r.sections[0].data.content[0].data.companies=companies;const res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode,res.body).toBe(202);expect((await waitJob(ok(res.json()).jobId)).status).toBe('succeeded');}
  await processor.stop();processor=undefined;const r=request(),res=await app.inject({method:'POST',url:'/jobs',payload:r});expect(res.statusCode).toBe(202);const accepted=ok(res.json()).jobId;
  const path='{sections,0,data,content,entries,0,data,companies,0,members,0,name}';
- await expect(db.pool.query('UPDATE generation_jobs SET prepared_input=jsonb_set(prepared_input,$1,$2) WHERE id=$3',[path,'"FORGED"',accepted])).rejects.toBeDefined();
- const id=(await db.pool.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input,warnings_json,skipped_indices) SELECT uuidv7(),template_version_id,original_input,jsonb_set(prepared_input,$1,$2),warnings_json,skipped_indices FROM generation_jobs WHERE id=$3 RETURNING id',[path,'"FORGED"',accepted])).rows[0].id;
+ await expect(db.pool.query("UPDATE generation_jobs SET gj_prepared_input=jsonb_set(gj_prepared_input,$1,$2) WHERE gj_id=$3",[path,'"FORGED"',accepted])).rejects.toBeDefined();
+ const id=(await db.pool.query("INSERT INTO generation_jobs(gj_id,gj_template_version_id,gj_original_input,gj_prepared_input,gj_warnings_json,gj_skipped_indices) SELECT uuidv7(),gj_template_version_id,gj_original_input,jsonb_set(gj_prepared_input,$1,$2),gj_warnings_json,gj_skipped_indices FROM generation_jobs WHERE gj_id=$3 RETURNING gj_id AS id",[path,'"FORGED"',accepted])).rows[0].id;
  processor=await startProcessor({pool:db.pool,files:await createPdfFiles(join(root,'pdf')),policy:{retain:true,ttlHours:24,tempHours:24},resources:{files:await createResourceFiles(join(root,'staging')),config:readUploadConfig({})}});
  expect((await waitJob(id)).status).toBe('failed');expect((await app.inject('/jobs/'+id+'/pdf')).statusCode).not.toBe(200);
 },30000);

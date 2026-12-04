@@ -95,9 +95,9 @@ export function registerCompanyMeasurements(app,pool,readSample=async()=>({})){
     let admitted=false;
     try{
       const admission=await transaction(pool,async client=>{
-        const access=await client.query(`SELECT t.doc_key,c.revision,${documentAccess('edit','$3')} AS editable
-          FROM perm_owners o JOIN templates t ON t.id=o.template_id JOIN template_current c USING(template_id)
-          WHERE o.customer=$2 AND t.id=$3 AND o.trashed_at IS NULL AND ${documentAccess('read','$3')}
+        const access=await client.query(`SELECT t.tpl_doc_key AS doc_key,c.tc_revision AS revision,${documentAccess('edit','$3')} AS editable
+          FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id JOIN template_current c ON c.tc_template_id=o.po_template_id
+          WHERE o.po_customer=$2 AND t.tpl_id=$3 AND o.po_trashed_at IS NULL AND ${documentAccess('read','$3')}
           FOR SHARE OF o,c,t`,[req.webDigest,company,id]);
         if(!access.rowCount)return {status:404};
         const current=access.rows[0];

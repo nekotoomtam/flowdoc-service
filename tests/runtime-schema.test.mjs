@@ -9,3 +9,8 @@ it('refuses unknown future ledger entries rather than assuming compatibility',as
 it('classifies an absent migration ledger as schema required',async()=>{await expect(guard({query:async()=>{throw Object.assign(Error('synthetic absent table'),{code:'42P01'});}})).rejects.toMatchObject({code:'RUNTIME_SCHEMA_REQUIRED'});});
 it('keeps unrelated database failure distinct and redacts its details',async()=>{await expect(guard({query:async()=>{throw Object.assign(Error('postgres://private-password@private-host/private-db'),{code:'08006'});}})).rejects.toMatchObject({code:'RUNTIME_SCHEMA_UNAVAILABLE',path:'schema',message:'Runtime schema verification unavailable'});});
 it('keeps an incomplete runtime bundle distinct from a database schema refusal',async()=>{const dir=await mkdtemp(join(tmpdir(),'schema-bundle-'));try{let queried=false;await expect(guard({query:async()=>{queried=true;return{rows:[]};}},dir)).rejects.toMatchObject({code:'RUNTIME_SCHEMA_UNAVAILABLE'});expect(queried).toBe(false);}finally{await rm(dir,{recursive:true,force:true});}});
+it('recognizes the renamed migration ledger while comparing the original metadata',async()=>{
+ const queries=[];
+ await guard({query:async sql=>{queries.push(sql);return{rows:catalog()};}});
+ expect(queries).toEqual(['SELECT sm_name AS name,sm_checksum AS checksum FROM schema_migrations ORDER BY sm_name']);
+});

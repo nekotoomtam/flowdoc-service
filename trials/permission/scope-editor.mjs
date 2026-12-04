@@ -1,19 +1,43 @@
+import {createHash} from 'node:crypto';
+import {companyAccess,permissionAccounts} from './permission-identity.mjs';
 import {beginPermissionAudit,registerPermissionAudit} from './permission-audit.mjs';
 import {transaction} from '../../dist/db/connection.js';
 
 const actions=['list','read','review','edit','versions','publish'];
-export const ownerQuery=`SELECT o.account_id FROM perm_company_owners o JOIN perm_web_accounts w USING(account_id)
-  JOIN perm_company_access m USING(company,account_id) WHERE company=$1 AND key_digest=$2 AND accepted_at IS NOT NULL`;
-const stateQuery=`SELECT b.tag,b.action,s.id,s.all_docs AS "all",ARRAY(SELECT template_id FROM scope_documents
-  WHERE scope_id=s.id ORDER BY template_id) AS docs FROM scope_bindings b JOIN scope_sets s ON s.id=b.scope_id
-  WHERE b.company=$1 AND b.issuer=$1 AND ($2::text IS NULL OR b.tag=$2) ORDER BY b.tag,b.action`;
-export const createGrant=`SELECT member.account_id FROM perm_company_access member
-  JOIN perm_web_accounts account USING(account_id)
-  JOIN perm_company_member_tags assignment USING(company,account_id)
-  JOIN scope_bindings binding ON binding.company=member.company AND binding.issuer=member.company
-    AND binding.tag=assignment.tag AND binding.action='create'
+const apiActions=new Set(['list','read','edit','versions','schema','render']);
+export const ownerQuery=`SELECT o.pco_account_id AS account_id FROM perm_company_owners o JOIN ${permissionAccounts} w ON w.account_id=o.pco_account_id
+  JOIN ${companyAccess} m ON (m.company,m.account_id)=(o.pco_company,o.pco_account_id) WHERE o.pco_company=$1 AND w.key_digest=$2 AND m.accepted_at IS NOT NULL`;
+const stateQuery=`SELECT b.sb_tag AS tag,b.sb_action AS action,s.ss_id AS id,s.ss_all_docs AS "all",
+  ARRAY(SELECT sd_template_id FROM scope_documents WHERE sd_scope_id=s.ss_id ORDER BY sd_template_id) AS docs
+  FROM scope_bindings b JOIN scope_sets s ON s.ss_id=b.sb_scope_id
+  WHERE b.sb_company=$1 AND b.sb_issuer=$1 AND ($2::text IS NULL OR b.sb_tag=$2) ORDER BY b.sb_tag,b.sb_action`;
+export const createGrant=`SELECT member.account_id FROM ${companyAccess} member
+  JOIN ${permissionAccounts} account USING(account_id)
+  JOIN perm_company_member_tags assignment ON (assignment.pcmt_company,assignment.pcmt_account_id)=(member.company,member.account_id)
+  JOIN scope_bindings binding ON binding.sb_company=member.company AND binding.sb_issuer=member.company
+    AND binding.sb_tag=assignment.pcmt_tag AND binding.sb_action='create'
   WHERE member.company=$2 AND account.key_digest=$1 AND member.accepted_at IS NOT NULL`;
-const revision=rows=>rows.map(r=>r.id).join(',');
+const tagIdentity='SELECT pt_public_id AS public_id FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2';
+const revision=(tagId,rows)=>tagId?createHash('sha256').update(JSON.stringify([tagId,rows])).digest('hex'):'';
+const documentIds=ids=>Array.isArray(ids)&&ids.every(id=>typeof id==='string')&&new Set(ids).size===ids.length;
+
+export async function writeTagTransaction(pool,reply,work){
+  try{
+    const result=await transaction(pool,work);
+    return typeof result==='string'?reply.code(409).send({code:result}):reply.code(result).send();
+  }catch(error){
+    if(error.code==='40001'||error.code==='40P01')return reply.code(409).send({code:'TAG_WRITE_RETRY'});
+    throw error;
+  }
+}
+
+async function isLegacyApiTag(db,company,tag){
+  if(!tag||!(await db.query("SELECT to_regclass(format('%I.ezysuite_key_tags',current_schema())) AS relation")).rows[0].relation)return false;
+  return (await db.query(`
+    SELECT 1 FROM perm_tags t JOIN ezysuite_key_tags k
+      ON (k.ekt_company,k.ekt_tag_id)=(t.pt_provider,t.pt_public_id)
+    WHERE t.pt_provider=$1 AND t.pt_tag=$2 LIMIT 1`,[company,tag])).rowCount>0;
+}
 
 export function registerScopeEditor(app,pool,cleanName){
   registerPermissionAudit(app,pool);
@@ -21,72 +45,93 @@ export function registerScopeEditor(app,pool,cleanName){
   app.get(path,async(req,reply)=>{
     const {company}=req.params, tag=req.query.tag??'';
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
-    const {rows:docs}=await pool.query('SELECT t.id,t.name FROM templates t JOIN perm_owners o ON o.template_id=t.id WHERE o.customer=$1 AND o.trashed_at IS NULL ORDER BY t.name,t.id',[company]);
+    const tagId=tag?(await pool.query(tagIdentity,[company,tag])).rows[0]?.public_id:undefined;
+    const legacyApi=await isLegacyApiTag(pool,company,tag);
+    const {rows:docs}=await pool.query(`SELECT t.tpl_id AS id,t.tpl_name AS name,o.po_api_regrant_required AS "apiRegrantRequired"
+      FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+      WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL ORDER BY t.tpl_name,t.tpl_id`,[company]);
     const {rows}=await pool.query(stateQuery,[company,tag]);
     const references=(await pool.query(stateQuery,[company,null])).rows;
-    const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE action='create'")).rowCount>0;
-    return {actions:createAvailable?[...actions,'create']:actions,docs,rules:rows,revision:revision(rows),references};
+    const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='create'")).rowCount>0;
+    const schemaAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount>0;
+    const renderAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='render'")).rowCount>0;
+    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[]),...(renderAvailable?['render']:[])],docs,rules:rows,revision:revision(tagId,rows),references,legacyApi};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
     const {company,tag}=req.params;
-    const result=await transaction(pool,async c=>{
+    return writeTagTransaction(pool,reply,async c=>{
       if(!(await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return 403;
       const args=[company,tag];
-      if(!(await c.query('SELECT FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',args)).rowCount)return 404;
-      const shared=await c.query(`SELECT FROM scope_bindings WHERE issuer=$1 AND tag=$2 AND company<>$1
-        UNION ALL SELECT FROM perm_assignments WHERE provider=$1 AND tag=$2 AND customer<>$1`,args);
-      if(shared.rowCount)return 409;
+      if(!(await c.query('SELECT FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2 FOR UPDATE',args)).rowCount)return 404;
+      const shared=await c.query(`SELECT FROM scope_bindings WHERE sb_issuer=$1 AND sb_tag=$2 AND sb_company<>$1
+        UNION ALL SELECT FROM perm_assignments WHERE pas_provider=$1 AND pas_tag=$2 AND pas_customer<>$1`,args);
+      if(shared.rowCount)return 'TAG_IN_USE';
       const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:'tag.delete',tag,issuer:company});
-      const removed=await c.query('DELETE FROM scope_bindings WHERE issuer=$1 AND tag=$2 RETURNING scope_id',args);
+      const removed=await c.query('DELETE FROM scope_bindings WHERE sb_issuer=$1 AND sb_tag=$2 RETURNING sb_scope_id AS scope_id',args);
       for(const id of new Set(removed.rows.map(row=>row.scope_id))){
-        const inUse=await c.query('SELECT FROM scope_bindings WHERE scope_id=$1 UNION ALL SELECT FROM scope_ceilings WHERE scope_id=$1',[id]);
+        const inUse=await c.query('SELECT FROM scope_bindings WHERE sb_scope_id=$1 UNION ALL SELECT FROM scope_ceilings WHERE sc_scope_id=$1',[id]);
         if(!inUse.rowCount){
-          await c.query('DELETE FROM scope_documents WHERE scope_id=$1',[id]);
-          await c.query('DELETE FROM scope_sets WHERE id=$1',[id]);
+          await c.query('DELETE FROM scope_documents WHERE sd_scope_id=$1',[id]);
+          await c.query('DELETE FROM scope_sets WHERE ss_id=$1',[id]);
         }
       }
-      await c.query('DELETE FROM perm_tags WHERE provider=$1 AND tag=$2',args);
+      await c.query('DELETE FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2',args);
       await audit.record();
       return 204;
     });
-    return reply.code(result).send();
   });
   app.put(path,async(req,reply)=>{
-    const {company}=req.params,{name,create,revision:expected,rules}=req.body??{},tag=cleanName(name);
-    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||!(rules.length===actions.length||rules.length===actions.length+1&&rules.some(r=>r?.action==='create'))||
+    const {company}=req.params,{name,create,revision:expected,rules}=req.body??{};
+    // Edits identify an existing tag by its stored name. Only creation names a new tag.
+    const tag=create ? cleanName(name) : (typeof name==='string' ? name : '');
+    if(!tag||typeof create!=='boolean'||typeof expected!=='string'||!Array.isArray(rules)||(new Set(rules.map(r=>r?.action)).size!==rules.length||rules.some(r=>![...actions,'create','schema','render'].includes(r?.action)))||
        rules.some(r=>r?.action==='create'&&r.docs?.length)||
-       !actions.every(a=>rules.some(r=>r?.action===a))||rules.some(r=>typeof r.all!=='boolean'||!Array.isArray(r.docs)||
-       r.docs.some(id=>typeof id!=='string')||new Set(r.docs).size!==r.docs.length||(r.all&&r.docs.length)))return reply.code(400).send();
-    const result=await transaction(pool,async c=>{
+       !actions.every(a=>rules.some(r=>r?.action===a))||rules.some(r=>typeof r.all!=='boolean'||!documentIds(r.docs)||(r.all&&r.docs.length)||
+       (r.apiRestoredDocs!==undefined&&(!r.all||!apiActions.has(r.action)||!documentIds(r.apiRestoredDocs)))))return reply.code(400).send();
+    return writeTagTransaction(pool,reply,async c=>{
       const owner=await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest]);
       if(!owner.rowCount)return 403;
-      const ids=[...new Set(rules.flatMap(r=>r.docs))];
-      if((await c.query('SELECT template_id FROM perm_owners WHERE customer=$1 AND trashed_at IS NULL AND template_id=ANY($2::text[]) FOR SHARE',[company,ids])).rowCount!==ids.length)return 400;
       const args=[company,tag];
+      // Edit and delete lock the existing tag before the company audit lock.
+      const {rows:[existing]}=await c.query(tagIdentity+(create?'':' FOR UPDATE'),args);
+      if(create&&existing)return 'TAG_NAME_TAKEN';
+      if(!create&&!existing)return 404;
+      const restoredIds=new Set(rules.flatMap(r=>r.apiRestoredDocs??[]));
+      const ids=[...new Set([...rules.flatMap(r=>r.docs),...restoredIds])];
+      const docs=await c.query(`SELECT po_template_id AS id,po_api_regrant_required AS restored FROM perm_owners
+        WHERE po_customer=$1 AND po_trashed_at IS NULL AND po_template_id=ANY($2::text[])
+        ORDER BY po_template_id FOR SHARE`,[company,ids]);
+      if(docs.rowCount!==ids.length||docs.rows.some(doc=>restoredIds.has(doc.id)&&!doc.restored))return 400;
       const audit=await beginPermissionAudit(c,{company,actorDigest:req.webDigest,action:create?'tag.create':'tag.edit',tag,issuer:company});
-      if(!create&&!(await c.query('SELECT FROM perm_tags WHERE provider=$1 AND tag=$2 FOR UPDATE',args)).rowCount)return 404;
-      const {rows}=await c.query(stateQuery,args);
-      if(revision(rows)!==expected)return 409;
+      if(create&&(await c.query(tagIdentity,args)).rowCount)return 'TAG_NAME_TAKEN';
+      const rows=create?[]:(await c.query(stateQuery,args)).rows;
+      if(revision(existing?.public_id,rows)!==expected)return 'TAG_RULES_CHANGED';
+      if(restoredIds.size&&(create||!(await isLegacyApiTag(c,company,tag))))return 400;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
-      if(!rules.some(r=>r.action==='create')&&rows.some(r=>r.action==='create'))return 409;
+      if(rows.some(row=>!rules.some(rule=>rule.action===row.action)))return 'TAG_RULES_CHANGED';
+      if(rules.some(rule=>rule.action==='schema') && !(await c.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount)return 400;
+      if(rules.some(rule=>rule.action==='render') && !(await c.query("SELECT FROM scope_actions WHERE sa_action='render'")).rowCount)return 400;
       const active=rules.filter(r=>r.all||r.docs.length);
-      const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish'].includes(r.action)?r.action:'view'))];
-      if((await c.query(`SELECT FROM perm_delegations WHERE provider=$1 AND customer<>$1 AND action=ANY($3::text[])
-        AND action NOT IN(SELECT action FROM perm_tag_actions WHERE provider=$1 AND tag=$2)`,[...args,legacy])).rowCount)return 409;
+      const legacy=[...new Set(active.filter(r=>r.action!=='create').map(r=>['review','edit','publish','schema','render'].includes(r.action)?r.action:'view'))];
+      if((await c.query(`SELECT FROM perm_delegations WHERE pd_provider=$1 AND pd_customer<>$1 AND pd_action=ANY($3::text[])
+        AND pd_action NOT IN(SELECT pta_action FROM perm_tag_actions WHERE pta_provider=$1 AND pta_tag=$2)`,[...args,legacy])).rowCount)return 'TAG_SHARED_RESTRICTION';
       if(create){
-        if(!(await c.query('INSERT INTO perm_tags VALUES ($1,$2) ON CONFLICT DO NOTHING',args)).rowCount)return 409;
-        await c.query('INSERT INTO perm_company_tag_managers VALUES ($1,$3,$2)',[...args,owner.rows[0].account_id]);
+        if(!(await c.query('INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ($1,$2) ON CONFLICT DO NOTHING',args)).rowCount)return 'TAG_NAME_TAKEN';
+        await c.query('INSERT INTO perm_company_tag_managers(pctm_company,pctm_account_id,pctm_tag) VALUES ($1,$3,$2)',[...args,owner.rows[0].account_id]);
       }
-      await c.query('INSERT INTO perm_tag_actions SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING',[...args,legacy]);
-      await c.query('DELETE FROM scope_bindings WHERE company=$1 AND issuer=$1 AND tag=$2',args);
+      await c.query('INSERT INTO perm_tag_actions(pta_provider,pta_tag,pta_action) SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING',[...args,legacy]);
+      await c.query('DELETE FROM scope_bindings WHERE sb_company=$1 AND sb_issuer=$1 AND sb_tag=$2',args);
       for(const rule of active){
-        const {rows:[scope]}=await c.query('INSERT INTO scope_sets(company,all_docs) VALUES ($1,$2) RETURNING id',[company,rule.all]);
-        await c.query('INSERT INTO scope_documents SELECT $1,$2,unnest($3::text[])',[scope.id,company,rule.docs]);
-        await c.query('INSERT INTO scope_bindings VALUES ($1,$1,$2,$3,$4)',[...args,rule.action,scope.id]);
+        const {rows:[scope]}=await c.query('INSERT INTO scope_sets(ss_company,ss_all_docs) VALUES ($1,$2) RETURNING ss_id AS id',[company,rule.all]);
+        // Explicit rows on a broad rule reauthorize restored documents for the legacy API.
+        // Retain them when a client edits other actions without sending this field.
+        const prior=rows.find(row=>row.action===rule.action&&row.all);
+        const selected=rule.all?(rule.apiRestoredDocs??prior?.docs??[]):rule.docs;
+        await c.query('INSERT INTO scope_documents(sd_scope_id,sd_company,sd_template_id) SELECT $1,$2,unnest($3::text[])',[scope.id,company,selected]);
+        await c.query('INSERT INTO scope_bindings(sb_company,sb_issuer,sb_tag,sb_action,sb_scope_id) VALUES ($1,$1,$2,$3,$4)',[...args,rule.action,scope.id]);
       }
       await audit.record();
       return 204;
     });
-    return reply.code(result).send();
   });
 }

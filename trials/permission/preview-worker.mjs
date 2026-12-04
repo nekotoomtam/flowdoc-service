@@ -13,7 +13,7 @@ class InputError extends Error{
 }
 function take(result){if(!result.ok)throw new InputError(result);return result.value;}
 async function loadResources(snapshot){
-  const base=take(await loadBundledResources({pythonExecutable:'python',tempRoot:'/tmp'}));
+  const base=take(await loadBundledResources({pythonExecutable:process.env.PYTHON_EXECUTABLE??'python',tempRoot:'/tmp'}));
   for(const expected of snapshot.legacy){
     if(!base.fonts.some(f=>f.id===expected.id&&f.sha256===expected.sha256))throw new InputError({issues:[{code:'FONT_ASSET_HASH_MISMATCH',path:'font'}]});
   }
@@ -28,9 +28,9 @@ async function loadResources(snapshot){
 }
 async function render({draft,body,operation,snapshot}){
   const resourcesFor=()=>loadResources(snapshot);
-if(operation==='export'){
-    const runner=createTrialExports('/tmp',undefined,resourcesFor);
-    const result=await runner.generate(draft.templateId,body,draft);
+  if(operation==='export'){
+    const runner=createTrialExports('/tmp',()=>({ok:true,value:draft}),resourcesFor);
+    const result=await runner.generate(draft.templateId,body);
     if(result.status!==200)return result;
     const {id,size,mediaType,warningCount}=result.body;
     try{
@@ -48,16 +48,33 @@ if(operation==='export'){
   const {definition}=draft,{trial}=body;
   const template=take(validateTemplate(definition));
   const sample={docKey:draft.docKey,version:definition.version,data:trial.data,sections:trial.sections};
-  const {input,marks}=previewInput(sample,trial.blanks);
-  const prepared=take(prepareGeneration(template,input));
-  const resolved=take(composeDocument(template,prepared));
-  markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
-  const {assets,dimensions}=await trialImages(trial.images,resolved);
-  const resources=await resourcesFor(),layoutStart=performance.now();
-  const draw=take(await layoutPreview(resolved,resources,dimensions)),engineMs=performance.now()-layoutStart;
+  const resources=await resourcesFor();
+  let engineMs=0;
+  async function layout(blanks){
+    const {input,marks}=previewInput(sample,blanks);
+    const prepared=take(prepareGeneration(template,input));
+    const resolved=take(composeDocument(template,prepared));
+    markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
+    const {assets,dimensions}=await trialImages(trial.images,resolved);
+    const start=performance.now();
+    const result=await layoutPreview(resolved,resources,dimensions);
+    engineMs+=performance.now()-start;
+    return {result,prepared,resolved,assets};
+  }
+  let laidOut=await layout(trial.blanks),blankMarkersOmitted=false;
+  // A label can wrap in a fixed band even when the document's actual blank value fits.
+  if(!laidOut.result.ok&&trial.blanks?.length&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
+    const fallback=await layout([]);
+    if(fallback.result.ok){laidOut=fallback;blankMarkersOmitted=true;}
+  }
+  const {result,prepared,resolved,assets}=laidOut;
+  const draw=take(result);
   const paths=await glyphPaths(draw,resources),bindings=trialBindings(definition,resolved,sample,draw);
   const projection={draw,bindings,paths,fonts:Object.keys(paths)};
   const pages=draw.pages.map((_,index)=>projectOriginalPage(projection,index));
+  const layoutHash=createHash('sha256').update(JSON.stringify(pages)).digest('hex');
+  const sectionDefinitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
+  pages.forEach((page,index)=>{page.sectionDefinitionId=sectionDefinitions.get(draw.pages[index].sectionId);});
   const formulaResults=[];
   for(const section of definition.sections){
     const keys=Object.keys(section.inputSchema.fields).filter(key=>section.inputSchema.fields[key].formula);
@@ -66,9 +83,11 @@ if(operation==='export'){
     }
   }
   const vendor=JSON.parse(await readFile(new URL('./vendor.json',import.meta.url),'utf8'));
+  const workerFonts=snapshot.legacy.length&&!snapshot.bindings.length
+    ?resources.fonts.map(({id,sha256})=>({id,sha256})):undefined;
   return {status:200,body:{pages,pageCount:pages.length,fieldPages:bindings.fieldPages,formulaResults,
     previewId:randomUUID(),revision:draft.revision,fingerprint:draft.fingerprint,engineVersion:vendor.version,
-    layoutHash:createHash('sha256').update(JSON.stringify(pages)).digest('hex'),renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
+    layoutHash,workerFonts,blankMarkersOmitted,renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
     assets:[...assets].map(([id,asset])=>({id,type:asset.type,bytes:asset.bytes.toString('base64')}))};
 }
 let result;

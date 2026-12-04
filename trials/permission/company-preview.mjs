@@ -1,7 +1,8 @@
 import {execFile} from 'node:child_process';
+import {access,readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
 import {rendererIdentity} from '../../dist/fonts/snapshot.js';
-import {resolve,join} from 'node:path';
+import {dirname,isAbsolute,resolve,join} from 'node:path';
 import {validateTemplate} from '@flowdoc/core';
 import {readReferences,verifyReferences} from '../../dist/fonts/retention.js';
 import {resolveFontReadiness} from '../../dist/fonts/readiness.js';
@@ -15,6 +16,17 @@ const lifetime=5*60*1000;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 const inspect=promisify(execFile);
+const bundledWorker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
+let bundledProbe;
+function bundledWorkerReady(){
+  if(process.platform!=='linux'||process.arch!=='x64'||!isAbsolute(bundledWorker))return false;
+  bundledProbe??=Promise.all([
+    access(bundledWorker),
+    access(join(dirname(bundledWorker),'preview-watermark-runtime.cjs')),
+    readFile(join(dirname(bundledWorker),'vendor.json'),'utf8'),
+  ]).then(([, , manifest])=>JSON.parse(manifest).sha256===rendererIdentity.sha256).catch(()=>false);
+  return bundledProbe;
+}
 let probe;
 async function rendererImage(){
   const name=process.env.FLOWDOC_COMPANY_PREVIEW_IMAGE||'flowdoc-company-preview:local';
@@ -26,19 +38,37 @@ async function rendererImage(){
     }).catch(()=>null);
   probe={name,until:Date.now()+10000,result};return result;
 }
-export async function companyPreviewReady(){return Boolean(await rendererImage());}
+export async function companyPreviewReady(){
+  return bundledWorker?bundledWorkerReady():Boolean(await rendererImage());
+}
 async function render(input){
+  const fonts=resolve(process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets'));
+  if(bundledWorker){
+    if(!await bundledWorkerReady())throw Error('Renderer unavailable');
+    return runRenderer(process.execPath,[bundledWorker],input,{
+      PATH:process.env.PATH,
+      PYTHON_EXECUTABLE:process.env.PYTHON_EXECUTABLE,
+      FLOWDOC_PREVIEW_FONT_DIR:fonts,
+      FLOWDOC_SECTION_BACKGROUND_DIR:process.env.FLOWDOC_SECTION_BACKGROUND_DIR,
+    });
+  }
   const image=await rendererImage();
   if(!image)throw Error('Renderer unavailable');
   const args=['run','--pull=never','--rm','-i','--network=none','--read-only','--cap-drop=ALL',
     '--security-opt=no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=384m','--memory=1g','--cpus=2','--pids-limit=96'];
   if(input.snapshot.bindings.length){
-    const assets=process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets');
-    args.push('--mount','type=bind,readonly,src='+resolve(assets)+',dst=/fonts',
+    args.push('--mount','type=bind,readonly,src='+fonts+',dst=/fonts',
       '-e','FLOWDOC_PREVIEW_FONT_DIR=/fonts');
   }
+  if(process.env.FLOWDOC_SECTION_BACKGROUND_DIR){
+    args.push('--mount','type=bind,readonly,src='+resolve(process.env.FLOWDOC_SECTION_BACKGROUND_DIR)+',dst=/backgrounds',
+      '-e','FLOWDOC_SECTION_BACKGROUND_DIR=/backgrounds');
+  }
+  return runRenderer('docker',[...args,image],input);
+}
+function runRenderer(command,args,input,env){
   return new Promise((yes,no)=>{
-    const child=execFile('docker',[...args,image],{windowsHide:true,timeout:110000,maxBuffer:48*1024*1024},(error,stdout)=>{
+    const child=execFile(command,args,{env,windowsHide:true,timeout:110000,maxBuffer:48*1024*1024},(error,stdout)=>{
       if(error)return no(error);
       try{yes(JSON.parse(stdout));}catch(error){no(error);}
     });
@@ -46,23 +76,28 @@ async function render(input){
     child.stdin.end(JSON.stringify(input));
   });
 }
-export function registerCompanyPreview(app,pool,clearSample){
-  const base='/api/companies/:company/drafts/:id',runs=new Map();
+export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
+  const companyBase='/api/companies/:company/drafts/:id',runs=new Map();
   let active=0,cacheBytes=0;
   const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
   const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
   app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
   const canStart=async req=>(await pool.query(ownerQuery,[req.params.company,req.webDigest])).rowCount>0;
   const grant=(req,action)=>async client=>{
-    const {rows:[doc]}=await client.query(`SELECT t.doc_key FROM templates t JOIN perm_owners o ON o.template_id=t.id
-      WHERE o.customer=$2 AND o.trashed_at IS NULL AND t.id=$3 AND ${documentAccess(action,'$3')} FOR SHARE OF o,t`,
+    const {rows:[doc]}=await client.query(`SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+      WHERE o.po_customer=$2 AND o.po_trashed_at IS NULL AND t.tpl_id=$3 AND ${documentAccess(action,'$3')} FOR SHARE OF o,t`,
       [req.webDigest,req.params.company,req.params.id]);
     if(!doc)throw notFound();
     return doc;
   };
   async function permitted(req,action){
-    if(req.params.id==='unsaved')return canStart(req);
+    const {company,id}=req.params;
+    if(id==='unsaved')return company!==undefined&&canStart(req);
     if(!uuid.test(req.params.id))return false;
+    if(company===undefined){
+      const user=await personalIdentity?.(req);
+      return !!user&&(await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,id])).rowCount>0;
+    }
     try{await grant(req,action)(pool);return true;}catch(error){if(error.code==='TEMPLATE_NOT_FOUND')return false;throw error;}
   }
   function retain(req,id,action,assets){
@@ -73,20 +108,20 @@ export function registerCompanyPreview(app,pool,clearSample){
     const timer=setTimeout(()=>drop(id),lifetime);timer.unref();
     runs.set(id,{scope:scope(req),action,files,size,timer});cacheBytes+=size;
   }
-  app.get(base+'/preview-runs/:run/assets/:asset',async(req,reply)=>{
+  async function serveAsset(req,reply){
     const entry=runs.get(req.params.run),file=entry?.files.get(req.params.asset);
     if(!file||entry.scope!==scope(req)||!await permitted(req,entry.action))return reply.code(404).send();
     return reply.header('Cache-Control','no-store').type(file.type).send(file.bytes);
-  });
-  app.delete(base+'/temporary-data',async(req,reply)=>{
+  }
+  app.delete(companyBase+'/temporary-data',async(req,reply)=>{
     if(!await permitted(req,'read'))return reply.code(404).send();
     for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
     await clearSample?.(req.params.company,req.webDigest,req.params.id);
     return reply.code(204).send();
   });
-  for(const operation of ['preview','working-preview','export']){
+  function renderRequest(operation){
     const working=operation==='working-preview',action=working?'edit':'read';
-    app.post(base+'/'+operation,{bodyLimit:8*1024*1024},async(req,reply)=>{
+    return async function handlePreview(req,reply){
       const {company,id}=req.params,body=req.body??{};
       let draft;
       if(id==='unsaved'){
@@ -95,7 +130,10 @@ export function registerCompanyPreview(app,pool,clearSample){
         draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
       }else{
         if(!uuid.test(id))return reply.code(404).send();
-        const service=createAuthoring(pool,'company:'+company+':'+req.webDigest,{imagesEnabled:false,maxOutstanding:1},grant(req,action));
+        const personal=company===undefined?await personalIdentity?.(req):undefined;
+        if(company===undefined&&!personal)return reply.code(401).send();
+        const principal=personal?.principal??'company:'+company+':'+req.webDigest;
+        const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
         const result=await service.get(id);
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
@@ -137,6 +175,12 @@ export function registerCompanyPreview(app,pool,clearSample){
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
       finally{active--;}
-    });
+    };
   }
+  function registerPreviewRoutes(base,operations){
+    app.get(base+'/preview-runs/:run/assets/:asset',serveAsset);
+    for(const operation of operations)app.post(base+'/'+operation,{bodyLimit:8*1024*1024},renderRequest(operation));
+  }
+  registerPreviewRoutes(companyBase,['preview','working-preview','export']);
+  if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
 }

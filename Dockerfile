@@ -22,6 +22,32 @@ RUN pip install --no-cache-dir -r runtime/python/requirements.txt
 COPY --from=build /app/dist ./dist
 COPY migrations ./migrations
 COPY examples ./examples
+COPY \
+     trials/permission/company-import.mjs \
+     trials/permission/company-library.mjs \
+     trials/permission/company-measurements.mjs \
+     trials/permission/company-offboarding.mjs \
+     trials/permission/company-preview.mjs \
+     trials/permission/company-releases.mjs \
+     trials/permission/company-spaces.mjs \
+     trials/permission/document-access-summary.mjs \
+     trials/permission/document-trash.mjs \
+     trials/permission/guide.mjs \
+     trials/permission/guide-schema-example.mjs \
+     trials/permission/postman-collection.mjs \
+     trials/permission/permission-audit.mjs \
+     trials/permission/permission-identity.mjs \
+     trials/permission/personal-library.mjs \
+     trials/permission/scope-editor.mjs \
+     trials/permission/tag-management.mjs \
+     trials/permission/workspace-api-keys.mjs \
+     trials/permission/workspace-browser.mjs \
+     trials/permission/guide.css \
+     trials/permission/guide.js \
+     trials/permission/guide-schema.js \
+     trials/permission/guide-navigation.js \
+     trials/permission/ezysuite.openapi.json \
+     ./trials/permission/
 RUN ln -s /app /candidate && mkdir /app/temp /app/output /app/staging && chown -R 10001:10001 /app
 USER 10001:10001
 ENTRYPOINT ["node","dist/cli.js"]

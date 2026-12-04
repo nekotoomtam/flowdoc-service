@@ -6,8 +6,8 @@ import {inspectFont} from '../dist/fonts/inspection.js';
 import {fileURLToPath} from 'node:url';
 import {dirname,join} from 'node:path';
 export const mutation=(expectedRevision,extra={})=>({requestId:randomUUID(),reason:'Isolated lifecycle verification',expectedRevision,...extra});
-export async function stageSet(pool,root,{files=['Sarabun-Regular.ttf'],weights=[400],familyId,version=1}={}){
- const lib=await createFontLibrary({pool,root,principal:'font-test-admin'}),sha=b=>createHash('sha256').update(b).digest('hex');
+export async function stageSet(pool,root,{files=['Sarabun-Regular.ttf'],weights=[400],familyId,version=1,libraryFactory=createFontLibrary}={}){
+ const lib=await libraryFactory({pool,root,principal:'font-test-admin'}),sha=b=>createHash('sha256').update(b).digest('hex');
  const sources=files.map(f=>f.startsWith('/')?f:fileURLToPath(new URL('../node_modules/@flowdoc/core/assets/fonts/'+f,import.meta.url))),fonts=await Promise.all(sources.map(f=>readFile(f))),metadata=await Promise.all(sources.map(f=>inspectFont(f))),license=await readFile(join(dirname(sources[0]),'OFL.txt'));
  if(!familyId)familyId=(await lib.createFamily({requestId:randomUUID(),reason:'Fixture',displayName:'Review family',internalNames:[...new Set(metadata.map(m=>m.names.family))],sourceIdentity:{provider:'google-fonts',providerFamilyKey:randomUUID()}})).id;
  const declared=fonts.map((b,i)=>({clientKey:'f'+i,byteLength:b.length,sha256:sha(b)})),i=await lib.createImport({requestId:randomUUID(),reason:'Fixture',files:declared,licenseFiles:[{clientKey:'license',sha256:sha(license),byteLength:license.length}],sourceEvidence:declared.map((f,i)=>({clientKey:f.clientKey,provider:'google-fonts',locator:'https://fonts.google.com/specimen/Sarabun',retrievedAt:'2026-10-16T00:00:00.000Z',metadataHash:'b'.repeat(64),fileHashBinding:f.sha256,sourceWeight:weights[i],licenseClientKeys:['license']}))});

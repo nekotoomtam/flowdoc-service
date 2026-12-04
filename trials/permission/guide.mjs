@@ -1,0 +1,146 @@
+import {permissionAccounts} from './permission-identity.mjs';
+import {registerGuideExamples} from './guide-schema-example.mjs';
+import {readFile} from 'node:fs/promises';
+import {postmanCollection} from './postman-collection.mjs';
+import {listWorkspaces} from './company-spaces.mjs';
+const file = name => new URL(name,import.meta.url);
+const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}):'');
+
+
+function catalogWalkthrough(){
+  const examples=[
+    ['catalog-summary-request','ขอสรุปหลายชุด','/flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts'],
+    ['catalog-list-request','ค้นหาและกรองหน้าแรก','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed'],
+    ['catalog-next-request','โหลดหน้าถัดไป','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed&cursor=<nextCursor>']
+  ];
+  const requests=examples.map(([id,title,path])=>
+    '<div class="snippet"><div class="snippet-head"><strong>'+escape(title)+'</strong>'
+      +'<button type="button" class="copy" data-copy="'+id+'" aria-label="คัดลอก '+escape(title)+'">คัดลอก</button></div>'
+      +'<pre id="'+id+'">'+escape('GET '+path)+'</pre></div>').join('');
+  return '<section id="catalog" data-topic tabindex="-1"><h2>อ่านคลังโครง</h2>'
+    +'<p>ตอนเปิดคลังให้เรียก <a href="#api-summarizeTemplateCatalog">Summary</a> และ <a href="#api-listTemplates">List</a> พร้อมกัน '
+    +'ใช้กุญแจบริษัทกับ UUID ของแท็กชุดเดียวกันในทั้งสองคำขอ</p>'
+    +'<ul><li><strong>Summary</strong> ขอหลายชุดใน <code>include</code> ได้ในครั้งเดียว '
+    +'ตัวเลขนับทั้งคลังที่แท็กมีสิทธิ์เห็นและคงเดิมเมื่อค้นหาหรือกดตัวกรอง</li>'
+    +'<li><strong>List</strong> ใช้ <code>q</code>, <code>categoryId</code> และ <code>status</code> กรองรายการ '
+    +'ส่ง <code>limit</code> เพื่อเปิดโหมดโหลดทีละหน้า</li>'
+    +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมตัวกรองและลำดับเดิม '
+    +'เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li></ul>'
+    + requests + '</section>';
+}
+
+export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
+  for(const [name,type] of [['guide.css','text/css'],['guide.js','text/javascript'],['guide-schema.js','text/javascript'],['guide-navigation.js','text/javascript']]){
+    app.get('/'+name,async(_,reply)=>reply.type(type).send(await readFile(file(name))));
+  }
+  async function context(req){
+    const {items}=await listWorkspaces(pool,req.webDigest,process.env.PERMISSION_DOCUMENT_SCOPES==='1');
+    const company=req.query.company;
+    return {items,company,space:items.find(s=>company===undefined?s.kind==='personal':s.company===company)};
+  }
+  registerGuideExamples(app,pool,context);
+  const spec=()=>readFile(file('ezysuite.openapi.json'),'utf8');
+  for(const format of ['openapi','postman']) {
+    app.get('/guide/'+format+'.json',async(req,reply)=>{
+      const {space}=await context(req);
+      if(!space?.canReadGuide)return reply.code(403).send({code:'GUIDE_ACCESS_DENIED'});
+      const document={...JSON.parse(await spec()),servers:[{url:origin}]};
+      if(format==='openapi')return document;
+      reply.header('Content-Disposition','attachment; filename="FlowDoc.postman_collection.json"');
+      return postmanCollection(document);
+    });
+  }
+  app.get('/guide.html',async(req,reply)=>{
+    const {items,company,space}=await context(req);
+    const denied=!space || (space.kind==='company'&&!space.canReadGuide);
+    const label=s=>s.kind==='personal'?'พื้นที่ส่วนตัว':'บริษัท '+s.displayName;
+    const menu=items.map(s=>'<option value="'+escape(urlFor('/guide.html',s.company))+'" '+(s===space?'selected':'')+'>'+escape(label(s))+'</option>').join('');
+    const library=urlFor('/library.html',company)+(company?'&':'?')+'phase1=1';
+    const doc=space?.canReadGuide?JSON.parse(await spec()):null;
+    const operations=Object.entries(doc?.paths??{}).flatMap(([path,methods])=>Object.entries(methods).filter(([m])=>/^(get|put|post|delete|options|head|patch|trace)$/.test(m)).map(([method,op])=>({path,method:method.toUpperCase(),op})));
+    const hasCatalog=operations.some(({op})=>op.operationId==='summarizeTemplateCatalog');
+    const groups=new Map((doc?.tags??[]).map(tag=>[tag.name,[]]));
+    for(const entry of operations){
+      const category=entry.op.tags?.[0]??'ทั่วไป';
+      if(!groups.has(category))groups.set(category,[]);
+      groups.get(category).push(entry);
+    }
+    const anchor=({op,method,path})=>'api-'+(op.operationId??method+'-'+path);
+    const links=[...groups].filter(([,entries])=>entries.length).map(([category,entries])=>
+      '<small>'+escape(category)+'</small>'+entries.map(entry=>
+        '<a class="nav" href="#'+escape(encodeURIComponent(anchor(entry)))+'"><span class="method">'+escape(entry.method)+'</span>'+escape(entry.op.summary??entry.path)+'</a>').join('')
+    ).join('');
+    let body='<h1>ยังไม่มีการเชื่อมต่อ</h1><p>เมื่อพื้นที่ส่วนตัวมีการเชื่อมต่อ รายการ API จะปรากฏที่นี่</p>';
+    if(denied)body='<h1>คุณไม่มีสิทธิ์ดูคู่มือ API ในพื้นที่นี้</h1><p>ขอสิทธิ์จากผู้ดูแลบริษัท หรือเลือกพื้นที่อื่นด้านบน</p>';
+    if(doc){
+      const download='<details class="exports"><summary>ส่งออกคู่มือ</summary><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">Postman Collection</a> · <a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">OpenAPI JSON</a></details>';
+      body='<section id="intro" data-topic><h1>เชื่อมระบบกับ FlowDoc</h1><p>เก็บกุญแจบริษัทไว้ที่ระบบหลังบ้าน และส่ง UUID ของแท็กที่ได้รับอนุญาตพร้อมคำขอ</p>'
+        +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
+        +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
+        +'<h2>ตรวจการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจแท็ก</a> เมื่อเริ่มตั้งค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
+      if(hasCatalog)body+=catalogWalkthrough();
+      for(const [category,entries] of groups){
+        if(!entries.length)continue;
+        body+='<h2 class="category">'+escape(category)+'</h2>';
+        for(const entry of entries){
+        const {op,path,method}=entry;
+        const id=escape(anchor(entry)), prefix='sample-'+operations.indexOf(entry)+'-';
+        const params=[...(doc.paths[path].parameters??[]),...(op.parameters??[])];
+        const security=(op.security??doc.security??[]).flatMap(rule=>Object.keys(rule)).map(key=>doc.components?.securitySchemes?.[key]).filter(Boolean);
+        const authHeaders=security.filter(s=>s.scheme==='bearer').map(()=>'Authorization: Bearer <token>');
+        const fields=params.map(p=>'<div class="row"><code>'+escape(p.name)+'</code>'+escape(p.description??p.in)+'</div>').join('');
+        const answers=Object.entries(op.responses).map(([status,r])=>{
+          if(r.content?.['application/pdf']){
+            const responseHeaders=Object.entries(r.headers??{}).map(([name,header])=>
+              '<div class="row"><code>'+escape(name)+'</code>'+escape(header.description??'')+'</div>').join('');
+            return '<details open><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><p><code>application/pdf</code></p>'+responseHeaders+'</details>';
+          }
+          const media=r.content?.['application/json'];
+          const schema=media?.schema;
+          const sample=media?.example??schema?.example??(schema?.properties?Object.fromEntries(Object.entries(schema?.properties??{}).map(([k,p])=>[k,p.enum?.[0]??(k==='company'?company:p.format==='uuid'?'4919402a-77e1-456c-9979-36ab1bd72515':'…')])):schema);
+          return '<details '+(status.startsWith('2')?'open':'')+'><summary>'+escape(status)+'</summary><p>'+escape(r.description)+'</p><button type="button" class="copy" data-copy="'+prefix+'response-'+escape(status)+'">คัดลอกตัวอย่าง</button><pre id="'+prefix+'response-'+escape(status)+'">'+escape(JSON.stringify(sample,null,2)??Object.keys(r.content??{}).join(', '))+'</pre></details>';
+        }).join('');
+        const url = new URL(path, origin);
+        for(const p of params.filter(p=>p.in==='query' && p.required)){
+          url.searchParams.set(p.name,p.name==='include'?'statusCounts,categoryCounts':p.example??p.schema?.example??'<value>');
+        }
+        if(op.operationId==='listTemplates')url.searchParams.set('limit','25');
+        const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');
+        const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
+        const content=Object.entries(op.requestBody?.content??{})[0];
+        if(content)headers.push('Content-Type: '+content[0]);
+        const example=content?.[1]?.example??content?.[1]?.schema?.example??content?.[1]?.schema?.examples?.[0]??Object.values(content?.[1]?.examples??{})[0]?.value;
+        const json=example===undefined?null:JSON.stringify(example);
+        const quoted=json===null?null:"'"+json.replaceAll("'","'\\''")+"'";
+        const command=['curl','-X',method,JSON.stringify(requestUrl),...headers.flatMap(h=>['-H',JSON.stringify(h)]),...(content?['--data-binary',quoted??'"@request-body"']:[]),...(op.responses?.['200']?.content?.['application/pdf']?['--dump-header','document.headers','--output','document.pdf']:[])].join(' ');
+        const copy=(id,label)=>'<button type="button" class="copy" data-copy="'+prefix+id+'" aria-label="'+label+'">'+label+'</button>';
+        body+='<article data-topic tabindex="-1" id="'+id+'"><h3 class="operation-title">'+escape(op.summary??path)+'</h3><h4>ใช้ทำอะไร</h4><p>'+escape(op['x-overview'])+'</p><p>'+escape(op.description)+'</p>'
+          +(op.operationId==='getTemplateInputSchema'?'<section id="schema-builder"><h2>ตัวแปรของรุ่นที่ API ใช้</h2><label>โครงเอกสาร<select name="template"><option value="">เลือกโครงเอกสาร</option></select></label><p role="status"></p><div class="schema-result schema-table" hidden><table><thead><tr><th>ช่องข้อมูล</th><th>ชนิดค่า</th><th>ต้องส่งเมื่อไหร่</th></tr></thead><tbody></tbody></table></div></section>':'')
+          +'<div class="path"><span class="method">'+escape(method)+'</span><code id="'+prefix+'endpoint">'+escape(requestUrl)+'</code>'+copy('endpoint','คัดลอก URL')+'</div>'
+          +'<div class="cols"><section><h2>ส่งคำขอ</h2><p>คัดลอก cURL ไปวางใน Terminal หรือ Postman › Import › Raw text แล้วแทนค่าภายใน &lt; &gt; ด้วยค่าของคุณ</p>'
+          +'<div class="snippet"><div class="snippet-head"><strong>cURL</strong>'+copy('command','คัดลอก cURL')+'</div><pre id="'+prefix+'command">'+escape(command)+'</pre></div>'
+          +'<h2>ข้อมูลที่ต้องส่ง</h2>'+authHeaders.map(()=>'<div class="row"><code>Authorization</code>ใส่ Bearer ตามด้วยกุญแจของระบบลูกค้าที่ผู้ดูแลออกให้</div>').join('')+fields
+          +(json?'<div class="snippet"><div class="snippet-head"><strong>Body · JSON</strong>'+copy('body','คัดลอก Body')+'</div><pre id="'+prefix+'body">'+escape(JSON.stringify(example,null,2))+'</pre></div>':content?'<p>ใส่ข้อมูลคำขอในไฟล์ request-body ตามชนิด '+escape(content[0])+'</p>':'')
+          +'</section><section class="panel"><h2>ตัวอย่างคำตอบ</h2>'+answers+'</section></div></article>';
+        }
+
+      }
+      body+=download;
+    }
+    const {rows:[user]}=await pool.query(`SELECT login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
+    if(!user)return reply.code(401).send();
+    const themeMeta=sharedTheme?'<meta name="flowdoc-account" content="'+escape(encodeURIComponent(user.login))+'">':'';
+    const themeStyles=sharedTheme?'<link rel="stylesheet" href="/ui-colors.css">':'';
+    const themeScript=sharedTheme?'<script type="module" src="/assets/flowdoc-ui-theme.js"></script>':'';
+    return reply.code(denied?403:200).type('text/html; charset=utf-8').send(
+      '<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      +'<title>คู่มือ API · FlowDoc</title>'+themeMeta+themeStyles+'<link rel="stylesheet" href="/guide.css">'+themeScript
+      +'<header><strong>FlowDoc</strong><select aria-label="เลือกพื้นที่">'+(!space?'<option selected disabled>เลือกพื้นที่</option>':'')+menu+'</select><small>บัญชี '+escape(user.login)+'</small></header>'
+      +'<div class="shell"><div style="display:contents"><button class="mobile" aria-expanded="false" aria-controls="navigation">☰ สารบัญ API</button><aside class="closed" id="navigation"><b>คู่มือ API</b>'
+      +(doc?'<a class="nav" href="#intro">เริ่มต้นเชื่อมต่อ</a>'+(hasCatalog?'<a class="nav" href="#catalog">อ่านคลังโครง</a>':'')+links:'')
+      +'<hr><a class="link" href="'+escape(space?library:'/library.html?phase1=1')+'">กลับคลังโครงเอกสาร</a></aside></div>'
+      +'<main><small>'+escape(space?label(space):'พื้นที่ทำงาน')+' / คู่มือ API</small>'+body+'</main></div>'
+      +'<script defer src="/guide.js"></script><script defer src="/guide-schema.js"></script></html>');
+  });
+}

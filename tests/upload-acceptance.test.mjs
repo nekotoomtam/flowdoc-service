@@ -1,4 +1,4 @@
-import {migrateThrough028} from './helpers/historical-service.mjs';
+import {legacyModule,migrateThrough028} from './helpers/historical-service.mjs';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {mkdtemp,copyFile,readdir,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -13,7 +13,7 @@ import {readUploadConfig} from '../dist/uploads/config.js';
 import {loadTemplate} from '../dist/templates/registry.js';
 import {validateTemplate} from '@flowdoc/core';
 const db=isolatedDatabase();let files,time=Date.now();
-beforeAll(async()=>{await db.setup();expect((await migrateThrough028(db.pool)).ok).toBe(true);files=await createResourceFiles(await mkdtemp(join(tmpdir(),'upload-acceptance-')));});
+beforeAll(async()=>{await db.setup();expect((await migrate(db.pool)).ok).toBe(true);files=await createResourceFiles(await mkdtemp(join(tmpdir(),'upload-acceptance-')));});
 afterAll(()=>db.close());
 const manifest=()=>({requestKey:randomUUID(),items:[{key:'a',source:'upload',mediaType:'image/png',byteSize:3}]});
 const make=(extra={})=>createUploads({pool:db.pool,files,config:readUploadConfig({}),clock:()=>time,...extra});
@@ -22,7 +22,7 @@ it('ENOSPC rejects the receipt and permits retry without releasing set reservati
  const u=make({files:{...files,receive:async()=>{throw Object.assign(Error('disk full'),{code:'ENOSPC'});}}});
  const s=await u.create(manifest());await expect(u.receive(s.uploadId,s.items[0].resourceId,bytes())).rejects.toMatchObject({code:'ENOSPC'});
  expect((await u.get(s.uploadId)).items[0].status).toBe('incomplete');expect(await files.names()).toEqual([]);
- expect(Number((await db.pool.query('SELECT reserved_bytes FROM upload_sessions WHERE id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(3);
+ expect(Number((await db.pool.query('SELECT us_reserved_bytes AS reserved_bytes FROM upload_sessions WHERE us_id=$1',[s.uploadId])).rows[0].reserved_bytes)).toBe(3);
  expect((await make().receive(s.uploadId,s.items[0].resourceId,bytes())).received).toBe(1);
 });
 for(const committed of [false,true])it('reconciles receipt transaction '+(committed?'committed but acknowledgement lost':'rolled back after file rename'),async()=>{
@@ -30,21 +30,21 @@ for(const committed of [false,true])it('reconciles receipt transaction '+(commit
  const proxy={query:(...args)=>db.pool.query(...args),connect:async()=>{
   const c=await db.pool.connect();let receipt=false;
   return {release:(...args)=>c.release(...args),query:async(sql,args)=>{
-   if(String(sql).includes("SET status='received',storage_key="))receipt=true;
+   if(String(sql).includes("SET ui_status='received',ui_storage_key="))receipt=true;
    if(armed&&receipt&&sql==='COMMIT'){armed=false;if(committed)await c.query(sql);throw Error('lost commit acknowledgement');}
    return c.query(sql,args);
   }};
  }};
  const u=make({pool:proxy}),s=await u.create(manifest());armed=true;
  await expect(u.receive(s.uploadId,s.items[0].resourceId,bytes())).rejects.toThrow('lost commit');
- const item=(await db.pool.query('SELECT * FROM upload_items WHERE id=$1',[s.items[0].resourceId])).rows[0];
+ const item=(await db.pool.query('SELECT ui_attempt_id AS attempt_id,ui_status AS status,ui_storage_key AS storage_key FROM upload_items WHERE ui_id=$1',[s.items[0].resourceId])).rows[0];
  expect(item.attempt_id).toBeNull();expect(item.status).toBe(committed?'received':'incomplete');
  if(committed)expect(await files.exists(item.storage_key,3)).toBe(true);
  expect((await make().receive(s.uploadId,s.items[0].resourceId,bytes())).received).toBe(1);
 });
 it('restart removes a renamed orphan after a crash',async()=>{
  const u=make(),s=await u.create(manifest()),attempt=randomUUID(),name=attempt+'.bin';
- await db.pool.query("UPDATE upload_items SET attempt_id=$2,status='receiving' WHERE id=$1",[s.items[0].resourceId,attempt]);
+ await db.pool.query("UPDATE upload_items SET ui_attempt_id=$2,ui_status='receiving' WHERE ui_id=$1",[s.items[0].resourceId,attempt]);
  await files.receive(name,bytes(),3,new AbortController().signal);expect(await files.exists(name,3)).toBe(true);
  await u.recover();expect(await files.exists(name,3)).toBe(false);expect((await u.get(s.uploadId)).items[0].status).toBe('incomplete');
 });
@@ -62,9 +62,10 @@ it('absolute cap, ready lifetime and tombstone retention have exact boundaries',
 it('migration 004 preserves a populated 0.1.0 database exactly',async()=>{
  const old=isolatedDatabase();await old.setup();
  try{
+  const {migrate:migrateHistorical}=await legacyModule('db/migrate');
   const dir=await mkdtemp(join(tmpdir(),'upload-upgrade-'));
   for(const n of await readdir('migrations'))if(/^00[1-3]_/.test(n))await copyFile(join('migrations',n),join(dir,n));
-  expect((await migrate(old.pool,dir)).ok).toBe(true);
+  expect((await migrateHistorical(old.pool,dir)).ok).toBe(true);
   const template=JSON.parse(await readFile('tests/fixtures/model4-template.json','utf8'));
   // Seed only columns present in 001–003. The current registrar deliberately
   // requires the latest schema and cannot represent a historical deployment.
@@ -96,7 +97,7 @@ it('migration 004 preserves a populated 0.1.0 database exactly',async()=>{
   const job=randomUUID();await old.pool.query('INSERT INTO generation_jobs(id,template_version_id,original_input,prepared_input,warnings_json,skipped_indices) VALUES($1,$2,$3,$4,$5,$6)',[job,versionId,JSON.stringify(input),JSON.stringify(prepared.value),JSON.stringify(prepared.value.warnings),JSON.stringify(prepared.value.skippedContentIndices)]);
   const tables=(await old.pool.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename<>'schema_migrations' ORDER BY tablename")).rows.map(r=>r.tablename);
   const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async t=>[t,JSON.stringify((await old.pool.query('SELECT * FROM "'+t+'" ORDER BY 1')).rows)])));
-  const before=await snapshot();const uploadDir=await mkdtemp(join(tmpdir(),'upload-only-'));for(const n of await readdir('migrations'))if(/^00[1-4]_/.test(n))await copyFile(join('migrations',n),join(uploadDir,n));expect(await migrate(old.pool,uploadDir)).toMatchObject({ok:true,value:{applied:['004_upload_staging.sql']}});expect(await snapshot()).toEqual(before);
+  const before=await snapshot();const uploadDir=await mkdtemp(join(tmpdir(),'upload-only-'));for(const n of await readdir('migrations'))if(/^00[1-4]_/.test(n))await copyFile(join('migrations',n),join(uploadDir,n));expect(await migrateHistorical(old.pool,uploadDir)).toMatchObject({ok:true,value:{applied:['004_upload_staging.sql']}});expect(await snapshot()).toEqual(before);
   expect(await migrateThrough028(old.pool)).toMatchObject({ok:true,value:{applied:['005_image_variable_type.sql','006_upload_job_claims.sql','007_job_processing.sql','008_link_variable_type.sql','009_area_ownership.sql','010_page_band_schemas.sql','011_section_ownership.sql','012_page_numbering.sql','013_row_groups.sql','014_area_document.sql','015_authoring_previews.sql','016_font_library_staging.sql','017_font_references_jobs.sql','018_font_lifecycle.sql','019_font_height_profiles.sql','020_font_height_proposals.sql','021_section_instances.sql','022_task_intake.sql','023_task_normalization.sql','024_task_processing.sql','025_task_output_format.sql','026_task_file_names.sql','027_task_runtime_ownership.sql','028_model20_section_definitions.sql']}});
   const upgraded=await snapshot(),types=JSON.parse(upgraded.variable_types);
   for(const [id,code] of [[110004,'image'],[110005,'link'],[110006,'area']])expect(types.find(x=>x.id===id).code).toBe(code);

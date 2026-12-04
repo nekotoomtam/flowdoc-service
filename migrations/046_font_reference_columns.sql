@@ -1,0 +1,15 @@
+ALTER TABLE font_reference_bindings RENAME COLUMN reference_set_id TO frb_reference_set_id;
+ALTER TABLE font_reference_bindings RENAME COLUMN release_id TO frb_release_id;
+ALTER TABLE font_reference_bindings RENAME COLUMN weight TO frb_weight;
+ALTER TABLE font_reference_bindings RENAME COLUMN style TO frb_style;
+ALTER TABLE font_reference_bindings RENAME COLUMN origin TO frb_origin;
+ALTER TABLE font_reference_bindings RENAME COLUMN source_reference_set_id TO frb_source_reference_set_id;
+ALTER TABLE font_reference_bindings RENAME COLUMN source_binding_key TO frb_source_binding_key;
+ALTER TABLE font_reference_sets RENAME COLUMN id TO frs_id;
+ALTER TABLE font_reference_sets RENAME COLUMN owner_kind TO frs_owner_kind;
+ALTER TABLE font_reference_sets RENAME COLUMN template_id TO frs_template_id;
+ALTER TABLE font_reference_sets RENAME COLUMN version_id TO frs_version_id;
+ALTER TABLE font_reference_sets RENAME COLUMN revision TO frs_revision;
+ALTER TABLE font_reference_sets RENAME COLUMN definition_fingerprint TO frs_definition_fingerprint;
+ALTER TABLE font_reference_sets RENAME COLUMN legacy_bindings TO frs_legacy_bindings;
+ALTER TABLE font_reference_sets RENAME COLUMN created_at TO frs_created_at;

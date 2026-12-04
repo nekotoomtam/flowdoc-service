@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import type {Pool} from 'pg';
 import {OperationError} from '../errors.js';
 
-const required='031_document_baselines.sql';
+const required='055_workspace_permissions.sql';
 const directory=fileURLToPath(new URL('../../migrations/',import.meta.url));
 const requiredError=()=>new OperationError('RUNTIME_SCHEMA_REQUIRED','schema','Required database schema is not available');
 const unavailable=()=>new OperationError('RUNTIME_SCHEMA_UNAVAILABLE','schema','Runtime schema verification unavailable');
@@ -15,11 +15,11 @@ export async function assertRuntimeSchema(pool:Pick<Pool,'query'>,location=direc
  let expected:{name:string;checksum:string}[];
  try{
   const names=(await readdir(location)).filter(n=>/^\d{3}_[a-zA-Z0-9_-]+\.sql$/.test(n)).sort();
-  if(names.at(-1)!==required||names.length!==31||names.some((name,i)=>!name.startsWith(String(i+1).padStart(3,'0')+'_')))throw Error();
+  if(names.at(-1)!==required||names.length!==Number(required.slice(0,3))||names.some((name,i)=>!name.startsWith(String(i+1).padStart(3,'0')+'_')))throw Error();
   expected=await Promise.all(names.map(async name=>({name,checksum:createHash('sha256').update(await readFile(join(location,name))).digest('hex')})));
  }catch{throw unavailable();}
  let rows:{name:string;checksum:string}[];
- try{rows=(await pool.query<{name:string;checksum:string}>('SELECT name,checksum FROM schema_migrations ORDER BY name')).rows;}
- catch(error){if((error as {code?:string})?.code==='42P01')throw requiredError();throw unavailable();}
+ try{rows=(await pool.query<{name:string;checksum:string}>('SELECT sm_name AS name,sm_checksum AS checksum FROM schema_migrations ORDER BY sm_name')).rows;}
+ catch(error){if(['42P01','42703'].includes((error as {code?:string})?.code??''))throw requiredError();throw unavailable();}
  if(rows.length!==expected.length||rows.some((row,i)=>row.name!==expected[i]!.name||row.checksum!==expected[i]!.checksum))throw requiredError();
 }

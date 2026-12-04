@@ -1,3 +1,4 @@
+import {fontAssetsRead} from '../dist/fonts/column-projections.js';
 import {migrateThrough028,legacyModule,legacyTemplate} from './helpers/historical-service.mjs';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
@@ -32,12 +33,12 @@ it('creates audited preparing releases, stores three weights, deduplicates concu
  expect(one.id).toBe(two.id);expect(one.state).toBe('preparing');expect(one.faces[0]).toMatchObject({rawWeight:400,sourceWeight:400,approvedWeight:400});
  const same=await lib.stageRelease({...candidate,requestId:randomUUID(),version:2,importId:b.id,faceBindings:[{...candidate.faceBindings[0],assetId:b.files[0].assetId,sourceEvidenceId:b.files[0].sourceEvidenceId}]});
  expect(same.id).toBe(one.id);expect(same.existing).toBe(true);
- expect((await pool.query('SELECT count(*)::int n FROM font_assets WHERE format=\'ttf-static\'')).rows[0].n).toBe(1);
+ expect((await pool.query(`SELECT count(*)::int n FROM ${fontAssetsRead} AS font_assets WHERE format='ttf-static'`)).rows[0].n).toBe(1);
  expect((await pool.query('SELECT count(*)::int n FROM font_audit_events')).rows[0].n).toBeGreaterThan(2);
  await expect(lib.stageRelease({...candidate,version:3})).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
- await expect(pool.query("UPDATE font_releases SET state='active' WHERE id=$1",[one.id])).rejects.toThrow();
- await expect(pool.query('UPDATE font_assets SET sha256=$1 WHERE id=$2',['0'.repeat(64),a.files[0].assetId])).rejects.toThrow();
- await expect(pool.query('UPDATE font_faces SET raw_weight=500 WHERE release_id=$1',[one.id])).rejects.toThrow();
+ await expect(pool.query("UPDATE font_releases SET frel_state='active' WHERE frel_id=$1",[one.id])).rejects.toThrow();
+ await expect(pool.query("UPDATE font_assets SET fa_sha256=$1 WHERE fa_id=$2",['0'.repeat(64),a.files[0].assetId])).rejects.toThrow();
+ await expect(pool.query("UPDATE font_faces SET ff_raw_weight=500 WHERE ff_release_id=$1",[one.id])).rejects.toThrow();
 });
 it('keeps conflicting weights pending and never overwrites an existing face with other bytes',async()=>{
  const l=await library(),a=await intake(l);
@@ -66,18 +67,18 @@ it('rejects incomplete intake, unauthorized imports, limits and missing provenan
  await expect(l.inspectImport(i.id,{requestId:randomUUID(),expectedRevision:0,reason:'No source evidence'})).rejects.toMatchObject({code:'FONT_PROVENANCE_REQUIRED'});
 });
 it('rolls back failed catalog writes and recovers unreferenced immutable files without deleting shared assets',async()=>{
- const l=await library(),before=(await pool.query('SELECT count(*)::int n FROM font_assets')).rows[0].n;
+ const l=await library(),before=(await pool.query(`SELECT count(*)::int n FROM ${fontAssetsRead} AS font_assets`)).rows[0].n;
  await pool.query("CREATE FUNCTION fail_font_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected test failure'; END $$; CREATE TRIGGER fail_font_insert BEFORE INSERT ON font_source_evidence FOR EACH ROW EXECUTE FUNCTION fail_font_insert()");
  const b=await readFile(new URL('../node_modules/@flowdoc/core/assets/fonts/Sarabun-Italic.ttf',import.meta.url));
  await expect(intake(l,b)).rejects.toThrow();
  await pool.query('DROP TRIGGER fail_font_insert ON font_source_evidence; DROP FUNCTION fail_font_insert()');
- expect((await pool.query('SELECT count(*)::int n FROM font_assets')).rows[0].n).toBe(before);
+ expect((await pool.query(`SELECT count(*)::int n FROM ${fontAssetsRead} AS font_assets`)).rows[0].n).toBe(before);
  const fake=Buffer.from('uncommitted bytes'),staged=await l.files.receive(randomUUID(),'orphan',(async function*(){yield fake;})(),{byteLength:fake.length,sha256:sha(fake)});
  const orphan=await l.files.promote(staged.path,sha(fake));
  expect(await l.recoverFiles()).toMatchObject({removed:1});
  expect(await l.files.verify(orphan.storageKey,sha(fake),fake.length)).toBe(false);
- expect((await pool.query('SELECT count(*)::int n FROM font_assets')).rows[0].n).toBe(before);
- const assets=(await pool.query('SELECT storage_key,sha256,byte_length FROM font_assets')).rows;
+ expect((await pool.query(`SELECT count(*)::int n FROM ${fontAssetsRead} AS font_assets`)).rows[0].n).toBe(before);
+ const assets=(await pool.query(`SELECT storage_key,sha256,byte_length FROM ${fontAssetsRead} AS font_assets`)).rows;
  for(const a of assets)expect(await l.files.verify(a.storage_key,a.sha256,Number(a.byte_length))).toBe(true);
 });
 it('migrates an existing 015 database without changing stored templates, and replays cleanly',async()=>{
@@ -100,7 +101,7 @@ it('recovers expired and inspected staging files, retaining live sessions and im
  const declaration={requestId:randomUUID(),reason:'recovery',files:[{clientKey:'r',byteLength:b.length,sha256:sha(b)}],licenseFiles:[],sourceEvidence:[]};
  const expired=await l.createImport(declaration),live=await l.createImport({...declaration,requestId:randomUUID()});
  for(const i of [expired,live])await l.receive(i.id,'r',(async function*(){yield b;})());
- await pool.query("UPDATE font_imports SET expires_at=now()-interval '1 hour' WHERE id=$1",[expired.id]);
+ await pool.query("UPDATE font_imports SET fi_expires_at=now()-interval '1 hour' WHERE fi_id=$1",[expired.id]);
  await expect(l.receive(expired.id,'r',(async function*(){yield b;})())).rejects.toMatchObject({code:'FONT_IMPORT_EXPIRED'});
  const inspected=await intake(l);
  await l.recoverFiles();
@@ -138,6 +139,6 @@ it('imports every supplied font as preparing with unresolved provider weights, r
   for(const f of result.files){expect(f.metadata.coverage).toContain(0x0e01);expect(f.metadata.sha256).toBe(f.sha256);}
  }
  const coreAssets=await Promise.all(['Sarabun-Regular.ttf','Sarabun-Bold.ttf','Sarabun-Italic.ttf','Sarabun-BoldItalic.ttf'].map(n=>readFile(new URL(n,bundled))));
- for(const b of coreAssets){const row=(await pool.query('SELECT count(*)::int n FROM font_assets WHERE sha256=$1',[sha(b)])).rows[0];expect(row.n).toBe(1);}
+ for(const b of coreAssets){const row=(await pool.query(`SELECT count(*)::int n FROM ${fontAssetsRead} AS font_assets WHERE sha256=$1`,[sha(b)])).rows[0];expect(row.n).toBe(1);}
  console.log(JSON.stringify({fontTrial:{files:staged,families:groups.size,state:'preparing',providerWeights:'unverified',pdfs:0}}));
 },120000);

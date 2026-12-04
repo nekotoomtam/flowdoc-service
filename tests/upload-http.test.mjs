@@ -1,3 +1,4 @@
+import {generationJobsRead} from '../dist/jobs/column-projection.js';
 import {beforeAll,afterAll,it,expect} from 'vitest';
 import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -27,5 +28,5 @@ it('accepts bounded Base64 and never creates an export job',async()=>{
  const s=(await app.inject({method:'POST',url:'/uploads',payload:{requestKey:'base64',items:[{key:'a',source:'upload',mediaType:'image/jpeg',byteSize:2}]}})).json().value;
  const target='/uploads/'+s.uploadId+'/items/'+s.items[0].resourceId+'/base64';
  expect((await app.inject({method:'PUT',url:target,payload:{data:'aGk='}})).statusCode).toBe(200);
- expect(Number((await db.pool.query('SELECT count(*) FROM generation_jobs')).rows[0].count)).toBe(0);
+ expect(Number((await db.pool.query(`SELECT count(*) FROM ${generationJobsRead} AS generation_jobs`)).rows[0].count)).toBe(0);
 });

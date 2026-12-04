@@ -53,11 +53,11 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
     // emergency action; two independent decode pause gates can deadlock together.
     const globalGuard=c.resources.holds('worker:'+row.id,'worker')&&p.memoryPauseBytes===c.resources.memoryLimits.pauseBytes&&p.memoryStopBytes===c.resources.memoryLimits.stopBytes;
     await clearWorkspace(workspace);
-    const used = Number((await pool.query('SELECT storage_used_bytes FROM task_resource_reservations WHERE task_id=$1', [row.id])).rows[0].storage_used_bytes);
+    const used = Number((await pool.query('SELECT trr_storage_used_bytes AS storage_used_bytes FROM task_resource_reservations WHERE trr_task_id=$1', [row.id])).rows[0].storage_used_bytes);
     await repo.reserve(row.id, used + bound.bytes + 64 * 1048576, row.lease_token);
-    const raw = (await pool.query('SELECT id,checksum,storage_key,logical_path FROM task_files WHERE task_id=$1 AND state=\'received\' AND role=\'original_image\'', [row.id])).rows;
+    const raw = (await pool.query('SELECT tf_id AS id,tf_checksum AS checksum,tf_storage_key AS storage_key,tf_logical_path AS logical_path FROM task_files WHERE tf_task_id=$1 AND tf_state=\'received\' AND tf_role=\'original_image\'', [row.id])).rows;
     const sources = await Promise.all(raw.map(async (f) => ({ ...f, path: await files.path(f.storage_key) })));
-    const normalized = (await pool.query('SELECT storage_key FROM task_files WHERE id=$1 AND task_id=$2 AND state=\'received\'', [row.normalized_file_id, row.id])).rows[0];
+    const normalized = (await pool.query('SELECT tf_storage_key AS storage_key FROM task_files WHERE tf_id=$1 AND tf_task_id=$2 AND tf_state=\'received\'', [row.normalized_file_id, row.id])).rows[0];
     if (!normalized)
         throw taskError('INPUT_INTEGRITY');
     const env = { ...process.env, ...(c.ownership?{FLOWDOC_TASK_FENCE:c.ownership.directory,FLOWDOC_TASK_RUNTIME:c.ownership.runtimeId,PYTHON_EXECUTABLE:fileURLToPath(new URL('../../runtime/python/task_python.py',import.meta.url))}:{}), NODE_CHANNEL_FD: '3', NODE_CHANNEL_SERIALIZATION_MODE: 'advanced', TMPDIR: workspace, PYTHONDONTWRITEBYTECODE: '1' };
@@ -122,7 +122,7 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
         repo.live(current);
         if (current.lease_token !== row.lease_token || current.stop_requested_at)
             throw taskError('WORKER_INTERRUPTED');
-        await client.query('UPDATE task_resource_reservations SET storage_used_bytes=storage_used_bytes+$2,updated_at=now() WHERE task_id=$1', [row.id, delta]);
+        await client.query('UPDATE task_resource_reservations SET trr_storage_used_bytes=trr_storage_used_bytes+$2,trr_updated_at=now() WHERE trr_task_id=$1', [row.id, delta]);
     });
     async function operation(m: any) {
         signal.throwIfAborted();
@@ -145,21 +145,21 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
             const h = { handle: await files.open(key), kind: m.kind, size: 0, hash: createHash('sha256'), ...(m.kind === 'prepared' ? { fileId: id } : {}) };
             handles.set(key, h);
             if (h.fileId)
-                await pool.query("INSERT INTO task_files(id,task_id,role,logical_path,part_order,media_type,storage_key,state) SELECT $1,$2,'prepared_image','',coalesce(max(part_order),0)+1,'application/octet-stream',$3,'receiving' FROM task_files WHERE task_id=$2", [id, row.id, key]);
+                await pool.query("INSERT INTO task_files(tf_id,tf_task_id,tf_role,tf_logical_path,tf_part_order,tf_media_type,tf_storage_key,tf_state) SELECT $1,$2,'prepared_image','',coalesce(max(tf_part_order),0)+1,'application/octet-stream',$3,'receiving' FROM task_files WHERE tf_task_id=$2", [id, row.id, key]);
             return { key };
         }
         if (m.op === 'write') {
             const h = handles.get(m.key);
             if (!h || !Buffer.isBuffer(m.chunk) || m.chunk.length > 65536 || h.size + m.chunk.length > (h.kind === 'output' ? (row.output_format==='docx'?(p.docxBytes??DOCX_MAX_BYTES):p.pdfBytes) : p.imageBytes))
                 throw taskError('LIMIT_EXCEEDED');
-            const q = (await pool.query('SELECT storage_used_bytes FROM task_resource_reservations WHERE task_id=$1', [row.id])).rows[0];
+            const q = (await pool.query('SELECT trr_storage_used_bytes AS storage_used_bytes FROM task_resource_reservations WHERE trr_task_id=$1', [row.id])).rows[0];
             await repo.reserve(row.id, Number(q.storage_used_bytes) + m.chunk.length + (workspaceClosed ? 0 : bound.bytes), row.lease_token);
             await h.handle.writeFile(m.chunk);
             h.size += m.chunk.length;
             h.hash.update(m.chunk);
             await writeUsed(m.chunk.length);
             if (h.fileId)
-                await pool.query('UPDATE task_files SET stored_bytes=$2,received_bytes=$2 WHERE id=$1', [h.fileId, h.size]);
+                await pool.query('UPDATE task_files SET tf_stored_bytes=$2,tf_received_bytes=$2 WHERE tf_id=$1', [h.fileId, h.size]);
             return null;
         }
         if (m.op === 'seal') {
@@ -172,7 +172,7 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
             const key = await files.publish(m.key), ref = { key, byteLength: h.size, sha256: h.hash.digest('hex') };
             sealed.set(key, ref);
             if (h.fileId)
-                await pool.query("UPDATE task_files SET state='received',storage_key=$2,checksum=$3,published_at=clock_timestamp() WHERE id=$1", [h.fileId, key, ref.sha256]);
+                await pool.query("UPDATE task_files SET tf_state='received',tf_storage_key=$2,tf_checksum=$3,tf_published_at=clock_timestamp() WHERE tf_id=$1", [h.fileId, key, ref.sha256]);
             return ref;
         }
         if (m.op === 'path') {
@@ -196,9 +196,9 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
             await transaction(pool, async (client) => {
                 const r = await repo.row(client, row.id); repo.live(r);
                 const findingId=randomUUID();
-                await client.query("INSERT INTO task_findings(id,task_id,sequence,code,section_id,pointer,affected_placement_count,detail) SELECT $1,$2,coalesce(max(sequence),0)+1,$3,$4,$5,$6,$7 FROM task_findings WHERE task_id=$2 HAVING count(*)<$8", [findingId, row.id, m.code, m.sectionId, m.pointer, m.affectedPlacementCount, JSON.stringify(m.detail),p.findingDetails]);
+                await client.query("INSERT INTO task_findings(tfd_id,tfd_task_id,tfd_sequence,tfd_code,tfd_section_id,tfd_pointer,tfd_affected_placement_count,tfd_detail) SELECT $1,$2,coalesce(max(tfd_sequence),0)+1,$3,$4,$5,$6,$7 FROM task_findings WHERE tfd_task_id=$2 HAVING count(*)<$8", [findingId, row.id, m.code, m.sectionId, m.pointer, m.affectedPlacementCount, JSON.stringify(m.detail),p.findingDetails]);
                 // Keep observed totals even if detail retention is capped or no completion follows.
-                await client.query("INSERT INTO task_events(task_id,sequence,event_key,event_type,previous_state,new_state,actor,detail) SELECT $1,coalesce(max(sequence),0)+1,$2,'preparation-finding',$3,$3,$4,$5 FROM task_events WHERE task_id=$1",[row.id,'preparation-finding:'+findingId,r.status,r.created_by_principal,JSON.stringify({version:1,findingCount:preparationFindings+1,omittedPlacementCount:preparationOmitted+m.affectedPlacementCount})]);
+                await client.query("INSERT INTO task_events(te_task_id,te_sequence,te_event_key,te_event_type,te_previous_state,te_new_state,te_actor,te_detail) SELECT $1,coalesce(max(te_sequence),0)+1,$2,'preparation-finding',$3,$3,$4,$5 FROM task_events WHERE te_task_id=$1",[row.id,'preparation-finding:'+findingId,r.status,r.created_by_principal,JSON.stringify({version:1,findingCount:preparationFindings+1,omittedPlacementCount:preparationOmitted+m.affectedPlacementCount})]);
             });
             preparationFindings++;
             preparationOmitted += m.affectedPlacementCount;
@@ -259,7 +259,7 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
         if (!child.pid)
             throw taskError('TASK_RUNTIME_UNAVAILABLE');
         await c.ownership?.trackChild(child.pid);
-        await pool.query('UPDATE tasks SET child_pid=$2,child_host=$3 WHERE id=$1', [row.id, child.pid, hostname()]);
+        await pool.query('UPDATE tasks SET task_child_pid=$2,task_child_host=$3 WHERE task_id=$1', [row.id, child.pid, hostname()]);
         signal.throwIfAborted();
         if(handle){await handle.bind();signal.throwIfAborted();await handle.start();signal.throwIfAborted();}
         send({ type: 'init', input: { normalizationVersion:row.normalization_version,outputFormat:row.output_format,taskId:row.id,readCacheBytes:readGrant.cacheBytes,fieldIndexBytes:readGrant.indexBytes,recordReuseBytes:readGrant.recordBytes,path: await files.path(normalized.storage_key), digest: row.normalized_digest, template, templateFingerprint: row.template_pin.fingerprint, core: { version: row.normalization_summary.coreVersion, sha256: row.normalization_summary.coreSha256 }, fontSnapshot: snapshot, fontRoot: process.env.FONT_STORAGE_DIR ?? 'staging/fonts', workspace, sources, policy: p } });
@@ -275,7 +275,7 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
         if (!completion)
             throw taskError('RENDER_FAILED');
         await transaction(pool, async (client) => { await quotaLock(client); const r = await repo.row(client, row.id); repo.live(r); if (r.lease_token !== row.lease_token || r.lease_due || r.stop_requested_at || r.generation_summary)
-            throw taskError('WORKER_INTERRUPTED'); await client.query('UPDATE tasks SET generation_summary=$2,updated_at=now() WHERE id=$1', [row.id, JSON.stringify(completion!.summary)]); });
+            throw taskError('WORKER_INTERRUPTED'); await client.query('UPDATE tasks SET task_generation_summary=$2,task_updated_at=now() WHERE task_id=$1', [row.id, JSON.stringify(completion!.summary)]); });
         return completion;
     }
     finally {
@@ -308,8 +308,8 @@ export async function renderTask(c: Context, row: any, template: any, snapshot: 
         readGrant.release();
         await clearWorkspace(workspace);
         if (workspaceBytes)
-            await pool.query('UPDATE task_resource_reservations SET storage_used_bytes=storage_used_bytes-$2 WHERE task_id=$1', [row.id, workspaceBytes]);
-        await pool.query('UPDATE tasks SET child_pid=NULL,child_host=NULL WHERE id=$1', [row.id]);
+            await pool.query('UPDATE task_resource_reservations SET trr_storage_used_bytes=trr_storage_used_bytes-$2 WHERE trr_task_id=$1', [row.id, workspaceBytes]);
+        await pool.query('UPDATE tasks SET task_child_pid=NULL,task_child_host=NULL WHERE task_id=$1', [row.id]);
     }
 }
 async function groupMemory(child: number) {

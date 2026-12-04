@@ -1,3 +1,4 @@
+import {permissionAccounts} from './permission-identity.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {copyFile,readFile} from 'node:fs/promises';
@@ -14,7 +15,7 @@ const pool=new Pool({connectionString:process.env.PERMISSION_TRIAL_DATABASE_URL}
 const app=Fastify({logger:false});
 try{
   assert.match((await pool.query('SELECT current_database() db')).rows[0].db,/^permission_import_offline_/);
-  const accounts=new Map((await pool.query("SELECT login,key_digest FROM perm_web_accounts WHERE login IN ('A','May')")).rows.map(r=>[r.login,r.key_digest]));
+  const accounts=new Map((await pool.query(`SELECT login,key_digest FROM ${permissionAccounts} WHERE login IN ('A','May')`)).rows.map(r=>[r.login,r.key_digest]));
   assert.equal(accounts.size,2);
   app.addHook('onRequest',async req=>{req.webDigest=accounts.get(req.headers['x-test-account']);});
   let generated=0;
@@ -60,7 +61,7 @@ try{
     return value;
   });
   assert(privateValues.size>0);
-  const {rows:[stored]}=await pool.query('SELECT c.payload::text AS payload,o.customer FROM template_current c JOIN perm_owners o USING(template_id) WHERE c.template_id=$1',[state.templateId]);
+  const {rows:[stored]}=await pool.query('SELECT c.tc_payload::text AS payload,o.po_customer AS customer FROM template_current c JOIN perm_owners o ON o.po_template_id=c.tc_template_id WHERE c.tc_template_id=$1',[state.templateId]);
   assert.equal(stored.customer,'A');for(const value of privateValues)assert(!stored.payload.includes(value));
   assert.equal((await call('DELETE',temp)).statusCode,204);
   assert.deepEqual((await call('GET',temp)).json(),{});

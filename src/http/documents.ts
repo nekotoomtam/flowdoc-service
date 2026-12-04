@@ -63,7 +63,7 @@ export async function registerDocuments(app:FastifyInstance,pool:Pool,tasks:Docu
   }catch(e:any){
    abort.abort(e);await normalizing;
    const code=publicCode(e.code??'UNAVAILABLE',outputFormat);if(id)await tasks.intake.fail(id,e.code??'UNAVAILABLE').catch(()=>{});
-   if(wire?.started){if(!wire.ended&&!reply.raw.destroyed){const state=id?(await pool.query('SELECT status,receive_started_at,validation_started_at FROM tasks WHERE id=$1',[id])).rows[0]:null;const stage=state?.validation_started_at?'validating':state?.receive_started_at?'receiving':'awaiting_input';await wire.error(code,stage,state?.status??'failed').catch(()=>response.abort());}return reply;}
+   if(wire?.started){if(!wire.ended&&!reply.raw.destroyed){const state=id?(await pool.query('SELECT task_status AS status,task_receive_started_at AS receive_started_at,task_validation_started_at AS validation_started_at FROM tasks WHERE task_id=$1',[id])).rows[0]:null;const stage=state?.validation_started_at?'validating':state?.receive_started_at?'receiving':'awaiting_input';await wire.error(code,stage,state?.status??'failed').catch(()=>response.abort());}return reply;}
    if(reply.raw.destroyed)return reply;
    const status=e.statusCode??({UNAUTHORIZED:401,FORBIDDEN:403,TASK_NOT_FOUND:404,TEMPLATE_NOT_FOUND:404,INVALID_REQUEST:400,TASK_REQUEST_CONFLICT:409,LIMIT_EXCEEDED:413,UNSUPPORTED_MEDIA:415,INVALID_DATA:422} as Record<string,number>)[code]??503;
    return reply.code(status).header('Connection','close').header('Cache-Control','no-store').send({ok:false,error:{code,stage:'receiving',message:'Document request could not complete'},taskId:id});
