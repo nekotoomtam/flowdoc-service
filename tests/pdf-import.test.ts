@@ -4,6 +4,9 @@ import {join} from 'node:path';
 import {describe,expect,it,vi} from 'vitest';
 import {generateDraft,buildRequest,importResult,openAiResult} from '../runtime/pdf-import/import.mjs';
 
+const core = vi.hoisted(()=>({validateTemplate:vi.fn(()=>({ok:false}))}));
+vi.mock('@flowdoc/core',()=>core);
+
 const identity={docKey:'pdf-import-test',templateId:'draft-external',assets:{asset1:'asset-placeholder'}};
 const definition={docKey:identity.docKey,templateId:identity.templateId,nodeModelVersion:20};
 const sampleRequest={docKey:identity.docKey,data:{photo:identity.assets.asset1}};
@@ -37,15 +40,30 @@ it.each([false,true])('composes the host font profile and band geometry rules (c
   const request=JSON.parse(options.body);
   expect(request.instructions).toContain('offset:{value:D,unit:"pt"}');
   expect(request.instructions).toContain('sum of serialized column widths');
+  expect(request.instructions).toContain('Do not infer headerBottom from insideHorizontal');
+  expect(request.instructions).toContain('Page counter capability of the installed Core:');
+  expect(request.instructions).toContain('A repeated Page 1 of 1');
+  expect(request.instructions).not.toContain('In this build system-page-field is unsupported in band table cells');
+  expect(request.instructions).toContain(useCatalog?'including a merged cell':'keep the position as editable source text');
+  expect(request.instructions).toContain('props.pageFieldLayout:"compact"');
   const profile=request.instructions.split('Host font profile:').at(-1);
   expect(profile).toContain('schemaVersion '+(useCatalog?2:1));
   if(useCatalog){expect(profile).toContain(releaseId);expect(profile).not.toContain('private-file-path');}
   return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(raw)}]}]});
  });
  vi.stubGlobal('fetch',fetch);
+ core.validateTemplate.mockReturnValueOnce({ok:useCatalog});
  try{
-  await generateDraft({pdf:Buffer.from('%PDF'),identity,evidence:{},model:'test',key:'fixture',receiptPath:join(dir,'receipt.json'),
+  const draft=await generateDraft({pdf:Buffer.from('%PDF'),identity,evidence:{},model:'test',key:'fixture',receiptPath:join(dir,'receipt.json'),
    fontReleases:useCatalog?[{releaseId,familyName:'Fixture',faces:[face],path:'private-file-path'}]:undefined});
+  expect(draft).toEqual(raw);
   expect(fetch).toHaveBeenCalledTimes(1);
+  expect(core.validateTemplate).toHaveBeenLastCalledWith(expect.objectContaining({
+   sections:[expect.objectContaining({header:expect.objectContaining({
+    fragment:expect.objectContaining({nodes:expect.objectContaining({
+     merged:expect.objectContaining({props:expect.objectContaining({rowSpan:2}),childIds:['counter']}),
+    })}),
+   })})],
+  }));
  }finally{vi.unstubAllGlobals();await rm(dir,{recursive:true,force:true});}
 });
