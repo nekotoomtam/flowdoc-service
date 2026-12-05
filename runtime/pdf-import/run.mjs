@@ -4,15 +4,18 @@ import {open,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
+import {bindScannedForm,matchScannedForm} from './local-form.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4]
+  node runtime/pdf-import/run.mjs local SOURCE.pdf WORK_DIR FORM_CATALOG.json [--pages 1,3,4]
   node runtime/pdf-import/run.mjs generate WORK_DIR
   node runtime/pdf-import/run.mjs submit WORK_DIR
 
 Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 30).
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
 Image-only pages use OpenCV and Tesseract during prepare when available, including separate color graphics when detected.
+Local matches one complete scanned layout against the supplied local form catalog. It does not call a model.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
@@ -37,6 +40,60 @@ async function save(path,data){
 }
 const assetKey=/^asset[1-9][0-9]*$/;
 
+async function prepare(source,out,pages){
+  const file=fileURLToPath(new URL('prepare.py',import.meta.url));
+  const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(source),out,...(pages?['--pages',pages]:[])],{
+    stdio:'inherit',windowsHide:true,timeout:600_000,
+  });
+  if(result.error||result.status!==0)throw new Error('PDF preparation failed');
+  return json(join(out,'prepared.json'));
+}
+
+function pageSelection(args){
+  if(!args.length)return undefined;
+  if(args.length!==2||args[0]!=='--pages'||!args[1])throw new Error(usage);
+  return args[1];
+}
+
+function requireValid(result,stage){
+  if(!result.ok)throw new Error(stage+' failed: '+result.issues.map(({code,path})=>code+' '+path).join(', '));
+  return result.value;
+}
+
+async function local(source,work,catalogPath,pages){
+  const started=performance.now();
+  const catalog=await json(resolve(catalogPath));
+  const dir=resolve(work);
+  const beforePrepare=performance.now();
+  const prepared=await prepare(source,dir,pages);
+  const afterPrepare=performance.now();
+  const match=matchScannedForm(prepared,catalog);
+  const afterMatch=performance.now();
+  const receipt={status:match.status,selectedPages:prepared.selectedPages,providerCalls:0,
+    prepareMs:afterPrepare-beforePrepare,matchMs:afterMatch-afterPrepare};
+  if(match.status!=='matched'){
+    await save(join(dir,'local-match.json'),{...receipt,reason:match.reason,candidates:match.candidates,totalMs:performance.now()-started});
+    process.exitCode=2;
+    console.log(JSON.stringify(receipt));
+    return;
+  }
+  const beforeBind=performance.now();
+  const {identity,draft,reviewRegions}=bindScannedForm(match,prepared.assets);
+  const {validateTemplate,prepareGeneration,composeDocument}=await import('@flowdoc/core');
+  const template=requireValid(validateTemplate(draft.definition),'Validate template');
+  const input=requireValid(prepareGeneration(template,draft.sampleRequest),'Bind scanned records');
+  requireValid(composeDocument(template,input),'Compose document');
+  const bindAndValidateMs=performance.now()-beforeBind;
+  await save(join(dir,'draft.json'),draft);
+  await save(join(dir,'review-regions.json'),reviewRegions);
+  await save(join(dir,'identity.json'),identity);
+  const report={...receipt,formId:match.form.id,sections:draft.definition.sections.length,
+    records:draft.sampleRequest.sections.length,reviewRegions:reviewRegions.length,
+    bindAndValidateMs,totalMs:performance.now()-started};
+  await save(join(dir,'local-match.json'),report);
+  console.log(JSON.stringify(report));
+}
+
 async function main(){
   const [command,path,...args]=process.argv.slice(2);
   if(!command||command==='--help'||command==='-h'){
@@ -45,19 +102,19 @@ async function main(){
   }
   if(!path)throw new Error(usage);
   if(command==='prepare'){
-    const [out,pagesFlag,pages]=args;
-    if(!out||(args.length!==1&&(args.length!==3||pagesFlag!=='--pages'||!pages)))throw new Error(usage);
-    const file=fileURLToPath(new URL('prepare.py',import.meta.url));
-    const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(path),resolve(out),...(pages?['--pages',pages]:[])],{
-      stdio:'inherit',windowsHide:true,timeout:600_000,
-    });
-    if(result.error||result.status!==0)throw new Error('PDF preparation failed');
-    const metadata=await json(join(out,'prepared.json'));
+    const [out,...selection]=args;
+    if(!out)throw new Error(usage);
+    const metadata=await prepare(path,resolve(out),pageSelection(selection));
     const summary={sourcePageCount:metadata.sourcePageCount,selectedPages:metadata.selectedPages,assets:metadata.assets.length};
     const scans=metadata.evidence.scanLayouts;
     if(scans)summary.scans={layouts:scans.groups.length,pagesRead:scans.occurrences.length,unreadPages:scans.unreadPages};
     console.log(JSON.stringify(summary));
     return;
+  }
+  if(command==='local'){
+    const [out,catalog,...selection]=args;
+    if(!out||!catalog)throw new Error(usage);
+    return local(path,out,catalog,pageSelection(selection));
   }
   if(args.length||!['generate','submit'].includes(command))throw new Error(usage);
   const dir=resolve(path);
