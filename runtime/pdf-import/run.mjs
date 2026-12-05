@@ -12,7 +12,7 @@ const usage = `PDF Import operator tool
 
 Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 30).
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
-Image-only pages use OpenCV and Tesseract during prepare when available.
+Image-only pages use OpenCV and Tesseract during prepare when available, including separate color graphics when detected.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.

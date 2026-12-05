@@ -15,6 +15,7 @@ from time import monotonic
 import cv2
 import numpy as np
 import pymupdf
+from scan_graphics import capture_graphics
 
 
 MAX_DPI = 240
@@ -392,7 +393,7 @@ def find_counter(gray, lines, horizontal, vertical, sx, sy, read):
             'rowSpan': cell[1] if cell else None, 'rightEdgeInferred': cell[2] if cell else False}
 
 
-def read_scan(page, original_page, scratch, tesseract, language='eng'):
+def read_scan(page, original_page, scratch, tesseract, language='eng', *, assets):
     """Read one page; return PDF points on the deskewed input-sized canvas."""
     deadline = monotonic() + PAGE_TIMEOUT_SECONDS
     cv2.setNumThreads(1)
@@ -400,6 +401,7 @@ def read_scan(page, original_page, scratch, tesseract, language='eng'):
     height, width = gray.shape
     sx, sy = page.rect.width / width, page.rect.height / height
     angle = estimate_deskew(gray)
+    affine = None
     if angle:
         affine = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
         gray = cv2.warpAffine(gray, affine, (width, height), flags=cv2.INTER_LINEAR, borderValue=255)
@@ -416,8 +418,12 @@ def read_scan(page, original_page, scratch, tesseract, language='eng'):
         lines = list(grouped.values())
         counter = find_counter(gray, lines, horizontal, vertical, sx, sy, read)
         refine_tokens(gray, lines, read)
+    try:
+        graphics = capture_graphics(page, dpi, affine, (width, height), lines, sx, sy, assets)
+    except (cv2.error, pymupdf.FileDataError):
+        graphics = []
     return {'originalPage': original_page, 'sizePt': rounded((page.rect.width, page.rect.height)),
             'deskewDegrees': round(angle, 3), 'horizontal': [rounded(line) for line in horizontal],
             'vertical': [rounded(line) for line in vertical],
             'lines': [observed_line(line, sx, sy) for line in lines],
-            'pageCounter': counter}
+            'pageCounter': counter, 'graphics': graphics}

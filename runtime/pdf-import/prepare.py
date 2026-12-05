@@ -85,14 +85,23 @@ def text_observations(page):
     return observations
 
 
-def image_observations(page, width, height, assets, scratch):
+def is_scan_carrier(box, width, height):
+    x, y, w, h = box
+    visible_width = max(0, min(width, x + w) - max(0, x))
+    visible_height = max(0, min(height, y + h) - max(0, y))
+    return visible_width * visible_height >= .75 * width * height
+
+
+def image_observations(page, width, height, assets, scratch, *, scanned):
     observations = []
     for image in page.findall("image"):
         x, y, w, h = (round(float(image.attrib[k]), 3) for k in ("left", "top", "width", "height"))
         if w <= 0 or h <= 0:
             continue
         info = {"pdf_drawn_box_xywh_pt": [x, y, w, h]}
-        if w > .95 * width and h > .95 * height:
+        if scanned and is_scan_carrier((x, y, w, h), width, height):
+            info["role_candidate"] = "scan carrier; match independent cropped graphics in scan evidence"
+        elif w > .95 * width and h > .95 * height:
             info["role_candidate"] = "page-sized raster; verify whether background or scanned page"
         else:
             source = Path(image.attrib["src"])
@@ -138,11 +147,9 @@ def source_outlines(page, observations, assets, original_page):
 
 
 def scan_image_page(page, text, native_page):
-    area = page.width * page.height
     for image in page.images:
-        width = max(0, min(page.width, image["x1"]) - max(0, image["x0"]))
-        height = max(0, min(page.height, image["bottom"]) - max(0, image["top"]))
-        if width * height >= .75 * area:
+        box = (image["x0"], image["top"], image["x1"] - image["x0"], image["bottom"] - image["top"])
+        if is_scan_carrier(box, page.width, page.height):
             if not text:
                 return True
             # OCR added by a scanner may be in an invisible text layer.
@@ -193,7 +200,8 @@ def evidence_for(selected, original_pages, assets, scratch):
         for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
             text = text_observations(page)
             native_page = native[page.page_number - 1]
-            if scan_image_page(page, text, native_page):
+            scanned = scan_image_page(page, text, native_page)
+            if scanned:
                 runtime = runtime if runtime is not None else scan_runtime()
                 config, unavailable = runtime
                 if unavailable:
@@ -201,7 +209,7 @@ def evidence_for(selected, original_pages, assets, scratch):
                 else:
                     read_scan, tesseract, language = config
                     try:
-                        scans.append(read_scan(native_page, original, scratch, tesseract, language))
+                        scans.append(read_scan(native_page, original, scratch, tesseract, language, assets=assets))
                     except (OSError, ValueError, subprocess.SubprocessError):
                         unread.append({"originalPage": original, "reason": "scan-read-failed"})
             with Image.open(raster) as bitmap:
@@ -215,7 +223,7 @@ def evidence_for(selected, original_pages, assets, scratch):
                     {**drawing(rect), "fill": bool(rect.get("fill")), "stroke": bool(rect.get("stroke"))}
                     for rect in page.rects
                 ],
-                "images": image_observations(shape, page.width, page.height, assets, scratch),
+                "images": image_observations(shape, page.width, page.height, assets, scratch, scanned=scanned),
                 "source_writing_rules": rules,
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
