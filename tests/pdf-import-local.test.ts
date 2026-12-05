@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {matchScannedForm} from '../runtime/pdf-import/local-form.mjs';
+import {matchLocalForm,matchScannedForm} from '../runtime/pdf-import/local-form.mjs';
 
 const form = {
   id:'delivery-order-example',
@@ -42,5 +42,28 @@ describe('local scanned form matching',()=>{
     expect(matchScannedForm(continued,catalog)).toEqual({status:'unmatched',reason:'one-page-per-record-required'});
     expect(matchScannedForm(prepared(),{version:1,forms:[form,{...form,id:'second-form'}]}))
       .toEqual({status:'ambiguous',candidates:[form.id,'second-form']});
+  });
+
+  it('matches positioned embedded text and artwork for every native page',()=>{
+    const input=prepared();
+    const {groups:[geometry],occurrences}=input.evidence.scanLayouts;
+    const logoBox=[25,25,155,35];
+    const nativeCatalog={version:1,forms:[{...form,fingerprint:{...form.fingerprint,native:{
+      labels:[{text:'Carrier footer',boxPt:[100,740,500,790]}],artwork:{logo:logoBox},
+    }}}]};
+    const native={selectedPages:input.selectedPages,evidence:{localNativePages:occurrences.map(page=>({
+      ...page,...geometry,lines:[{text:'Carrier footer',boxPt:[115,750,190,764]}],
+      images:[{prepared_asset_key:'asset1',pdf_drawn_box_xywh_pt:[...logoBox]}],
+    }))}};
+    expect(matchLocalForm(native,nativeCatalog)).toMatchObject({status:'matched',source:'native',form:{id:form.id},
+      pages:[{originalPage:5,graphics:[{role:'logo'}]},{originalPage:1,graphics:[{role:'logo'}]}]});
+    const wronglyLocated=structuredClone(native);
+    wronglyLocated.evidence.localNativePages[0].images[0].pdf_drawn_box_xywh_pt[0]+=20;
+    expect(matchLocalForm(wronglyLocated,nativeCatalog).status).toBe('unmatched');
+    const wrongGrid=structuredClone(native);
+    wrongGrid.evidence.localNativePages[0].vertical[0][0]+=20;
+    expect(matchLocalForm(wrongGrid,nativeCatalog).status).toBe('unmatched');
+    expect(matchLocalForm({...native,evidence:{...native.evidence,scanLayouts:input.evidence.scanLayouts}},nativeCatalog).status)
+      .toBe('unmatched');
   });
 });

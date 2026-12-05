@@ -57,6 +57,43 @@ export function matchScannedForm(prepared, catalog) {
   return {status:'matched', form:forms[0], pages};
 }
 
+function nativeGraphics(page, boxes) {
+  const graphics = [];
+  for (const [role, box] of Object.entries(boxes)) {
+    const matches = page.images.filter(image => image.prepared_asset_key &&
+      image.pdf_drawn_box_xywh_pt.every((value,index)=>Math.abs(value-box[index])<=3));
+    if (matches.length !== 1) return undefined;
+    graphics.push({...matches[0],role});
+  }
+  return graphics;
+}
+
+export function matchLocalForm(prepared, catalog) {
+  const native = prepared.evidence.localNativePages;
+  if (!native?.length) return {...matchScannedForm(prepared,catalog), source:'scan'};
+  if (catalog?.version !== 1 || !Array.isArray(catalog.forms) || !catalog.forms.length)
+    throw Error('Invalid local form catalog');
+  const byPage = new Map(native.map(page=>[page.originalPage,page]));
+  const selected = prepared.selectedPages;
+  if (prepared.evidence.scanLayouts || native.length !== selected.length || byPage.size !== native.length ||
+      new Set(selected).size !== selected.length || selected.some(page=>!byPage.has(page)))
+    return {status:'unmatched', source:'native', reason:'incomplete-or-mixed-layout'};
+  const pages = selected.map(page=>byPage.get(page));
+  const matches = [];
+  for (const form of catalog.forms) {
+    const fingerprint = form.fingerprint;
+    if (!fingerprint.native || !pages.every(page=>matchingGeometry(page,fingerprint) &&
+        fingerprint.native.labels.every(label=>hasLabel(page,label)))) continue;
+    const graphics = pages.map(page=>nativeGraphics(page,fingerprint.native.artwork));
+    if (graphics.every(Boolean)) matches.push({form,pages:pages.map((page,i)=>({...page,graphics:graphics[i]}))});
+  }
+  if (matches.length > 1) return {status:'ambiguous',source:'native',candidates:matches.map(({form})=>form.id)};
+  if (!matches.length) return {status:'unmatched',source:'native',reason:'no-registered-geometry-labels-and-artwork-match'};
+  if (matches[0].form.binding.type==='delivery-order' && pages.some(page=>page.pageCounter?.current!==1 || page.pageCounter?.total!==1))
+    return {status:'unmatched',source:'native',reason:'one-page-per-record-required'};
+  return {status:'matched',source:'native',...matches[0]};
+}
+
 function textRows(page, box) {
   const groups = [];
   for (const line of textIn(page.lines,box)) {
@@ -86,6 +123,36 @@ function cargoText(rows, sourcePage, boxPt, reviewRegions) {
   return {description:join(rows.slice(0,damaged >= 0 ? damaged : split >= 0 ? split : rows.length)), quantityInWords:''};
 }
 
+function nativeCargoText(page, box, reviewRegions) {
+  const spans = textIn(page.lines,box).sort((a,b)=>a.baselinePt-b.baselinePt || a.boxPt[0]-b.boxPt[0]);
+  const say = /^SAY\b\s*:?\s*/i;
+  const start = spans.find(span=>span.bold && say.test(span.text));
+  if (!start) return cargoText(textRows(page,box),page.originalPage,box,reviewRegions);
+  const summary = spans.filter(span=>span.bold && span.baselinePt>=start.baselinePt);
+  const description = spans.filter(span=>!summary.includes(span));
+  const overlapping = description.filter(line=>summary.some(amount=>Math.abs(amount.baselinePt-line.baselinePt)<=1.5 &&
+    Math.min(amount.boxPt[2],line.boxPt[2])-Math.max(amount.boxPt[0],line.boxPt[0])>2));
+  if (overlapping.length) {
+    reviewRegions.push({sourcePage:page.originalPage,field:'cargo.quantityInWords',status:'needs-review',
+      reason:'overprinted-embedded-text',boxPt:start.boxPt,embeddedText:overlapping.map(line=>line.text)});
+  }
+  return {description:description.map(line=>line.text).join('\n'),
+    quantityInWords:summary.map(line=>line.text).join('\n').replace(say,'').replace(/^:\s*/, '').trim()};
+}
+
+function addNativeHeading(definition, pages, nativeHeading) {
+  if (!nativeHeading) return;
+  const {nodeId, key} = nativeHeading;
+  const header = definition.sections[0].header;
+  const original = header.fragment.nodes[nodeId];
+  if (original?.type !== 'text-block') throw Error('Invalid native heading target in form');
+  const art = pages[0].graphics.find(image=>image.role==='heading');
+  const [, , width, height] = art.content_drawn_box_xywh_pt;
+  header.inputSchema.fields[key] = {type:'image', required:true, label:'Embedded heading artwork'};
+  header.fragment.nodes[nodeId] = {id:nodeId,type:'image',props:{source:{scope:'header',key},align:'right',
+    width:{value:width,unit:'pt'},height:{value:height,unit:'pt'}}};
+}
+
 function imageMarker(page, role, assets, assetBindings) {
   const matches = page.graphics?.filter(image => image.role === role) ?? [];
   if (matches.length !== 1 || !Object.hasOwn(assets,matches[0].prepared_asset_key))
@@ -94,7 +161,7 @@ function imageMarker(page, role, assets, assetBindings) {
   return assetBindings[key] = assets[key];
 }
 
-export function bindScannedForm({form,pages}, preparedAssets) {
+export function bindScannedForm({form,pages,source}, preparedAssets) {
   const binding = form.binding;
   if (binding.type !== 'delivery-order') throw Error('Unsupported local form binding');
   if (!Array.isArray(preparedAssets) || preparedAssets.some(key => typeof key !== 'string' || !assetKey.test(key)))
@@ -102,7 +169,9 @@ export function bindScannedForm({form,pages}, preparedAssets) {
   const templateId = randomUUID(), docKey = 'pdf-import-'+templateId;
   const assets = Object.fromEntries(preparedAssets.map(key => [key, randomUUID()]));
   const identity = {templateId,docKey,assets};
-  const definition = {...form.definition,templateId,docKey};
+  const definition = {...structuredClone(form.definition),templateId,docKey};
+  const nativeHeading = source==='native' ? binding.nativeHeading : undefined;
+  addNativeHeading(definition,pages,nativeHeading);
   const [section] = definition.sections;
   const assetBindings = {}, reviewRegions = [];
   const sections = pages.map(page => {
@@ -116,10 +185,12 @@ export function bindScannedForm({form,pages}, preparedAssets) {
       throw Error(`Unclear package count or unit on source page ${page.originalPage}`);
     const marks = text(cargo.marksAndContainers).split('\n');
     const containers = marks.filter(value => containerId.test(value)).map(number => ({number}));
-    const {description,quantityInWords} = cargoText(textRows(page,cargo.cargoDescriptionAndWords),
-      page.originalPage,cargo.cargoDescriptionAndWords,reviewRegions);
+    const {description,quantityInWords} = source==='native'
+      ? nativeCargoText(page,cargo.cargoDescriptionAndWords,reviewRegions)
+      : cargoText(textRows(page,cargo.cargoDescriptionAndWords),page.originalPage,cargo.cargoDescriptionAndWords,reviewRegions);
     return {sectionKey:section.sectionKey,instanceKey:'page_'+page.originalPage,
-      header:{...header,logo:imageMarker(page,'logo',assets,assetBindings)},
+      header:{...header,logo:imageMarker(page,'logo',assets,assetBindings),
+        ...(nativeHeading?{[nativeHeading.key]:imageMarker(page,'heading',assets,assetBindings)}:{})},
       data:{[binding.areaKey]:[
         {format:binding.detailFormat,data:{marks:marks.filter(value => !containerId.test(value)).join('\n'),containers,
           packageCount,packageUnit,description,grossWeightKg:text(cargo.grossWeightKg),measurementCbm:text(cargo.measurementCbm)}},

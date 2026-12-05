@@ -13,7 +13,7 @@ from pathlib import Path
 import pdfplumber
 import pymupdf
 from cell_geometry import page_tables
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 30
@@ -92,7 +92,25 @@ def is_scan_carrier(box, width, height):
     return visible_width * visible_height >= .75 * width * height
 
 
-def image_observations(page, width, height, assets, scratch, *, scanned):
+def trim_embedded_padding(raster, box):
+    x, y, width, height = box
+    white = Image.new('RGBA', raster.size, 'white')
+    white.alpha_composite(raster)
+    difference = ImageChops.difference(white.convert('RGB'), Image.new('RGB', raster.size, 'white'))
+    red, green, blue = difference.split()
+    ink = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    bounds = ink.point(lambda value: 255 if value > 24 else 0).getbbox()
+    if not bounds:
+        return raster, box
+    sx, sy = width / raster.width, height / raster.height
+    left, top, right, bottom = bounds
+    pad_x, pad_y = max(1, round(1.25 / sx)), max(1, round(1.25 / sy))
+    crop = (max(0, left-pad_x), max(0, top-pad_y), min(raster.width, right+pad_x), min(raster.height, bottom+pad_y))
+    l, t, r, b = crop
+    return raster.crop(crop), (x+l*sx, y+t*sy, (r-l)*sx, (b-t)*sy)
+
+
+def image_observations(page, width, height, assets, scratch, *, scanned, local_form=False):
     observations = []
     for image in page.findall("image"):
         x, y, w, h = (round(float(image.attrib[k]), 3) for k in ("left", "top", "width", "height"))
@@ -115,6 +133,9 @@ def image_observations(page, width, height, assets, scratch, *, scanned):
                 # Preserve the drawn aspect ratio, including anisotropic PDF image transforms.
                 scale = min(max(raster.width / w, raster.height / h), 2400 / max(w, h))
                 img = raster.convert("RGBA").resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
+                if local_form:
+                    img, content_box = trim_embedded_padding(img, (x, y, w, h))
+                    info['content_drawn_box_xywh_pt'] = [round(value, 3) for value in content_box]
                 key = assets.add(img)
             if key:
                 info["prepared_asset_key"] = key
@@ -187,14 +208,16 @@ def scan_runtime():
     return (read_scan, tesseract, language), None
 
 
-def evidence_for(selected, original_pages, assets, scratch):
+def evidence_for(selected, original_pages, assets, scratch, *, local_form=False):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
-    poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
     shapes = ElementTree.parse(geometry).getroot().findall("page")
-    canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+    canvases = [None] * len(original_pages)
+    if not local_form:
+        poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
+        canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
     result = []
-    scans, unread = [], []
+    scans, unread, local_native = [], [], []
     runtime = None
     with pdfplumber.open(selected) as pdf, pymupdf.open(selected) as native:
         for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
@@ -212,6 +235,14 @@ def evidence_for(selected, original_pages, assets, scratch):
                         scans.append(read_scan(native_page, original, scratch, tesseract, language, assets=assets))
                     except (OSError, ValueError, subprocess.SubprocessError):
                         unread.append({"originalPage": original, "reason": "scan-read-failed"})
+            if local_form:
+                if not scanned:
+                    from native_form import observe_native_form
+                    images = image_observations(shape, page.width, page.height, assets, scratch, scanned=False, local_form=True)
+                    observation = observe_native_form(page, native_page, images)
+                    if observation:
+                        local_native.append({"originalPage": original, **observation})
+                continue
             with Image.open(raster) as bitmap:
                 rules = writing_rules(page, bitmap, assets)
             result.append({
@@ -228,6 +259,8 @@ def evidence_for(selected, original_pages, assets, scratch):
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
     evidence = {"coordinates": "PDF points from the top left", "pages": result}
+    if local_native:
+        evidence["localNativePages"] = local_native
     if scans or unread:
         from scan_layout import group_scanned_pages
         evidence["scanLayouts"] = {
@@ -275,6 +308,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--pages", type=lambda value: [int(page) for page in value.split(",")])
+    parser.add_argument("--local-form", action="store_true")
     args = parser.parse_args()
     if args.source.stat().st_size > MAX_BYTES:
         raise ValueError("Source PDF exceeds the import size limit")
@@ -288,7 +322,7 @@ def main():
             selected = args.output / "selected.pdf"
             pages, count = selected_pdf(args.source.resolve(), args.pages, selected, Path(temp))
             assets = Assets(args.output)
-            evidence = evidence_for(selected, pages, assets, Path(temp))
+            evidence = evidence_for(selected, pages, assets, Path(temp), local_form=args.local_form)
         metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values()), "evidence": evidence}
         (args.output / "prepared.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf8")
     except Exception:

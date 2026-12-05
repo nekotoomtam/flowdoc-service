@@ -4,7 +4,7 @@ import {open,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
-import {bindScannedForm,matchScannedForm} from './local-form.mjs';
+import {bindScannedForm,matchLocalForm} from './local-form.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4]
@@ -15,7 +15,7 @@ const usage = `PDF Import operator tool
 Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 30).
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
 Image-only pages use OpenCV and Tesseract during prepare when available, including separate color graphics when detected.
-Local matches one complete scanned layout against the supplied local form catalog. It does not call a model.
+Local matches a complete PDF layout with embedded text or an image-only scan against the supplied form catalog. It does not call a model.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
@@ -40,9 +40,10 @@ async function save(path,data){
 }
 const assetKey=/^asset[1-9][0-9]*$/;
 
-async function prepare(source,out,pages){
+async function prepare(source,out,pages,localForm=false){
   const file=fileURLToPath(new URL('prepare.py',import.meta.url));
-  const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(source),out,...(pages?['--pages',pages]:[])],{
+  const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(source),out,...(pages?['--pages',pages]:[]),
+    ...(localForm?['--local-form']:[])],{
     stdio:'inherit',windowsHide:true,timeout:600_000,
   });
   if(result.error||result.status!==0)throw new Error('PDF preparation failed');
@@ -65,11 +66,11 @@ async function local(source,work,catalogPath,pages){
   const catalog=await json(resolve(catalogPath));
   const dir=resolve(work);
   const beforePrepare=performance.now();
-  const prepared=await prepare(source,dir,pages);
+  const prepared=await prepare(source,dir,pages,true);
   const afterPrepare=performance.now();
-  const match=matchScannedForm(prepared,catalog);
+  const match=matchLocalForm(prepared,catalog);
   const afterMatch=performance.now();
-  const receipt={status:match.status,selectedPages:prepared.selectedPages,providerCalls:0,
+  const receipt={status:match.status,source:match.source,selectedPages:prepared.selectedPages,providerCalls:0,
     prepareMs:afterPrepare-beforePrepare,matchMs:afterMatch-afterPrepare};
   if(match.status!=='matched'){
     await save(join(dir,'local-match.json'),{...receipt,reason:match.reason,candidates:match.candidates,totalMs:performance.now()-started});
