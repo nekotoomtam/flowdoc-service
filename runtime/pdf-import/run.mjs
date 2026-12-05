@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
 import {bindScannedForm,matchLocalForm} from './local-form.mjs';
+import {applyRegionalEvidence,buildRegionalRequest,planRegionalOcr} from './local-region.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4]
@@ -16,6 +17,7 @@ Use a new private WORK_DIR for prepare. Omit --pages to select all pages (up to 
 Prepare requires Poppler and Python with runtime/pdf-import/requirements.txt.
 Image-only pages use OpenCV and Tesseract during prepare when available, including separate color graphics when detected.
 Local matches a complete PDF layout with embedded text or an image-only scan against the supplied form catalog. It does not call a model.
+For registered fields with embedded images, local reads only those regions and saves any conflicting choices as an unsent request.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
@@ -61,6 +63,18 @@ function requireValid(result,stage){
   return result.value;
 }
 
+async function readLocalRegions(dir,match){
+  const plan=planRegionalOcr(match);
+  if(!plan.length)return [];
+  await save(join(dir,'regional-plan.json'),plan);
+  const program=fileURLToPath(new URL('region_ocr.py',import.meta.url));
+  const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',['-B',program,dir],{
+    encoding:'utf8',windowsHide:true,timeout:120_000,maxBuffer:2*1024*1024,
+  });
+  if(result.error||result.status!==0)throw new Error('Regional OCR process failed');
+  return JSON.parse(result.stdout);
+}
+
 async function local(source,work,catalogPath,pages){
   const started=performance.now();
   const catalog=await json(resolve(catalogPath));
@@ -78,18 +92,32 @@ async function local(source,work,catalogPath,pages){
     console.log(JSON.stringify(receipt));
     return;
   }
+  const regionStarted=performance.now();
+  const reads=await readLocalRegions(dir,match);
+  const regionalOcrMs=performance.now()-regionStarted;
   const beforeBind=performance.now();
   const {identity,draft,reviewRegions}=bindScannedForm(match,prepared.assets);
+  const {tasks,review,fields}=applyRegionalEvidence(draft,reads);
+  reviewRegions.push(...review);
+  if(review.length&&!draft.limitations.length)draft.limitations.push('Some source text requires review. See the local import review regions.');
   const {validateTemplate,prepareGeneration,composeDocument}=await import('@flowdoc/core');
   const template=requireValid(validateTemplate(draft.definition),'Validate template');
   const input=requireValid(prepareGeneration(template,draft.sampleRequest),'Bind scanned records');
   requireValid(composeDocument(template,input),'Compose document');
   const bindAndValidateMs=performance.now()-beforeBind;
+  const requestStart=performance.now();
+  const dryRun=await buildRegionalRequest(tasks,file=>readFile(join(dir,file)));
+  if(dryRun)await save(join(dir,'regional-dry-run.json'),dryRun);
+  const requestBuildMs=performance.now()-requestStart;
+  if(reads.length)await save(join(dir,'regional-evidence.json'),{reads,fields,tasks});
   await save(join(dir,'draft.json'),draft);
   await save(join(dir,'review-regions.json'),reviewRegions);
   await save(join(dir,'identity.json'),identity);
-  const report={...receipt,formId:match.form.id,sections:draft.definition.sections.length,
+  const report={...receipt,source:reads.length?'hybrid':match.source,formId:match.form.id,sections:draft.definition.sections.length,
     records:draft.sampleRequest.sections.length,reviewRegions:reviewRegions.length,
+    regionalOcrMs,tesseractMs:reads.reduce((ms,read)=>ms+(read.ocrMs??0),0),ocrRegions:reads.filter(read=>read.cropFile).length,
+    wholePageOcr:prepared.evidence.scanLayouts?.occurrences.length??0,
+    dryRunTasks:tasks.length,dryRunRequestBytes:dryRun?Buffer.byteLength(JSON.stringify(dryRun)):0,requestBuildMs,
     bindAndValidateMs,totalMs:performance.now()-started};
   await save(join(dir,'local-match.json'),report);
   console.log(JSON.stringify(report));
