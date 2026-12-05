@@ -23,9 +23,18 @@ PAGE_TIMEOUT_SECONDS = 45
 OCR_TIMEOUT_SECONDS = 25
 MAX_CELL_READS = 12
 MAX_RULES = 300
+MAX_TOKEN_RECHECKS = 6
 CELL_TOLERANCE_PT = 2.5
 COUNTER_LINE = re.compile(r"\s*\|?\s*page\s*([0-9lI|!]{1,5})\s*of\s*([0-9lI|!]{1,5})\s*\|?\s*", re.I)
 NUMBER = re.compile(r"[0-9]{1,5}")
+DIGITS = '0123456789'
+CONTAINER_CANDIDATE = re.compile(r'[A-Z]{3}[UJZ][A-Z0-9]{7}')
+CONTAINER_NUMBER = re.compile(r'[A-Z]{3}[UJZ][0-9]{7}')
+THAI_WORD = re.compile(r'[\u0e00-\u0e7f]+')
+
+
+class OcrReadError(ValueError):
+    pass
 
 
 def rasterize(page):
@@ -117,27 +126,30 @@ def merge_candidates(horizontal, vertical):
     return sorted(cells, key=lambda cell: (cell[0][1], cell[0][0], cell[0][3], cell[0][2]))
 
 
-def words_for(gray, path, dpi, executable, language, psm, deadline, numeric=False):
+def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=None):
     valid, encoded = cv2.imencode('.png', gray, [cv2.IMWRITE_PNG_COMPRESSION, 3])
     if not valid:
-        raise RuntimeError("Could not encode page for local OCR")
+        raise OcrReadError("Could not encode page for local OCR")
     path.write_bytes(encoded.tobytes())
     remaining = deadline - monotonic()
     if remaining <= 0:
-        raise RuntimeError("Local OCR exceeded its per-page deadline")
-    options = ['-c', 'tessedit_char_whitelist=0123456789'] if numeric else []
+        raise OcrReadError("Local OCR exceeded its per-page deadline")
+    options = ['-c', f'tessedit_char_whitelist={whitelist}'] if whitelist else []
     try:
         result = subprocess.run([str(executable), str(path), 'stdout', '--dpi', str(dpi), '-l', language,
-                                 '--psm', str(psm), *options, 'tsv'],
+                                 '--psm', str(psm), '-c', 'tessedit_create_tsv=1', *options],
                                 capture_output=True, encoding='utf-8', check=True,
                                 env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
                                 timeout=min(remaining, OCR_TIMEOUT_SECONDS))
     except subprocess.TimeoutExpired:
-        raise RuntimeError("Local OCR exceeded its per-page deadline") from None
+        raise OcrReadError("Local OCR exceeded its per-page deadline") from None
     except (OSError, subprocess.CalledProcessError):
-        raise RuntimeError("Tesseract could not run local OCR with the requested language") from None
+        raise OcrReadError("Tesseract could not run local OCR with the requested language") from None
+    rows = csv.DictReader(io.StringIO(result.stdout), delimiter='\t')
+    if not rows.fieldnames or 'conf' not in rows.fieldnames or 'text' not in rows.fieldnames:
+        raise OcrReadError("Tesseract did not return word positions")
     words = []
-    for row in csv.DictReader(io.StringIO(result.stdout), delimiter='\t'):
+    for row in rows:
         if row.get('level') != '5' or not row.get('text', '').strip():
             continue
         x, y, width, height = (int(row[key]) for key in ('left', 'top', 'width', 'height'))
@@ -149,7 +161,81 @@ def words_for(gray, path, dpi, executable, language, psm, deadline, numeric=Fals
 
 
 def text_for(words):
-    return ' '.join(word['text'] for word in words)
+    if not words:
+        return ''
+    text = [words[0]['text']]
+    for previous, current in zip(words, words[1:]):
+        x0, y0, _, y1 = current['box']
+        _, previous_top, previous_right, previous_bottom = previous['box']
+        # Tesseract TSV often separates Thai words even without a printed space.
+        close_thai = (THAI_WORD.fullmatch(previous['text']) and THAI_WORD.fullmatch(current['text'])
+                      and x0 - previous_right <= .45 * max(y1 - y0, previous_bottom - previous_top))
+        text.extend(('' if close_thai else ' ', current['text']))
+    return ''.join(text)
+
+
+def valid_container(text):
+    if not CONTAINER_NUMBER.fullmatch(text):
+        return False
+    # ISO 6346 assigns letters 10–38, skipping multiples of 11.
+    letters = (ord(letter) - ord('A') for letter in text[:4])
+    values = [10 + index + (index + 9) // 10 for index in letters] + list(map(int, text[4:-1]))
+    check = sum(value * (2 ** index) for index, value in enumerate(values)) % 11 % 10
+    return check == int(text[-1])
+
+
+def reread_token(gray, word, whitelist, read):
+    x0, y0, x1, y1 = word['box']
+    height, width = gray.shape
+    crop = gray[max(0, y0 - 2):min(height, y1 + 2), max(0, x0 - 2):min(width, x1 + 2)]
+    if not crop.size or crop.size > 40_000:
+        return None
+    reads = []
+    for zoom in (2, 4):
+        image = cv2.resize(crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+        _, image = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        image = cv2.copyMakeBorder(image, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+        words = read(image, 7, whitelist=whitelist, language_override='eng')
+        if len(words) != 1:
+            return None
+        reads.append(words[0])
+    first, second = reads
+    if first['text'] != second['text']:
+        return None
+    return first['text'], min(first['confidence'], second['confidence']), max(first['confidence'], second['confidence'])
+
+
+def refine_tokens(gray, lines, read):
+    tried = 0
+    for line in lines:
+        if len(line) != 1:
+            continue
+        word = line[0]
+        original, confidence = word['text'], word['confidence']
+        short_number = confidence < 80 and NUMBER.fullmatch(original)
+        suspect_container = (CONTAINER_CANDIDATE.fullmatch(original)
+                             and sum(char in DIGITS for char in original[4:]) >= 5
+                             and not valid_container(original))
+        if not (short_number or suspect_container):
+            continue
+        if tried >= MAX_TOKEN_RECHECKS:
+            break
+        tried += 1
+        alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' if suspect_container else ''
+        try:
+            result = reread_token(gray, word, alphabet + DIGITS, read)
+        except OcrReadError:
+            break
+        if result is None:
+            continue
+        text, lowest, highest = result
+        if text == original:
+            continue
+        if short_number and NUMBER.fullmatch(text) and lowest >= 80 and lowest >= confidence + 10:
+            line[0] = {**word, 'text': text, 'confidence': lowest, 'originalText': original}
+        elif (suspect_container and valid_container(text) and text[:4] == original[:4]
+              and sum(left != right for left, right in zip(text, original)) == 1 and highest >= 50):
+            line[0] = {**word, 'text': text, 'confidence': lowest, 'originalText': original}
 
 
 def bounds(words):
@@ -206,7 +292,7 @@ def numeric_recheck(gray, line, read, known):
         if crop.shape[0] < 40:
             crop = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
         crop = cv2.copyMakeBorder(crop, 20, 20, 24, 24, cv2.BORDER_CONSTANT, value=255)
-        digits.append(''.join(word['text'] for word in read(crop, 13, numeric=True)))
+        digits.append(''.join(word['text'] for word in read(crop, 13, whitelist=DIGITS)))
     return capture_numbers(digits)
 
 
@@ -293,17 +379,19 @@ def read_scan(page, original_page, scratch, tesseract, language='eng'):
     with tempfile.TemporaryDirectory(prefix='scan-', dir=Path(scratch)) as folder:
         path = Path(folder) / 'ocr.png'
 
-        def read(image, mode, numeric=False):
-            return words_for(image, path, dpi, tesseract, language, mode, deadline, numeric)
+        def read(image, mode, whitelist=None, language_override=None):
+            return words_for(image, path, dpi, tesseract, language_override or language, mode, deadline, whitelist)
 
         grouped = defaultdict(list)
         for word in read(gray, 11):
             grouped[word['line']].append(word)
         lines = list(grouped.values())
         counter = find_counter(gray, lines, horizontal, vertical, sx, sy, read)
+        refine_tokens(gray, lines, read)
     return {'originalPage': original_page, 'sizePt': rounded((page.rect.width, page.rect.height)),
             'deskewDegrees': round(angle, 3), 'horizontal': [rounded(line) for line in horizontal],
             'vertical': [rounded(line) for line in vertical],
             'lines': [{'text': text_for(line), 'boxPt': rounded(scale_box(bounds(line), sx, sy)),
-                       'confidence': round(sum(word['confidence'] for word in line) / len(line), 2)} for line in lines],
+                       'confidence': round(sum(word['confidence'] for word in line) / len(line), 2),
+                       **({'originalText': line[0]['originalText']} if 'originalText' in line[0] else {})} for line in lines],
             'pageCounter': counter}

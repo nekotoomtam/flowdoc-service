@@ -151,6 +151,15 @@ def scan_image_page(page, text, native_page):
     return False
 
 
+def default_ocr_language(tesseract):
+    try:
+        languages = subprocess.run([tesseract, "--list-langs"], capture_output=True, check=True,
+                                   encoding="utf-8", errors="replace", timeout=4).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return "eng"
+    return "tha+eng" if {"tha", "eng"}.issubset(line.strip() for line in languages) else "eng"
+
+
 def scan_runtime():
     configured = os.environ.get("PDF_IMPORT_TESSERACT")
     tesseract = shutil.which(configured or "tesseract")
@@ -164,7 +173,8 @@ def scan_runtime():
         from scan_reader import read_scan
     except ImportError:
         return None, "opencv-unavailable"
-    language = os.environ.get("PDF_IMPORT_OCR_LANG", "eng").strip()
+    language = os.environ.get("PDF_IMPORT_OCR_LANG")
+    language = default_ocr_language(tesseract) if language is None else language.strip()
     if not re.fullmatch(r"[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+)*", language):
         return None, "invalid-ocr-language"
     return (read_scan, tesseract, language), None
