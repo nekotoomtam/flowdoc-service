@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 from collections import defaultdict
+from itertools import islice
 from pathlib import Path
 from time import monotonic
 
@@ -24,6 +25,7 @@ OCR_TIMEOUT_SECONDS = 25
 MAX_CELL_READS = 12
 MAX_RULES = 300
 MAX_TOKEN_RECHECKS = 6
+LOW_WORD_CONFIDENCE = 20
 CELL_TOLERANCE_PT = 2.5
 COUNTER_LINE = re.compile(r"\s*\|?\s*page\s*([0-9lI|!]{1,5})\s*of\s*([0-9lI|!]{1,5})\s*\|?\s*", re.I)
 NUMBER = re.compile(r"[0-9]{1,5}")
@@ -31,6 +33,7 @@ DIGITS = '0123456789'
 CONTAINER_CANDIDATE = re.compile(r'[A-Z]{3}[UJZ][A-Z0-9]{7}')
 CONTAINER_NUMBER = re.compile(r'[A-Z]{3}[UJZ][0-9]{7}')
 THAI_WORD = re.compile(r'[\u0e00-\u0e7f]+')
+ABBREVIATION_REPEAT = re.compile(r'([A-Z]{1,4})([a-z])([A-Z]{1,4})(\.,?)')
 
 
 class OcrReadError(ValueError):
@@ -205,25 +208,33 @@ def reread_token(gray, word, whitelist, read):
     return first['text'], min(first['confidence'], second['confidence']), max(first['confidence'], second['confidence'])
 
 
-def refine_tokens(gray, lines, read):
-    tried = 0
+def refinement_candidates(lines):
     for line in lines:
-        if len(line) != 1:
+        if len(line) == 1:
+            word = line[0]
+            text = word['text']
+            if word['confidence'] < 80 and NUMBER.fullmatch(text):
+                yield line, 0, 'number', DIGITS, None
+            elif (CONTAINER_CANDIDATE.fullmatch(text) and sum(char in DIGITS for char in text[4:]) >= 5
+                  and not valid_container(text)):
+                yield line, 0, 'container', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + DIGITS, None
             continue
-        word = line[0]
-        original, confidence = word['text'], word['confidence']
-        short_number = confidence < 80 and NUMBER.fullmatch(original)
-        suspect_container = (CONTAINER_CANDIDATE.fullmatch(original)
-                             and sum(char in DIGITS for char in original[4:]) >= 5
-                             and not valid_container(original))
-        if not (short_number or suspect_container):
+        if sum(word['text'].isascii() and word['text'].isupper() for word in line) < 2:
             continue
-        if tried >= MAX_TOKEN_RECHECKS:
-            break
-        tried += 1
-        alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' if suspect_container else ''
+        for index, word in enumerate(line):
+            match = ABBREVIATION_REPEAT.fullmatch(word['text'])
+            if word['confidence'] < 50 and match:
+                before, repeated, after, punctuation = match.groups()
+                if repeated.upper() in (before[-1], after[0]):
+                    yield line, index, 'abbreviation', None, before + after + punctuation
+
+
+def refine_tokens(gray, lines, read):
+    for line, index, kind, whitelist, expected in islice(refinement_candidates(lines), MAX_TOKEN_RECHECKS):
+        word = line[index]
+        original = word['text']
         try:
-            result = reread_token(gray, word, alphabet + DIGITS, read)
+            result = reread_token(gray, word, whitelist, read)
         except OcrReadError:
             break
         if result is None:
@@ -231,11 +242,15 @@ def refine_tokens(gray, lines, read):
         text, lowest, highest = result
         if text == original:
             continue
-        if short_number and NUMBER.fullmatch(text) and lowest >= 80 and lowest >= confidence + 10:
-            line[0] = {**word, 'text': text, 'confidence': lowest, 'originalText': original}
-        elif (suspect_container and valid_container(text) and text[:4] == original[:4]
-              and sum(left != right for left, right in zip(text, original)) == 1 and highest >= 50):
-            line[0] = {**word, 'text': text, 'confidence': lowest, 'originalText': original}
+        if kind == 'number':
+            accept = NUMBER.fullmatch(text) and lowest >= 80 and lowest >= word['confidence'] + 10
+        elif kind == 'container':
+            accept = (valid_container(text) and text[:4] == original[:4] and highest >= 50
+                      and sum(left != right for left, right in zip(text, original)) == 1)
+        else:
+            accept = text == expected and lowest >= 80
+        if accept:
+            line[index] = {**word, 'text': text, 'confidence': lowest, 'originalText': original}
 
 
 def bounds(words):
@@ -249,6 +264,19 @@ def scale_box(box, sx, sy):
 
 def rounded(values):
     return [round(value, 2) for value in values]
+
+
+def observed_line(line, sx, sy):
+    observed = {'text': text_for(line), 'boxPt': rounded(scale_box(bounds(line), sx, sy)),
+                'confidence': round(sum(word['confidence'] for word in line) / len(line), 2)}
+    if any('originalText' in word for word in line):
+        observed['originalText'] = text_for([{**word, 'text': word.get('originalText', word['text'])} for word in line])
+    uncertain = [{'text': word['text'], 'boxPt': rounded(scale_box(word['box'], sx, sy)),
+                  'confidence': round(word['confidence'], 2)}
+                 for word in line if word['confidence'] < LOW_WORD_CONFIDENCE]
+    if uncertain:
+        observed['lowConfidenceWords'] = uncertain
+    return observed
 
 
 def capture_numbers(pair):
@@ -391,7 +419,5 @@ def read_scan(page, original_page, scratch, tesseract, language='eng'):
     return {'originalPage': original_page, 'sizePt': rounded((page.rect.width, page.rect.height)),
             'deskewDegrees': round(angle, 3), 'horizontal': [rounded(line) for line in horizontal],
             'vertical': [rounded(line) for line in vertical],
-            'lines': [{'text': text_for(line), 'boxPt': rounded(scale_box(bounds(line), sx, sy)),
-                       'confidence': round(sum(word['confidence'] for word in line) / len(line), 2),
-                       **({'originalText': line[0]['originalText']} if 'originalText' in line[0] else {})} for line in lines],
+            'lines': [observed_line(line, sx, sy) for line in lines],
             'pageCounter': counter}
