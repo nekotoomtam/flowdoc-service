@@ -3,6 +3,7 @@ import {mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {planFromEvidence} from './layout-plan.mjs';
 import {composePlannedPage} from './layout-compose.mjs';
+import {packLayoutDrafts} from './layout-pack.mjs';
 import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
 
 async function json(path){return JSON.parse(await readFile(path,'utf8'));}
@@ -21,6 +22,14 @@ function checkDecision(context,result){
   return interpretPaginationResponse(context,{formType:result.formType,paginationEvidence:result.paginationEvidence,...decisions,unknowns});
 }
 
+function decisionForPage(decision,pageNumber) {
+  return {...decision,selectedPages:[pageNumber],
+    decisions:Object.fromEntries(Object.entries(decision.decisions).map(([role,item])=>[role,{
+      ...item,targets:item.targets.filter(ref=>ref.pageNumber===pageNumber),
+      evidence:item.evidence.filter(ref=>ref.pageNumber===pageNumber),
+    }]))};
+}
+
 export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagination-decision.json'),decision:receipt,embedTableAnchor}){
   const {evidence,sourcePageCount}=await readPreparedPagination(dir);
   const result=receipt??await json(decisionPath);
@@ -33,8 +42,15 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
     throw new Error('Pagination decision does not match this preparation');
   }
   const decision=checkDecision(context,result);
-  const plan=planFromEvidence(evidence,decision);
-  const candidate=composePlannedPage(plan,await import('@flowdoc/core'),{embedTableAnchor});
+  const core=await import('@flowdoc/core');
+  const candidates=[];
+  for(const page of evidence.pages){
+    const plan=planFromEvidence({...evidence,pages:[page]},decisionForPage(decision,page.pageNumber));
+    const candidate=composePlannedPage(plan,core,{embedTableAnchor});
+    if(candidate.status!=='preview')return {...candidate,pageNumbers:[page.pageNumber]};
+    candidates.push(candidate);
+  }
+  const candidate=packLayoutDrafts(candidates,core);
   if(candidate.status!=='preview')return candidate;
   const {default:sharp}=await import('sharp');
   const staging=await mkdtemp(join(dirname(out),'.layout-draft-'));
@@ -54,5 +70,5 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
     throw new Error('Unable to store the draft package', {cause:error});
   }
   return {status:'preview',sourcePages:evidence.pages.map(page=>page.pageNumber),templateId:candidate.draft.definition.templateId,
-    sourceStrokeCount:candidate.proof.strokes.length};
+    sourceStrokeCount:candidates.reduce((sum,page)=>sum+page.proof.strokes.length,0)};
 }

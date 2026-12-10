@@ -104,18 +104,19 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
           update(job,'generate','local-compose');
           await composeDraft({prepared,evidence,signal});
         }else{
-          // The editable assembler currently supports one native source page with a closed table.
-          if(selectedPages.length!==1||evidence.pages[0]?.sourceType!=='pdf_native')
-            return sendReview('layout-needs-review',selectedPages);
+          const unsupported=evidence.pages.filter(page=>page.sourceType!=='pdf_native').map(page=>page.pageNumber);
+          if(unsupported.length)return sendReview('layout-needs-review',unsupported);
           update(job,'generate','waiting');
           const decision=await decide(context,{evidence,signal});
           signal.throwIfAborted();
           update(job,'generate','assemble');
           draftDir=join(dir,'assembled');
           const result=await assembleLayoutDraft({dir:prepared,out:draftDir,decision,embedTableAnchor:false});
-          if(result.status!=='preview')return sendReview('layout-needs-review',selectedPages);
-          const {pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form}=await readJson(join(draftDir,'compile-report.json'));
-          layout={pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form};
+          if(result.status!=='preview')return sendReview('layout-needs-review',result.pageNumbers??selectedPages);
+          const report=await readJson(join(draftDir,'compile-report.json'));
+          const measured=({pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form,sectionDefinitionId})=>
+            ({pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form,sectionDefinitionId});
+          layout=report.pages?{pages:report.pages.map(measured)}:measured(report);
         }
       }else{
         update(job,'generate','waiting');
@@ -142,7 +143,7 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
         });
         await client.query('INSERT INTO perm_owners(po_template_id,po_customer) VALUES ($1,$2)',[value.templateId,job.company]);
         if(layout)await client.query('INSERT INTO draft_import_layouts(template_id,definition_fingerprint,layout_json) VALUES ($1,$2,$3)',
-          [value.templateId,value.fingerprint,JSON.stringify({...layout,sectionDefinitionId:definition.sections[0].id})]);
+          [value.templateId,value.fingerprint,JSON.stringify(layout.pages?layout:{...layout,sectionDefinitionId:definition.sections[0].id})]);
         return value;
       });
       sample.importSample={...sample.importSample,docKey:saved.docKey};

@@ -1,5 +1,7 @@
 const EDGE_TOLERANCE_PT = 0.35;
 const CORE_HAIRLINE_WIDTH_PT = 0.5;
+// The composer accepts standard paper dimensions reported to whole PDF points.
+const PAGE_SIZE_TOLERANCE_PT = 1;
 
 const close = (left,right,tolerance = EDGE_TOLERANCE_PT) => Math.abs(left-right) <= tolerance;
 const near = (value,min,max) => value >= min-EDGE_TOLERANCE_PT && value <= max+EDGE_TOLERANCE_PT;
@@ -98,7 +100,7 @@ export function projectMeasuredStrokes(proof,pages) {
   const [width,height] = proof.pageSize;
   const table = proof.tableBoxPt;
   if (!(width > 0 && height > 0 && insidePage(table,width,height))) throw new Error('Invalid measured table geometry');
-  if (pages.some(page => !close(page.widthPt,width) || !close(page.heightPt,height))) {
+  if (pages.some(page => !close(page.widthPt,width,PAGE_SIZE_TOLERANCE_PT) || !close(page.heightPt,height,PAGE_SIZE_TOLERANCE_PT))) {
     throw new Error('Preview and source page sizes differ');
   }
 
@@ -187,17 +189,20 @@ export function projectMeasuredStrokes(proof,pages) {
   return {pages:projectedPages,strokeProof,warnings};
 }
 
-/** Apply trusted import geometry to the body pages of each matching section instance. */
-export function projectImportedLayout(proof,pages,sections){
-  const matching=new Set(sections.filter(section=>section.definitionId===proof.sectionDefinitionId).map(section=>section.sectionId));
+/** /** Apply each measured page plan to the body pages of its section instances. */
+export function projectImportedLayout(layout,pages,sections){
+  const definitions=new Map((layout.pages??[layout]).map(proof=>[proof.sectionDefinitionId,proof]));
   const bySection=new Map();
+  for(const {definitionId,sectionId} of sections){
+    const proof=definitions.get(definitionId);
+    if(proof)bySection.set(sectionId,{proof,indices:[]});
+  }
   pages.forEach((page,index)=>{
-    if(!matching.has(page.sectionId)||(page.pageRole&&page.pageRole!=='body'))return;
-    if(!bySection.has(page.sectionId))bySection.set(page.sectionId,[]);
-    bySection.get(page.sectionId).push(index);
+    if(!page.pageRole||page.pageRole==='body')bySection.get(page.sectionId)?.indices.push(index);
   });
   const result=[...pages],warnings=[];
-  for(const indices of bySection.values()){
+  for(const {indices,proof} of bySection.values()){
+    if(!indices.length)continue;
     const projected=projectMeasuredStrokes(proof,indices.map(index=>pages[index]));
     indices.forEach((index,offset)=>{result[index]=projected.pages[offset];});
     warnings.push(...projected.warnings);

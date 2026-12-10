@@ -89,6 +89,32 @@ def aligned(seed, current, tolerance):
     return min(seed) in matching and len(matching) >= 3
 
 
+def detached_non_record(groups, words, guides, start, record_bottom, closing_y, scale):
+    """Recognize a compact, centered block in a proven lane at the bottom of the table."""
+    if any(
+        group['reason'] != 'gap-after-body-without-a-confirmed-record-start' for group in groups
+    ):
+        return None
+    rows = [enclose([words[key]['bboxPt'] for key in group['textIds']]) for group in groups]
+    left, top, right, bottom = enclose(rows)
+    body_height = closing_y - start
+    if (top - record_bottom < max(4 * scale, .08 * body_height)
+            or bottom > closing_y
+            or closing_y - top > max(4.5 * scale, .22 * body_height)
+            or bottom - top > 3.5 * scale
+            or any(center(second, 1) - center(first, 1) > 1.8 * scale for first, second in pairwise(rows))):
+        return None
+    lane = next(((a['xPt'], b['xPt']) for a, b in pairwise(guides)
+                 if a['observedStrokeId'] and b['observedStrokeId'] and a['xPt'] <= left <= right <= b['xPt']), None)
+    if lane is None:
+        return None
+    lane_left, lane_right = lane
+    if (max(row[2] - row[0] for row in rows) < .45 * (lane_right - lane_left)
+            or any(abs(center(row, 0) - (lane_left + lane_right) / 2) > .45 * scale for row in rows)):
+        return None
+    return {'textIds': [key for group in groups for key in group['textIds']]}
+
+
 def find_open_records(page, heading):
     """Preserve editable source IDs with per-column text lines and explicit uncertainty."""
     left, _, right, start = heading['headerBoxPt']
@@ -133,6 +159,13 @@ def find_open_records(page, heading):
         spans.append({'id': f'open-record-{index}','bboxPt': rect,
                       'cells': [{'columnIndex': col, 'status': 'candidate' if lines else 'unoccupied', 'lines': lines}
                                 for col, lines in enumerate(record, 1)]})
+    summary = None
+    if close and seed and unassigned:
+        words_by_id = {item['id']: item for item in native}
+        record_bottom = max(record['bboxPt'][3] for record in spans)
+        summary = detached_non_record(unassigned, words_by_id, guides, start, record_bottom, close['bboxPt'][1], scale)
+    if summary:
+        unassigned = []
     review = set(item['reason'] for item in unassigned)
     if close is None:
         review.add('no-confirmed-painted-lower-boundary')
@@ -141,4 +174,5 @@ def find_open_records(page, heading):
     return {'records': spans,
             'bodyBoxPt': [left, start, right, close['bboxPt'][1] if close else max(r['bboxPt'][3] for r in spans)],
             'closingStrokeId': close['id'] if close else None,
+            'nonRecords': [summary] if summary else [],
             'unassigned': unassigned, 'reviewReasons': sorted(review)}

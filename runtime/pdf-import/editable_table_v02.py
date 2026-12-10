@@ -57,7 +57,7 @@ def editable_open_table(page, heading):
 
     measured = find_open_records(page, heading) or {
         'records': [], 'bodyBoxPt': None, 'closingStrokeId': None,
-        'unassigned': [], 'reviewReasons': ['no-supported-body-record'],
+        'nonRecords': [], 'unassigned': [], 'reviewReasons': ['no-supported-body-record'],
     }
     words = {item['id']: item['text'] for item in page['text']}
     left, top, right, _ = heading['headerBoxPt']
@@ -94,6 +94,10 @@ def editable_open_table(page, heading):
         'reviewTextIds': list(dict.fromkeys(key for item in measured['unassigned'] for key in item['textIds'])),
         'reviewReasons': measured['reviewReasons'],
         'reviewGroups': measured['unassigned'],
+        **({'nonRecordBlocks': [
+            {'id': f'table-open-1-summary-{index}', 'textIds': item['textIds']}
+            for index, item in enumerate(measured['nonRecords'], 1)
+        ]} if measured['nonRecords'] else {}),
     }
 
 

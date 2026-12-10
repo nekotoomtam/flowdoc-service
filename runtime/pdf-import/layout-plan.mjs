@@ -113,6 +113,45 @@ function graphicsPlan(page, assets, size, tableBox, closingStart) {
   return {strokes,images,assets:[...assets.values()]};
 }
 
+function validateTableFootprint(table,regions,page,size) {
+  requirePlan(validBox(table?.bboxPt,size),'unconfirmed-table-footprint');
+  const [left,top,right,bottom] = table.bboxPt;
+  if(table.basis === 'ruled_heading') {
+    const strokes=indexById(page.lines,'stroke');
+    const spansTable=(id,y)=>{
+      const stroke=strokes.get(id);
+      if(stroke?.sourceType!=='pdf_native'||stroke.style?.basis!=='exact')return false;
+      const [l,t,r,b]=stroke.bboxPt;
+      return Math.abs(t-y)<=.35&&Math.abs(b-y)<=.35&&l<=left+.35&&r>=right-.35;
+    };
+    requirePlan(table.regionId===null&&table.bodyEnd?.status==='observed_rule'&&
+      bottom===table.bodyEnd.yPt&&spansTable(table.bodyEnd.lineId,bottom)&&
+      Array.isArray(table.supportStrokeIds)&&table.supportStrokeIds.some(id=>spansTable(id,top)),
+    'unconfirmed-table-footprint');
+    return;
+  }
+  const region=regions.get(table.regionId);
+  requirePlan(table.basis==='closed_region'&&region?.sourceType==='pdf_native'&&validBox(region.bboxPt,size)&&
+    table.bboxPt.every((position,i)=>Math.abs(position-region.bboxPt[i])<=.05)&&
+    table.bodyEnd?.status==='bounded_by_region'&&Math.abs(table.bodyEnd.yPt-bottom)<=.05,
+  'unconfirmed-table-footprint');
+}
+
+function openReadings(readingOrder,table) {
+  const header={id:table.id,kind:'table_header',regionId:null,
+    textIds:table.columns.flatMap(column=>column.headingTextIds.flat())};
+  const rows=table.records.map(record=>({id:record.id,kind:'table_record',regionId:null,
+    textIds:record.cells.flatMap(cell=>cell.lineTextIds.flat())}));
+  const summaries=(table.nonRecordBlocks??[]).map(block=>({...block,kind:'table_non_record',regionId:null}));
+  const tableBlocks=[header,...rows,...summaries];
+  const claimed=new Set(tableBlocks.flatMap(block=>block.textIds));
+  const remaining=readingOrder.flatMap(block=>{
+    const textIds=block.textIds.filter(id=>!claimed.has(id));
+    return textIds.length?[{...block,textIds}]:[];
+  });
+  return [...tableBlocks,...remaining];
+}
+
 function compilePlan(evidence, decision) {
   requirePlan(evidence?.version === '0.2' && Array.isArray(evidence.pages) && evidence.pages.length === 1,'single-evidence-page-required');
   const [page] = evidence.pages;
@@ -126,17 +165,24 @@ function compilePlan(evidence, decision) {
   const assets = indexById(evidence.assets,'asset');
   const words = indexById(page.text,'text');
   const regions = indexById(page.regions,'region');
-  const readings = indexById(page.readingOrder,'reading-block');
+  const sourceReadings=indexById(page.readingOrder,'reading-block');
   requirePlan(Array.isArray(page.editableTables) && page.editableTables.length === 1,'one-editable-table-required');
   const [table] = page.editableTables;
-  requirePlan(table?.basis === 'closed_region' && validBox(table.bboxPt,size)
-    && regions.get(table.regionId)?.sourceType === 'pdf_native'
-    && validBox(regions.get(table.regionId)?.bboxPt,size)
-    && table.bboxPt.every((position,i) => Math.abs(position-regions.get(table.regionId).bboxPt[i]) <= .05)
-    && table.bodyEnd?.status === 'bounded_by_region' && Math.abs(table.bodyEnd.yPt-table.bboxPt[3]) <= .05,
-    'unconfirmed-table-footprint');
+  validateTableFootprint(table,regions,page,size);
   requirePlan(Array.isArray(table.reviewReasons) && Array.isArray(table.reviewTextIds)
     && !table.reviewReasons.length && !table.reviewTextIds.length, 'unresolved-source-table');
+  const ruled=table.basis==='ruled_heading';
+  const knownColumns = indexById(table.columns,'column');
+  const knownRecords = indexById(table.records,'record');
+  if(ruled){
+    requirePlan(table.nonRecordBlocks===undefined||Array.isArray(table.nonRecordBlocks),'invalid-table-summary');
+    const groups=[...table.columns.map(c=>c.headingTextIds),...table.records.flatMap(r=>r.cells.map(c=>c.lineTextIds))];
+    requirePlan(groups.every(lines=>Array.isArray(lines)&&lines.every(ids=>Array.isArray(ids)&&ids.length)),
+      'invalid-table-membership');
+    for(const item of table.nonRecordBlocks??[])requirePlan(Array.isArray(item?.textIds)&&item.textIds.length,'invalid-table-summary');
+    for(const block of sourceReadings.values())requirePlan(Array.isArray(block.textIds),'missing-text-membership');
+  }
+  const readings=ruled?indexById(openReadings(page.readingOrder,table),'reading-block'):sourceReadings;
 
   const used = new Set();
   function take(ids) {
@@ -153,13 +199,13 @@ function compilePlan(evidence, decision) {
     });
   }
   const headerIds = targetIds(decision,'fixedHeader','repeat_on_continuation',pageNumber);
-  const recordIds = targetIds(decision,'flowingRows','flow_across_pages',pageNumber);
+  // A single native record already has an unbreakable row in the authored graph.
+  const keepsSingleRecord=ruled&&knownRecords.size===1&&decision.decisions?.flowingRows?.policy==='keep_together';
+  const recordIds = targetIds(decision,'flowingRows',keepsSingleRecord?'keep_together':'flow_across_pages',pageNumber);
   const closingIds = targetIds(decision,'bottomContent','last_page_only',pageNumber);
   const [header] = headerIds.map(id => readings.get(id));
   requirePlan(headerIds.length === 1 && header?.kind === 'table_header' && header.regionId === table.regionId,
     'header-outside-selected-table');
-  const knownColumns = indexById(table.columns,'column');
-  const knownRecords = indexById(table.records,'record');
   requirePlan(knownColumns.size > 0 && sameIds(recordIds,[...knownRecords.keys()]),'record-membership-disagrees');
   const [tableLeft,tableTop,tableRight,tableBottom] = table.bboxPt;
   function tableLine(ids) {
@@ -198,12 +244,13 @@ function compilePlan(evidence, decision) {
 
   const closingRegionIds = new Set();
   const summaryTargets = new Set();
+  const summaryIds=new Set(ruled?table.nonRecordBlocks?.map(block=>block.id):[]);
   for (const id of closingIds) {
     const region = regions.get(id), block = readings.get(id);
     if (region) {
       requirePlan(validBox(region.bboxPt,size) && region.bboxPt[1] >= tableBottom-.35,'closing-region-overlaps-table');
       closingRegionIds.add(id);
-    } else if (block?.kind === 'table_non_record' && block.regionId === table.regionId) {
+    } else if (block?.kind === 'table_non_record' && block.regionId === table.regionId && (!ruled||summaryIds.has(block.id))) {
       summaryTargets.add(id);
     } else {
       throw new PlanReview('unknown-closing-target');
@@ -219,7 +266,7 @@ function compilePlan(evidence, decision) {
   const closing = {bboxPt:null,blocks:[],regions:[],policy:form.footerRegionIds.length?'repeat_on_continuation':'last_page_only'};
   for (const region of regions.values()) {
     if (region.id === table.regionId) continue;
-    if (closingRegionIds.has(region.id)) closing.regions.push(region);
+    if (closingRegionIds.has(region.id)||(ruled&&region.bboxPt[1]>=tableBottom-.35)) closing.regions.push(region);
     else if (region.bboxPt[3] <= tableTop+.35) upper.regions.push(region);
   }
   const summary = [];
@@ -230,9 +277,11 @@ function compilePlan(evidence, decision) {
       'missing-text-membership');
     const bboxPt = boxOf(block.textIds.map(id => words.get(id)));
     const metadata = {sourceId:block.id,regionId:block.regionId,bboxPt};
-    if (block.kind === 'table_non_record' && block.regionId === table.regionId) {
+    if (block.kind === 'table_non_record' && block.regionId === table.regionId && (!ruled||summaryIds.has(block.id))) {
+      requirePlan(!ruled||bboxPt[0]>=tableLeft-.5&&bboxPt[2]<=tableRight+.5&&
+        bboxPt[1]>=Math.max(...records.map(record=>record.bboxPt[3]))&&bboxPt[3]<=tableBottom+.5,'summary-outside-table-tail');
       summary.push({...metadata,policy:summaryTargets.has(block.id) ? 'last_page_only' : 'review',lines:visualLines(take(block.textIds))});
-    } else if (closingRegionIds.has(block.regionId)) {
+    } else if (closingRegionIds.has(block.regionId)||(ruled&&bboxPt[1]>=tableBottom-.35)) {
       closing.blocks.push({...metadata,lines:visualLines(take(block.textIds))});
     } else if (bboxPt[3] <= tableTop+.35) {
       upper.blocks.push({...metadata,lines:visualLines(take(block.textIds))});
@@ -246,7 +295,7 @@ function compilePlan(evidence, decision) {
   const unresolved = records.flatMap(record => record.cells.filter(cell => cell.status === 'unresolved')
     .map(cell => ({recordId:record.sourceId,columnId:cell.sourceColumnId})));
   return {status:'planned',page:{pageNumber,sizePt:size},
-    table:{sourceRegionId:table.regionId,bboxPt:table.bboxPt,bodyEndPt:table.bodyEnd.yPt,columns,
+    table:{sourceRegionId:table.regionId,sourceId:table.id,basis:table.basis,bboxPt:table.bboxPt,bodyEndPt:table.bodyEnd.yPt,columns,
       sourceHeadingId:header.id,records,summary,columnGuides:table.columnGuides},
     upper,closing,form,graphics,
     styles:[...styles.values()],relationships:page.relationships??[],

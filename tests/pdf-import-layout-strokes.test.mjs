@@ -78,3 +78,16 @@ test('a fixed form keeps the original upper grid, table frame and closing lines 
       proof.strokes.filter(stroke => stroke.sourceType === 'pdf_native').map(stroke => [stroke.id,stroke.bboxPt]));
   }
 });
+
+test('uses the measured strokes belonging to each imported section, allowing whole-point PDF paper sizes', () => {
+  const first={...proof,sectionDefinitionId:'first'};
+  const later={...proof,sectionDefinitionId:'later',strokes:[makeStroke('later-only',[20,10,179.75,10])]};
+  const layout={pages:[first,later]};
+  const rendered=projectImportedLayout(layout,[
+    page({widthPt:200.25,heightPt:250.89,sectionId:'a'}),page({sectionId:'b'}),
+  ],[{definitionId:'first',sectionId:'a'},{definitionId:'later',sectionId:'b'}]);
+  assert.equal(rendered.pages[0].borders.length,5);
+  assert.deepEqual(rendered.pages[1].borders.map(b=>b.nodeId),['measured-stroke~later-only']);
+  assert.throws(()=>projectImportedLayout(layout,[page({heightPt:252,sectionId:'a'})],[{definitionId:'first',sectionId:'a'}]),
+    /page sizes differ/);
+});

@@ -3,16 +3,21 @@ import {randomUUID} from 'node:crypto';
 const sizes = {Letter:[612,792], A4:[210*72/25.4,297*72/25.4]};
 const round = value => Math.round(value*1000)/1000;
 const pt = value => ({value:round(value),unit:'pt'});
+const floorPt = value => ({value:Math.floor(value*1000)/1000,unit:'pt'});
 const object = fields => ({type:'object',fields});
 // Allow minor font-metric drift in measured form bands.
 const bandTolerancePt = .35;
 const formBandSize = height => ({mode:'content',minHeight:pt(height),maxHeight:pt(height+bandTolerancePt)});
+const fallbackWidth = text => Array.from(text).reduce((sum,char)=>{
+  if(/\p{Mark}/u.test(char))return sum;
+  return sum+(/[\s.,:;|!'ilI]/.test(char)?.28:/[MW@%]/.test(char)?.93:/[A-Z\d]/.test(char)?.64:.56);
+},0);
 
 function paperFor(size) {
   for(const [name,dimensions] of Object.entries(sizes)) {
     const portrait = size.every((n,i)=>Math.abs(n-dimensions[i])<1);
-    if(portrait)return {name,orientation:'portrait'};
-    if(size.every((n,i)=>Math.abs(n-dimensions[1-i])<1))return {name,orientation:'landscape'};
+    if(portrait)return {name,orientation:'portrait',width:dimensions[0],height:dimensions[1]};
+    if(size.every((n,i)=>Math.abs(n-dimensions[1-i])<1))return {name,orientation:'landscape',width:dimensions[1],height:dimensions[0]};
   }
 }
 
@@ -28,7 +33,7 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     plan.review.unknownReadingBlockIds.length || plan.review.unassignedTextIds.length || plan.review.unresolved.length) {
     return {status:'review',reasons:['A complete bounded page and resolved table cells are required for the draft.'],review:plan.review};
   }
-  const [pageWidth,pageHeight]=plan.page.sizePt;
+  const {width:pageWidth,height:pageHeight}=paper;
   const [left,tableTop,right,tableBottom]=table.bboxPt;
   const fixedHeader=upper.policy==='repeat_on_continuation';
   const fixedFooter=closing.policy==='repeat_on_continuation';
@@ -39,7 +44,16 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   const sourceStyles=new Map(plan.styles.map(style=>[style.id,style]));
   let sequence=0;
   const next=()=>`n${++sequence}`;
-  const fontSize = line=>Math.max(2,sourceStyles.get(line?.runs[0]?.styleId)?.fontSizePt ?? 8);
+  const ruled=table.basis==='ruled_heading';
+  const fontSize = line=>{
+    const size=sourceStyles.get(line?.runs[0]?.styleId)?.fontSizePt ?? 8;
+    if(!ruled)return Math.max(2,size);
+    // The source font can be narrower than the render fallback. Preserve the measured
+    // ink box rather than giving nearby positioned rows wrapping text.
+    const [l,t,r,b]=line.bboxPt;
+    const units=fallbackWidth(line.text);
+    return Math.max(2,Math.min(size,(b-t)/1.3,(r-l+1)/Math.max(.5,units)));
+  };
   // The available Sarabun faces use a 1.3em line box in the Core/WASM
   // preview. Reserve that box so the positioned rows do not accumulate drift.
   const lineHeight = line=>Math.ceil(fontSize(line)*1300)/1000;
@@ -72,11 +86,11 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     fixedFields.set(value,key);
   }
 
-  function styleFor(line,height){
+  function styleFor(line,height,size=fontSize(line)){
     const source=sourceStyles.get(line?.runs[0]?.styleId);
     const sourceWeight=source?.fontWeight;
     const bold=sourceWeight==='bold'||(typeof sourceWeight==='number'&&sourceWeight>=600)||/\bbold\b/i.test(source?.fontFamily??'');
-    const style={fontFamilyKey:'sarabun',fontWeight:bold?'bold':'normal',fontSize:pt(fontSize(line)),lineHeightPt:height,color:rgb(source)};
+    const style={fontFamilyKey:'sarabun',fontWeight:bold?'bold':'normal',fontSize:pt(size),lineHeightPt:height,color:rgb(source)};
     const identity=JSON.stringify(style);
     if(!styleMap[identity]){
       styleMap[identity]=`s${Object.keys(styles).length+1}`;
@@ -119,9 +133,25 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
       const [x,,r]=line.bboxPt;
       const y=Math.max(start,blockTop(line));
       const height=lineHeight(line);
-      return {id:phrase(graph,line,{height,field:fixedFields.get(line)}),x:Math.max(left+gutter,x),y,
+      return {id:phrase(graph,line,{height,field:fixedFields.get(line)}),line,x:Math.max(left+gutter,x),y,
         r:Math.min(right, r+Math.max(4,(r-x)*.06)),b:y+height,sourceId:line.textIds.join(',')};
     }),...images.map(item=>imageNode(graph,item))].map(shape=>({...shape,x:round(shape.x),y:round(shape.y),r:round(shape.r),b:round(shape.b)}));
+    if(ruled){
+      // Some PDFs describe vertically adjacent lines with intersecting word boxes.
+      // Fit those lines to the measured row pitch before assigning horizontal lanes.
+      for(const shape of shapes.filter(item=>item.line)){
+        const originalHeight=shape.b-shape.y;
+        for(const next of shapes.filter(item=>item.line)){
+          const gap=next.y-shape.y;
+          if(gap>=originalHeight*.55&&gap<originalHeight&&Math.min(next.r,shape.r)-Math.max(next.x,shape.x)>3){
+            shape.b=Math.min(shape.b,next.y);
+          }
+        }
+        const height=round(shape.b-shape.y);
+        if(height<originalHeight)graph[shape.id].props.textStyleId=styleFor(shape.line,height,
+          Math.min(fontSize(shape.line),height/1.31));
+      }
+    }
     for(const shape of shapes){
       if(shape.y<start-.01||shape.b>end+.01||shape.x<left+gutter-.01||shape.r>right+.01)throw Error('A source item exceeds its band');
       for(const other of shapes){
@@ -225,7 +255,8 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   const endingNodeId=node(graph,'area',{props:{areaId:endingAreaId,verticalAlign:'bottom'}});
   const definition={schemaVersion:1,nodeModelVersion:20,version:1,templateId,docKey,name:'PDF structure preview',
     book:{contentSlot:'body',defaultPageLayoutId:'source'},
-    pageLayouts:{source:{page:{size:paper.name,orientation:paper.orientation,margin:{left:pt(left),right:pt(pageWidth-right),
+    // Independent rounding of the right margin must not make the measured grid wider than the paper.
+    pageLayouts:{source:{page:{size:paper.name,orientation:paper.orientation,margin:{left:pt(left),right:floorPt(pageWidth-right),
       top:pt(top),bottom:pt(pageHeight-bottom)}}}},
     styles,examples:[],globalSchema:object(globalFields),
     sections:[{id:randomUUID(),sectionKey,label:'Imported page',nameBase:'Imported page',inputSchema:object(fields),
@@ -248,7 +279,7 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     'Source word boxes guide layout. Source fonts and glyph baselines are approximated by the available font.',
     'Source strokes are a measured rendering layer, independent of the editable Model 20 graph.'];
   return {status:'preview',draft:{definition,sampleRequest,assetBindings,limitations}, assetCopies,
-    proof:{pageSize:plan.page.sizePt,columns:headings,sourceTableId:table.sourceRegionId,sourceHeadingId:table.sourceHeadingId,
+    proof:{pageSize:plan.page.sizePt,columns:headings,sourceTableId:table.sourceRegionId??table.sourceId,sourceHeadingId:table.sourceHeadingId,
       sourceRecordIds:table.records.map(record=>record.sourceId),sourceSummaryIds:table.summary.map(block=>block.sourceId),
       form,sourceClosingIds:closing.regions.map(region=>region.id),strokes:graphics.strokes,tableBoxPt:table.bboxPt,tableNodeId,headingNodeId,endingAreaId,
       anchors:{topMarginPt:top,bottomMarginPt:pageHeight-bottom,topHeadingTextPt:headingTop,closingStartPt:closingStart,sourceEndPt:bottom},

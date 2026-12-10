@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import {planFromEvidence} from '../runtime/pdf-import/layout-plan.mjs';
 import {interpretPaginationResponse, stagePaginationRequest} from '../runtime/pdf-import/pagination-evidence.mjs';
 
 const options = {model: 'offline-fixture', sourcePageCount: 5};
@@ -80,6 +81,39 @@ describe('Pagination staging for editable PDF tables', () => {
     expect(projected.blocks).toHaveLength(2);
     expect(context.references.has('p1:b1')).toBe(false);
     expect(interpretPaginationResponse(context, answer()).decisions.bottomContent.policy).toBe('review');
+  });
+
+  it('includes measured detached material as a non-record target without sending its text', () => {
+    const page = openPage(3, false);
+    Object.assign(page.editableTables[0], {nonRecordBlocks:[{id:'SOURCE-SUMMARY',textIds:['ambiguous']}]});
+    Object.assign(page, {readingOrder:[{id:'prior-block',regionId:null,kind:'unframed_text',textIds:['ambiguous']}]});
+    const context = stage(page);
+    expect(context.request.input).not.toMatch(/PRIVATE|SOURCE-|ambiguous/);
+    const [projected] = JSON.parse(context.request.input).pages;
+    expect(projected.tables[0].needsReview).toBe(false);
+    expect(projected.blocks.map((block: {kind:string}) => block.kind))
+      .toEqual(['table_header','table_record','table_non_record']);
+    const candidate = answer();
+    candidate.bottomContent = proposal('last_page_only', ['p1:t1:s1']);
+    expect(interpretPaginationResponse(context, candidate).decisions.bottomContent.targets)
+      .toMatchObject([{pageNumber:3,sourceId:'SOURCE-SUMMARY',kind:'table_non_record'}]);
+    candidate.bottomContent = proposal('last_page_only', ['p1:t1:d1']);
+    expect(() => interpretPaginationResponse(context,candidate)).toThrow('Invalid pagination response');
+  });
+
+  it('uses a validated keep-together decision for one already-unbreakable record', () => {
+    const page = openPage(3, false);
+    Object.assign(page, {images:[],readingOrder:[]});
+    for (const item of page.text) Object.assign(item, {sourceType:'pdf_native',runs:[{text:item.text,styleId:'font1'}]});
+    for (const stroke of page.lines) Object.assign(stroke, {sourceType:'pdf_native',style:{basis:'exact'}});
+    Object.assign(page.editableTables[0], {nonRecordBlocks:[{id:'SOURCE-SUMMARY',textIds:['ambiguous']}]});
+    const candidate = answer();
+    candidate.flowingRows = proposal('keep_together', ['p1:t1:d1']);
+    candidate.bottomContent = proposal('last_page_only', ['p1:t1:s1']);
+    const decision = interpretPaginationResponse(stage(page),candidate);
+    const plan = planFromEvidence({version:'0.2',pages:[page],styles:[{id:'font1'}],assets:[]},decision);
+    expect(plan).toMatchObject({status:'planned',table:{records:[{sourceId:'SOURCE-RECORD'}],
+      summary:[{sourceId:'SOURCE-SUMMARY',policy:'last_page_only'}]}});
   });
 
   it('rejects missing lower rule references and review text already assigned to a record', () => {

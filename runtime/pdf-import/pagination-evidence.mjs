@@ -117,6 +117,20 @@ function readOpenTable(table, ref, words, strokes, pageSize, register) {
     return {id: recordRef, kind: 'table_record', tableId: ref, regionId: null,
       bboxPt: union(ids.map(key => words.get(key))), textItemCount: ids.length};
   });
+  const nonRecordBlocks = table.nonRecordBlocks ?? [];
+  requireEvidence(Array.isArray(nonRecordBlocks));
+  const recordBottom = Math.max(bboxPt[1], ...blocks.map(block => block.bboxPt[3]));
+  const summaries = nonRecordBlocks.map((block, index) => {
+    const summaryRef = `${ref}:s${index + 1}`;
+    register(block, 'block', summaryRef, 'table_non_record');
+    const ids = take(block.textIds);
+    requireEvidence(ids.length > 0 && bodyEnd.status === 'observed_rule' && blocks.length > 0);
+    const measured = union(ids.map(key => words.get(key)));
+    requireEvidence(measured[0] >= bboxPt[0] - .5 && measured[2] <= bboxPt[2] + .5 &&
+      measured[1] > recordBottom && measured[3] <= bodyEnd.yPt);
+    return {id: summaryRef, kind: 'table_non_record', tableId: ref, regionId: null,
+      bboxPt: measured, textItemCount: ids.length};
+  });
   const reviewItemCount = take(reviewTextIds).length;
   const needsReview = bodyEnd.status === 'unresolved' || reviewItemCount > 0 || reviewReasons.length > 0 ||
     safeColumns.some(column => column.unresolvedCells > 0) || blocks.length === 0;
@@ -124,7 +138,7 @@ function readOpenTable(table, ref, words, strokes, pageSize, register) {
     table: {id: ref, regionId: null, bboxPt, columns: safeColumns, observedBodyBoxPt,
       bodyEnd: {status: bodyEnd.status, yPt: bodyEnd.yPt}, reviewItemCount, needsReview},
     blocks: [{id: ref, kind: 'table_header', tableId: ref, regionId: null,
-      bboxPt: union(headingIds.map(key => words.get(key))), textItemCount: headingIds.length}, ...blocks],
+      bboxPt: union(headingIds.map(key => words.get(key))), textItemCount: headingIds.length}, ...blocks, ...summaries],
     usedWords,
   };
 }
@@ -235,7 +249,10 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
     bottomContent: decision(policies.bottomContent),
     paginationEvidence: enumOf(mayObservePagination ? ['not_observed', 'observed'] : ['not_observed']),
     unknowns: {type: 'array', items: object({reason: text, evidenceIds: ids})}});
-  const request = {model, store: false, instructions: openTables.length ? instructions + openInstructions : instructions,
+  const hasOpenSummaries = pages.some(page => page.blocks.some(block => block.kind === 'table_non_record' && block.tableId));
+  const detached = ' A table_non_record block below the final measured record is separate from the flowing records. Consider it for bottomContent. For multiple independent complete forms, apply supported policies to each source page and cite its own table header, records, and detached blocks as targets.';
+  const request = {model, store: false, instructions: instructions +
+    (openTables.length ? openInstructions : '') + (hasOpenSummaries ? detached : ''),
     input: JSON.stringify({sourcePageCount, pages}),
     max_output_tokens: 1400, text: {format: {type: 'json_schema', name: 'flowdoc_pagination_evidence', strict: true, schema}}};
   const requestBytes = Buffer.byteLength(JSON.stringify(request));
