@@ -90,11 +90,13 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
   expect(unavailable.headers).not.toHaveProperty('x-flowdoc-warning-codes');
   expect(unavailable.json()).toEqual({code:'RENDER_UNAVAILABLE'});
 
+  expect((await app.inject('/flowdoc/v1/templates')).statusCode).toBe(404);
   const spec=await app.inject('/flowdoc/v1/docs/json');
   expect(spec.statusCode).toBe(200);
   const document=spec.json();
   const operations=Object.values(document.paths).flatMap(path=>Object.values(path));
-  expect(operations).toHaveLength(8);
+  expect(document.paths['/flowdoc/v1/templates']).toBeUndefined();
+  expect(operations).toHaveLength(7);
   for(const operation of operations){
    expect(operation.security).toEqual([{serviceToken:[]}]);
    expect(operation.parameters?.find(p=>p.name==='x-flowdoc-tag')).toBeUndefined();

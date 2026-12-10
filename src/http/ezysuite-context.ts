@@ -13,9 +13,8 @@ import type {TemplateDefinition} from '@flowdoc/core';
 import type {DocumentJobRenderer} from '../jobs/render.js';
 import {createPublishedPdfRenderer,type PublishedPdfDependencies} from './render-published-pdf.js';
 import {withRequestSignal} from './request-signal.js';
-import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,catalogSearchInput,catalogSearchQuery,
-  apiScopeRows,listCatalog,readCatalogFilters,searchCatalog,summarizeCatalog,summaryResponse,usesPagedCatalog,
-  validateSummaryQuery} from './ezysuite-catalog.js';
+import {catalogErrorResponse,catalogSearchInput,catalogSearchQuery,apiScopeRows,searchCatalog,
+  summarizeCatalog,summaryResponse,validateSummaryQuery} from './ezysuite-catalog.js';
 
 function errorResponse(description: string, code: string) {
   return {description, type: 'object', additionalProperties: false, required: ['code'],
@@ -41,34 +40,11 @@ const contextSchema = {
 
 const catalogUnavailable=errorResponse('ไม่สามารถอ่านคลังโครงเอกสารได้','CATALOG_UNAVAILABLE');
 
-const listSchema = {
-  ...contextSchema,
-  operationId: 'listTemplates',
-  'x-overview': 'ใช้แสดงรายการโครงเอกสารตามสิทธิ์ของการเชื่อมต่อ แล้วนำ templateId ของโครงที่เลือกไปใช้ต่อ',
-  tags: ['โครงเอกสาร'],
-  summary: 'ดูรายการโครงเอกสาร',
-  description: 'แสดงเฉพาะโครงในคลังที่การเชื่อมต่อมีสิทธิ์ดูรายการ ระบุ limit เพื่อค้นหา กรอง และอ่านทีละหน้า เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ส่ง nextCursor เป็น cursor พร้อมตัวกรองเดิมเมื่อโหลดหน้าต่อไป โหมดแบ่งหน้าอ่านข้อมูลปัจจุบัน ให้เริ่มใหม่เมื่อรายการเปลี่ยนหรือ cursor หมดอายุ',
-  querystring:{...contextSchema.querystring,properties:{...contextSchema.querystring.properties,...catalogQueryProperties}},
-  response: {...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable, 200: {
-    description: 'รายการโครงตามขอบเขตสิทธิ์ของการเชื่อมต่อ', type: 'object', required: ['items'],
-    example: {items: [{
-      templateId:'3918cf27-f39a-4988-94d8-813300214abe',docKey:'invoice-standard',name:'ใบแจ้งหนี้',
-      canRead:true,canViewVersions:true,category:{id:'billing',name:'Billing'},
-      status:'changed',updatedAt:'2026-11-29T08:31:00.000Z',apiVersion:1
-    }],nextCursor:null},
-    properties: {
-      nextCursor:{type:'string',nullable:true,description:'มีเฉพาะโหมดแบ่งหน้า null หมายถึงครบแล้ว'},
-      items: {type: 'array', items: {type: 'object',
-        required: ['templateId','docKey','name','canRead','canViewVersions'],
-        properties: {templateId: {type: 'string'}, docKey: {type: 'string'}, name: {type: 'string'},
-          canRead: {type: 'boolean'}, canViewVersions: {type: 'boolean'},...catalogItemProperties}}}
-    }
-  }}
-};
+const catalogTags=['โครงเอกสาร'];
 
 const {$schema:searchBodyDialect,...searchBodySchema}=z.toJSONSchema(catalogSearchInput,{target:'draft-7',io:'input'});
 const searchSchema={
-  ...contextSchema,operationId:'searchTemplates',tags:listSchema.tags,
+  ...contextSchema,operationId:'searchTemplates',tags:catalogTags,
   summary:'ค้นหาโครงเอกสาร',
   'x-overview':'ค้นหาโครงตามสิทธิ์ของการเชื่อมต่อและโหลดผลลัพธ์ทีละหน้า',
   description:'ค้นหาบางส่วนของชื่อหรือรหัสโครง กรองตามการมีรุ่นเผยแพร่ และเรียงจากโครงที่อัปเดตล่าสุด ส่ง cursor จาก nextCursor พร้อมตัวกรองและ limit เดิมเพื่ออ่านหน้าถัดไป',
@@ -88,7 +64,7 @@ const searchSchema={
 };
 
 const summarySchema={
-  ...contextSchema,operationId:'summarizeTemplateCatalog',tags:listSchema.tags,
+  ...contextSchema,operationId:'summarizeTemplateCatalog',tags:catalogTags,
   summary:'ดูภาพรวมคลังโครงเอกสาร',
   'x-overview':'ใช้แสดงจำนวนโครงเอกสารตามขอบเขตสิทธิ์ของการเชื่อมต่อ',
   description:'คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF',
@@ -97,7 +73,7 @@ const summarySchema={
 
 const detailSchema = {
   ...contextSchema,
-  tags: listSchema.tags,
+  tags: catalogTags,
   operationId: 'getTemplate',
   'x-overview': 'ใช้ยืนยันว่าเลือกเอกสารถูกใบ และตรวจเลขแก้ไขของร่างเมื่อเปิดหน้ารายละเอียด',
   summary: 'ดูรายละเอียดโครงเอกสาร',
@@ -189,15 +165,6 @@ function pdfWarningCodes(warnings:readonly {code:string}[]):string {
 const scopedDocuments = `FROM (${apiScopeRows('k.company','k.workspace_id','k.key_id')}) granted
   JOIN templates t ON t.tpl_id=granted.id`;
 
-// The grant and its current per-document bindings must be read in the same snapshot.
-const listProjection = `, ARRAY(
-  SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
-    'canRead',bool_or(granted.action='read'), 'canViewVersions',bool_or(granted.action='versions'))
-  ${scopedDocuments}
-  GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name HAVING bool_or(granted.action='list')
-  ORDER BY t.tpl_name,t.tpl_id
-) AS items`;
-
 const detailProjection = `, (
   SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
     'draftRevision',COALESCE((SELECT tc_revision FROM template_current WHERE tc_template_id=t.tpl_id),0),
@@ -218,7 +185,7 @@ const schemaProjection = `, (SELECT bool_or(granted.action='schema')
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:DocumentJobRenderer|PublishedPdfDependencies) {
   const renderPublishedPdf=createPublishedPdfRenderer(pdf);
   let activeRenders=0;
-  function handler(operation: 'context' | 'list' | 'search' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
+  function handler(operation: 'context' | 'search' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const headers = request.raw.headersDistinct;
@@ -227,14 +194,12 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
       if (!token) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
       const digest = createHash('sha256').update(token[1]!).digest('hex');
 
-      const query=new URL(request.url,'http://localhost').searchParams;
-      const paged=operation==='list'&&usesPagedCatalog(query);
-      const catalogRead=operation==='summary'||operation==='search'||paged;
+      const catalogRead=operation==='summary'||operation==='search';
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest];
       if (operation==='detail'||operation==='versions'||operation==='schema'||operation==='render') values.push((request.params as {templateId:string}).templateId);
-      const projection = paged?'':{context: '', summary:'', search:'',list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      const projection = {context:'',summary:'',search:'',detail:detailProjection,versions:versionsProjection,schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         WITH key_context AS (
           SELECT w.ws_legacy_workspace_key AS company,k.wak_workspace_id AS workspace_id,
             w.ws_display_name AS display_name,k.wak_id AS key_id
@@ -258,19 +223,12 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
         if(catalogRead){
           const client=db as PoolClient; // Catalog operations use the read transaction below.
           if(operation==='summary'){
-            const invalid=validateSummaryQuery(query);
+            const invalid=validateSummaryQuery(new URL(request.url,'http://localhost').searchParams);
             if(invalid){reply.code(400);return invalid;}
             return summarizeCatalog(client,catalogScope);
           }
-          if(operation==='search'){
-            if(request.validationError)return fail(400,'INVALID_QUERY');
-            const page=await searchCatalog(client,catalogScope,request.body as z.infer<typeof catalogSearchInput>);
-            if('code' in page)reply.code(400);
-            return page;
-          }
-          const catalogRequest=readCatalogFilters(query);
-          if('code' in catalogRequest){reply.code(400);return catalogRequest;}
-          const page=await listCatalog(client,catalogScope,catalogRequest);
+          if(request.validationError)return fail(400,'INVALID_QUERY');
+          const page=await searchCatalog(client,catalogScope,request.body as z.infer<typeof catalogSearchInput>);
           if('code' in page)reply.code(400);
           return page;
         }
@@ -311,7 +269,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
           return document;
         }
-        return operation === 'list' ? {items: context.items} : {company: context.display_name, workspaceId:context.workspace_id, keyId: context.key_id};
+        return {company: context.display_name, workspaceId:context.workspace_id, keyId: context.key_id};
       };
       if(operation==='render'){
         const grant=await transaction(pool,async client=>{
@@ -353,7 +311,6 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
     };
   }
   app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler('context'));
-  app.get('/flowdoc/v1/templates', {schema: listSchema, attachValidation: true}, handler('list'));
   app.post('/flowdoc/v1/templates/search',{
     schema:searchSchema,attachValidation:true,
     // Validate this route without coercing JSON types or dropping unknown fields.

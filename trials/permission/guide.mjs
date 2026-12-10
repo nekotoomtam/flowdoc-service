@@ -32,8 +32,7 @@ function catalogWalkthrough(){
     +'<li><code>items</code> คืน <code>templateId</code>, <code>docKey</code>, <code>name</code> และ <code>isPublished</code> ต่อโครง '
     +'โครงที่มีรุ่นเผยแพร่แล้วและกำลังแก้ร่างถัดไปมี <code>isPublished: true</code></li>'
     +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมคำค้น ตัวกรอง และ <code>limit</code> เดิม '
-    +'เมื่อเปลี่ยนค่าเหล่านี้ให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li>'
-    +'<li>ระบบที่ใช้ <a href="#api-listTemplates">GET /templates</a> อยู่เรียกต่อได้ตามสัญญาเดิม</li></ul>'
+    +'เมื่อเปลี่ยนค่าเหล่านี้ให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li></ul>'
     + requests + '</section>';
 }
 
@@ -113,7 +112,6 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
         for(const p of params.filter(p=>p.in==='query' && p.required)){
           url.searchParams.set(p.name,p.example??p.schema?.example??'<value>');
         }
-        if(op.operationId==='listTemplates')url.searchParams.set('limit','25');
         const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');
         const headers=[...authHeaders,...params.filter(p=>p.in==='header' && p.required).map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
         const content=Object.entries(op.requestBody?.content??{})[0];

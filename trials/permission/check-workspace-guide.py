@@ -35,9 +35,9 @@ with sync_playwright() as pw:
     r = owner.request.put(assignment,headers=headers)
     assert r.status == 204,(r.status,r.text())
     page.reload()
-    expect(page.locator('#api-getIntegrationContext .operation-title')).to_have_text('ตรวจสิทธิ์ใช้แท็กของบริษัท')
+    expect(page.locator('#api-getIntegrationContext .operation-title')).to_have_text('ตรวจสอบการเชื่อมต่อ API')
     assert may.request.get(raw).status == 200
-    expect(page.locator('#api-listTemplates').get_by_role('button',name='คัดลอก cURL')).to_be_visible()
+    expect(page.locator('#api-searchTemplates').get_by_role('button',name='คัดลอก cURL')).to_be_visible()
     page.locator('.exports summary').click()
     expect(page.locator('a[download]')).to_be_visible()
     page.goto(root+'/library.html?phase1=1&company=A')

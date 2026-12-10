@@ -25,11 +25,6 @@ export async function postmanCollection(spec) {
         query.value='{{workspaceId}}';
         query.disabled=true;
       }
-      if(query.key==='limit'){
-        query.value='25';
-        query.disabled=false;
-      }
-      if(['q','categoryId','status','sort','cursor'].includes(query.key))query.disabled=true;
     }
   }
   function flatten(items) {
