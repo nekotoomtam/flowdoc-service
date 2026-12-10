@@ -27,15 +27,17 @@ with sync_playwright() as pw:
     assert browser.new_context().request.get(raw).status == 401
     owner, _ = login(browser,'A',200)
     may, page = login(browser,'May',403)
-    assert 'getIntegrationContext' in owner.request.get(raw).text()
-    assert 'getIntegrationContext' not in may.request.get(raw).text()
+    public_paths = owner.request.get(raw).json()['paths']
+    assert public_paths['/flowdoc/v1/templates/search']['post']['operationId'] == 'searchTemplates'
+    assert '/flowdoc/v1/context' not in public_paths
+    assert 'searchTemplates' not in may.request.get(raw).text()
     r = owner.request.post(root+'/api/companies/A/tags',headers=headers,data={'name':tag,'actions':['docs.read']})
     assert r.status in (201,409),(r.status,r.text())
     assignment = root+'/api/companies/A/members/May/tags/'+quote(tag)
     r = owner.request.put(assignment,headers=headers)
     assert r.status == 204,(r.status,r.text())
     page.reload()
-    expect(page.locator('#api-getIntegrationContext .operation-title')).to_have_text('ตรวจสอบการเชื่อมต่อ API')
+    expect(page.locator('#api-searchTemplates .operation-title')).to_have_text('ค้นหาโครงเอกสาร')
     assert may.request.get(raw).status == 200
     expect(page.locator('#api-searchTemplates').get_by_role('button',name='คัดลอก cURL')).to_be_visible()
     page.locator('.exports summary').click()

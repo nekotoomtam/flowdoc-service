@@ -1,5 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {transaction} from '../../dist/db/connection.js';
+import {workspaceApiKeyDigest} from '../../dist/http/workspace-api-credential.js';
 import {companyConsumer} from '../../dist/templates/baseline.js';
 import {permissionAccounts} from './permission-identity.mjs';
 import {ownerQuery} from './scope-editor.mjs';
@@ -81,6 +82,17 @@ export function registerWorkspaceApiKeys(app,pool){
     const {rows:items}=await client.query(keysQuery+' ORDER BY k.wak_revoked_at NULLS FIRST,k.wak_created_at DESC,k.wak_id',[workspaceId]);
     const {rows:documents}=await client.query(documentsQuery,[workspaceId,company,companyConsumer(company).ownerKey]);
     return [200,{items:items.map(describeKey),documents}];
+  });
+
+  route('POST','/:keyId/verify',async(client,workspaceId,_company,req)=>{
+    const digest=workspaceApiKeyDigest(req.raw.headersDistinct?.authorization);
+    const rejected=[401,{code:'API_KEY_VERIFICATION_FAILED'}];
+    if(!digest)return rejected;
+    const result=await client.query(`
+      SELECT 1 FROM workspace_api_keys
+      WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_digest=$3 AND wak_revoked_at IS NULL
+    `,[workspaceId,req.params.keyId,digest]);
+    return result.rowCount?[204]:rejected;
   });
 
   for(const method of ['POST','PATCH']){

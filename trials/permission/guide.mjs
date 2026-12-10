@@ -85,7 +85,7 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
         +'<p>เก็บกุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ไว้ในระบบหลังบ้าน และส่งใน <code>Authorization: Bearer &lt;API_KEY&gt;</code> ทุกคำขอ</p>'
         +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
         +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-searchTemplates">ค้นหาโครงเอกสาร</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
-        +'<h2>ตรวจสอบการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจสอบการเชื่อมต่อ API</a> เมื่อกำหนดค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
+        +'<h2>ตรวจรุ่นเอกสาร</h2><p>ใช้ <a href="#api-listTemplateVersions">ดูรุ่นที่เผยแพร่</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
       if(hasCatalog)body+=catalogWalkthrough();
       for(const [category,entries] of groups){
         if(!entries.length)continue;

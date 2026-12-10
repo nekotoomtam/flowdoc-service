@@ -1,4 +1,3 @@
-import {createHash} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import type {Pool} from 'pg';
 import {z} from 'zod/v4';
@@ -13,6 +12,7 @@ import type {TemplateDefinition} from '@flowdoc/core';
 import type {DocumentJobRenderer} from '../jobs/render.js';
 import {createPublishedPdfRenderer,type PublishedPdfDependencies} from './render-published-pdf.js';
 import {withRequestSignal} from './request-signal.js';
+import {workspaceApiKeyDigest} from './workspace-api-credential.js';
 import {catalogErrorResponse,catalogSearchInput,catalogSearchQuery,apiScopeRows,searchCatalog,
   summarizeCatalog,summaryResponse,validateSummaryQuery} from './ezysuite-catalog.js';
 
@@ -21,18 +21,10 @@ function errorResponse(description: string, code: string) {
     properties: {code: {type: 'string', enum: [code]}}};
 }
 
-const contextSchema = {
-  operationId: 'getIntegrationContext',
-  'x-overview': 'ใช้ตรวจสอบกุญแจและพื้นที่ทำงานเมื่อกำหนดค่าการเชื่อมต่อ',
-  tags: ['สิทธิ์การเชื่อมต่อ'],
-  summary: 'ตรวจสอบการเชื่อมต่อ API',
-  description: 'ตรวจสอบกุญแจ API และคืนข้อมูลพื้นที่ทำงานของการเชื่อมต่อ การเรียกใช้โครงเอกสารแต่ละรายการมีการตรวจสิทธิ์เพิ่มเติม',
+const accessSchema = {
   querystring: {type:'object', properties:{workspaceId:{type:'string',format:'uuid',description:'รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API'}}},
   security: [{serviceToken: []}],
   response: {
-    200: {description: 'ยืนยันการเชื่อมต่อสำเร็จ', type: 'object', additionalProperties: false,
-      required: ['company', 'workspaceId', 'keyId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'},
-        keyId: {type: 'string', format: 'uuid', description: 'รหัสรายการกุญแจ API ของการเชื่อมต่อ'}}},
     401: errorResponse('กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน', 'INVALID_CREDENTIAL'),
     403: errorResponse('พื้นที่ทำงานไม่ตรงกับกุญแจ API', 'WORKSPACE_MISMATCH')
   }
@@ -44,12 +36,12 @@ const catalogTags=['โครงเอกสาร'];
 
 const {$schema:searchBodyDialect,...searchBodySchema}=z.toJSONSchema(catalogSearchInput,{target:'draft-7',io:'input'});
 const searchSchema={
-  ...contextSchema,operationId:'searchTemplates',tags:catalogTags,
+  ...accessSchema,operationId:'searchTemplates',tags:catalogTags,
   summary:'ค้นหาโครงเอกสาร',
   'x-overview':'ค้นหาโครงตามสิทธิ์ของการเชื่อมต่อและโหลดผลลัพธ์ทีละหน้า',
   description:'ค้นหาบางส่วนของชื่อหรือรหัสโครง กรองตามการมีรุ่นเผยแพร่ และเรียงจากโครงที่อัปเดตล่าสุด ส่ง cursor จาก nextCursor พร้อมตัวกรองและ limit เดิมเพื่ออ่านหน้าถัดไป',
   body:{...searchBodySchema,example:{q:'invoice',isPublished:true,limit:25}},
-  response:{...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:{
+  response:{...accessSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:{
     description:'ผลการค้นหาและ cursor สำหรับหน้าถัดไป',type:'object',additionalProperties:false,required:['items','nextCursor'],
     properties:{
       items:{type:'array',items:{type:'object',additionalProperties:false,required:['templateId','docKey','name','isPublished'],
@@ -64,15 +56,15 @@ const searchSchema={
 };
 
 const summarySchema={
-  ...contextSchema,operationId:'summarizeTemplateCatalog',tags:catalogTags,
+  ...accessSchema,operationId:'summarizeTemplateCatalog',tags:catalogTags,
   summary:'ดูภาพรวมคลังโครงเอกสาร',
   'x-overview':'ใช้แสดงจำนวนโครงเอกสารตามขอบเขตสิทธิ์ของการเชื่อมต่อ',
   description:'คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF',
-  response:{...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
+  response:{...accessSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
 };
 
 const detailSchema = {
-  ...contextSchema,
+  ...accessSchema,
   tags: catalogTags,
   operationId: 'getTemplate',
   'x-overview': 'ใช้ยืนยันว่าเลือกเอกสารถูกใบ และตรวจเลขแก้ไขของร่างเมื่อเปิดหน้ารายละเอียด',
@@ -80,7 +72,7 @@ const detailSchema = {
   description: 'นำ templateId จากรายการโครงมาแทน <templateId> ใน URL ต้องมีสิทธิ์เปิดอ่านใบนี้ คำตอบแสดงชื่อ รหัสโครง และเลขแก้ไขของร่างปัจจุบัน (0 เมื่อยังไม่มีร่าง)',
   params: {type: 'object', required: ['templateId'], properties: {templateId: {
     type: 'string', description: 'รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร'}}},
-  response: {...contextSchema.response,
+  response: {...accessSchema.response,
     200: {description: 'รายละเอียดโครงที่เปิดอ่านได้', type: 'object',
       required: ['templateId','docKey','name','draftRevision'],
       properties: {templateId: {type:'string'}, docKey: {type:'string'}, name: {type:'string'}, draftRevision: {type:'integer', minimum:0}},
@@ -185,28 +177,24 @@ const schemaProjection = `, (SELECT bool_or(granted.action='schema')
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:DocumentJobRenderer|PublishedPdfDependencies) {
   const renderPublishedPdf=createPublishedPdfRenderer(pdf);
   let activeRenders=0;
-  function handler(operation: 'context' | 'search' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
+  function handler(operation: 'search' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
-      const headers = request.raw.headersDistinct;
-      const auth = headers.authorization;
-      const token = auth?.length === 1 && /^Bearer ([A-Za-z0-9_-]{32,200})$/i.exec(auth[0] ?? '');
-      if (!token) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
-      const digest = createHash('sha256').update(token[1]!).digest('hex');
+      const digest=workspaceApiKeyDigest(request.raw.headersDistinct?.authorization);
+      if (!digest) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
 
       const catalogRead=operation==='summary'||operation==='search';
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest];
       if (operation==='detail'||operation==='versions'||operation==='schema'||operation==='render') values.push((request.params as {templateId:string}).templateId);
-      const projection = {context:'',summary:'',search:'',detail:detailProjection,versions:versionsProjection,schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      const projection = {summary:'',search:'',detail:detailProjection,versions:versionsProjection,schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         WITH key_context AS (
-          SELECT w.ws_legacy_workspace_key AS company,k.wak_workspace_id AS workspace_id,
-            w.ws_display_name AS display_name,k.wak_id AS key_id
+          SELECT w.ws_legacy_workspace_key AS company,k.wak_workspace_id AS workspace_id,k.wak_id AS key_id
           FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
           WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL AND w.ws_kind='company'
         )
-        SELECT k.company,k.workspace_id,k.display_name,k.key_id ${projection}
+        SELECT k.company,k.workspace_id,k.key_id ${projection}
         FROM key_context k
       `, values);
       // Keep permissions, published versions and the company's pin in one read snapshot.
@@ -263,13 +251,10 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           const latestPublishedVersion = versions[0] ?? null;
           return {templateId,versions,latestPublishedVersion,pinnedVersion:pinned,apiVersion:pinned ?? latestPublishedVersion};
         }
-        if (operation === 'detail') {
-          if (!context.detail) return fail(404,'TEMPLATE_NOT_FOUND');
-          const {readable, ...document} = context.detail;
-          if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
-          return document;
-        }
-        return {company: context.display_name, workspaceId:context.workspace_id, keyId: context.key_id};
+        if (!context.detail) return fail(404,'TEMPLATE_NOT_FOUND');
+        const {readable, ...document} = context.detail;
+        if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
+        return document;
       };
       if(operation==='render'){
         const grant=await transaction(pool,async client=>{
@@ -310,7 +295,6 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
       return lookup(pool);
     };
   }
-  app.get('/flowdoc/v1/context', {schema: contextSchema, attachValidation: true}, handler('context'));
   app.post('/flowdoc/v1/templates/search',{
     schema:searchSchema,attachValidation:true,
     // Validate this route without coercing JSON types or dropping unknown fields.

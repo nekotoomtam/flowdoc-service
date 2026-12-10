@@ -73,7 +73,7 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 
 ส่ง **กุญแจ API ของพื้นที่ทำงาน (Workspace API Key)** ใน `Authorization: Bearer <API_KEY>` ทุกคำขอ Service ใช้กุญแจระบุพื้นที่ทำงานและขอบเขตสิทธิ์
 
-ใช้ `GET /flowdoc/v1/context?workspaceId=<WORKSPACE_UUID>` เมื่อตั้งค่าการเชื่อมต่อเพื่อยืนยันพื้นที่ทำงานที่คาดไว้ เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
+เริ่มใช้งานได้โดยเรียก `POST /flowdoc/v1/templates/search` ด้วยกุญแจ API และส่ง JSON `{}` เพื่อขอหน้าแรก เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
 
 - `GET /flowdoc/v1/template-catalog/summary` คืนจำนวนโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ
   เป็นตัวเลขสี่ค่า `total`, `published`, `unpublished` และ `withRenderAccess`

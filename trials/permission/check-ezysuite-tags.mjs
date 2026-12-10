@@ -7,14 +7,14 @@ import {registerEzySuiteApi} from '../../dist/http/ezysuite-api.js';
 
 const pool = new Pool({connectionString: process.env.PERMISSION_TRIAL_DATABASE_URL});
 const local = name => new URL(name, import.meta.url);
-const path = '/flowdoc/v1/context';
+const summaryPath = '/flowdoc/v1/template-catalog/summary';
 const app = Fastify();
 const key = () => randomBytes(32).toString('base64url');
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 async function workspace(company){
   const {rows:[value]}=await pool.query(
-    'SELECT ws_id AS id,ws_display_name AS name FROM workspaces WHERE ws_legacy_workspace_key=$1',[company]);
+    'SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key=$1',[company]);
   assert(value,'Expected a permission trial workspace');
   return value;
 }
@@ -33,8 +33,7 @@ try {
   await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
   const a = await workspace('A'), b = await workspace('B');
   const aKey = await workspaceKey(a.id), bKey = await workspaceKey(b.id);
-  const aContext = {company:a.name,workspaceId:a.id,keyId:aKey.id};
-  const bContext = {company:b.name,workspaceId:b.id,keyId:bKey.id};
+  const emptySummary = {total:0,published:0,unpublished:0,withRenderAccess:0};
   const legacy = key();
   const {rows:[{id:legacyTag}]}=await pool.query(
     "INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ('A',$1) RETURNING pt_public_id AS id",['Legacy credential '+randomUUID()]);
@@ -43,30 +42,33 @@ try {
   await app.register(registerEzySuiteApi,{pool});
   const url = await app.listen({host:'127.0.0.1',port:0});
   assert.equal((await fetch(url+'/flowdoc/v1/docs/json')).status,404);
+  assert.equal((await fetch(url+'/flowdoc/v1/context',{headers:{authorization:'Bearer '+aKey.token}})).status,404);
   const spec = JSON.parse(await readFile(local('./ezysuite.openapi.json'),'utf8'));
-  assert.deepEqual(Object.keys(spec.paths), [path, '/flowdoc/v1/templates/search', '/flowdoc/v1/template-catalog/summary', '/flowdoc/v1/templates/{templateId}', '/flowdoc/v1/templates/{templateId}/versions', '/flowdoc/v1/templates/{templateId}/schema', '/flowdoc/v1/templates/{templateId}/render']);
-  assert.equal(spec.paths[path].get.operationId, 'getIntegrationContext');
+  assert.deepEqual(Object.keys(spec.paths), ['/flowdoc/v1/templates/search', summaryPath, '/flowdoc/v1/templates/{templateId}', '/flowdoc/v1/templates/{templateId}/versions', '/flowdoc/v1/templates/{templateId}/schema', '/flowdoc/v1/templates/{templateId}/render']);
+  assert.equal(spec.paths[summaryPath].get.operationId, 'summarizeTemplateCatalog');
   for(const operation of Object.values(spec.paths).flatMap(methods=>Object.values(methods))){
     assert.deepEqual(operation.security,[{serviceToken:[]}]);
     assert.equal((operation.parameters??[]).some(parameter=>parameter.in==='header'),false);
   }
-  async function check(label, token, status, expected, extraHeaders={}) {
+  async function check(label, token, status, expected, {workspaceId,extraHeaders={}}={}) {
     const headers = {...extraHeaders};
     if (token) headers.Authorization = 'Bearer '+token;
-    const res = await fetch(url+path, {headers});
+    const target = new URL(summaryPath,url);
+    if(workspaceId)target.searchParams.set('workspaceId',workspaceId);
+    const res = await fetch(target, {headers});
     assert.equal(res.status,status,label);
-    const schema = spec.paths[path].get.responses[status].content['application/json'].schema;
+    const schema = spec.paths[summaryPath].get.responses[status].content['application/json'].schema;
     const body = await res.json();
     assert.deepEqual(Object.keys(body).sort(), [...schema.required].sort());
     assert.deepEqual(body, expected ?? {code:schema.properties.code.enum[0]}, label);
     assert.equal(res.headers.get('cache-control'),'no-store');
     console.log(label, status);
   }
-  await check('A Workspace key accepted',aKey.token,200,aContext);
-  await check('B Workspace key accepted',bKey.token,200,bContext);
+  await check('A Workspace key accepted',aKey.token,200,emptySummary,{workspaceId:a.id});
+  await check('B Workspace key accepted',bKey.token,200,emptySummary,{workspaceId:b.id});
   const sample='sample-document';
   for(const [method,route] of [
-    ['GET',path],['POST','/flowdoc/v1/templates/search'],['GET','/flowdoc/v1/template-catalog/summary'],['GET','/flowdoc/v1/templates/'+sample],
+    ['POST','/flowdoc/v1/templates/search'],['GET',summaryPath],['GET','/flowdoc/v1/templates/'+sample],
     ['GET','/flowdoc/v1/templates/'+sample+'/versions'],['GET','/flowdoc/v1/templates/'+sample+'/schema'],
     ['POST','/flowdoc/v1/templates/'+sample+'/render']
   ]){
@@ -77,7 +79,7 @@ try {
     assert.deepEqual(await res.json(),{code:'WORKSPACE_MISMATCH'});
   }
   await check('Legacy key rejected',legacy,401);
-  await check('Legacy key with its assigned tag rejected',legacy,401,undefined,{'X-FlowDoc-Tag':legacyTag});
+  await check('Legacy key with its assigned tag rejected',legacy,401,undefined,{extraHeaders:{'X-FlowDoc-Tag':legacyTag}});
   await check('Missing key rejected',null,401);
   await check('Unknown key rejected',key(),401);
   await pool.query('UPDATE workspace_api_keys SET wak_revoked_at=now() WHERE wak_id=$1',[aKey.id]);

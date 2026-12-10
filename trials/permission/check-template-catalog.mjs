@@ -63,6 +63,7 @@ try {
   assert.deepEqual(await get(summaryPath),{total:1,published:1,unpublished:0,withRenderAccess:1});
   assert.equal((await get(summaryPath+'?include=statusCounts',400)).code,'INVALID_QUERY');
   assert.equal((await get(summaryPath+'?q=anything',400)).code,'INVALID_QUERY');
+  await get(root+'/context',404);
   await get(listPath,404);
   await get(listPath+'?limit=1',404);
   const {id:templateId,docKey,name}=fixture;
@@ -120,12 +121,11 @@ try {
   await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
   const {rows:[{id:foreign}]}=await pool.query("SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key='B'");
   const other=await grant(foreign,'Catalog empty fixture',[],['list']);
-  assert.equal((await get(root+'/context',200,other.headers)).workspaceId,foreign);
   assert.notEqual(foreign,fixture.workspace);
   const empty={total:0,published:0,unpublished:0,withRenderAccess:0};
   assert.deepEqual(await get(summaryPath,200,other.headers),empty);
   assert.deepEqual(await get(summaryPath,200,renderOnly.headers),empty);
-  assert.deepEqual(await search({},200,other.headers),{items:[],nextCursor:null});
+  assert.deepEqual(await search({},200,other.headers,'?workspaceId='+foreign),{items:[],nextCursor:null});
   assert.deepEqual(await search({},200,renderOnly.headers),{items:[],nextCursor:null});
   assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'WORKSPACE_MISMATCH');
   assert.equal((await search({},403,full.headers,'?workspaceId='+foreign)).code,'WORKSPACE_MISMATCH');

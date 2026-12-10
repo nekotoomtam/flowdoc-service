@@ -96,7 +96,9 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
   const document=spec.json();
   const operations=Object.values(document.paths).flatMap(path=>Object.values(path));
   expect(document.paths['/flowdoc/v1/templates']).toBeUndefined();
-  expect(operations).toHaveLength(7);
+  expect(document.paths['/flowdoc/v1/context']).toBeUndefined();
+  expect(Object.keys(document.paths).every(path=>path.startsWith('/flowdoc/v1/'))).toBe(true);
+  expect(operations).toHaveLength(6);
   for(const operation of operations){
    expect(operation.security).toEqual([{serviceToken:[]}]);
    expect(operation.parameters?.find(p=>p.name==='x-flowdoc-tag')).toBeUndefined();
