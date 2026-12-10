@@ -1,12 +1,14 @@
 import {spawnSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {open,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
+import {interpretPaginationResponse,stagePaginationRequest} from './pagination-evidence.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02]
+  node runtime/pdf-import/run.mjs pagination WORK_DIR [--stage]
   node runtime/pdf-import/run.mjs generate WORK_DIR
   node runtime/pdf-import/run.mjs submit WORK_DIR
 
@@ -16,6 +18,7 @@ Image-only pages use OpenCV and Tesseract during prepare when available.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
+Pagination requires prepare --evidence-v02. It sends geometry only, or writes the request with --stage.
 Generate sends only the selected pages to OpenAI. Configure OPENAI_API_KEY and PDF_IMPORT_MODEL.
 Submit uses AUTHORING_URL and AUTHORING_TOKEN for FlowDoc Service and queues a draft preview.
 Reuse the same work directory to resume submission. Use a new preparation for another paid call.
@@ -36,6 +39,45 @@ async function save(path,data){
   await rename(tmp,path);
 }
 const assetKey=/^asset[1-9][0-9]*$/;
+
+async function pagination(dir, stageOnly){
+  const metadata=await json(join(dir,'prepared.json'));
+  if(metadata.evidenceV02?.version!=='0.2')throw new Error('Run prepare --evidence-v02 before pagination');
+  const evidence=await json(join(dir,'evidence-v02.json'));
+  if(!Array.isArray(evidence.pages) || JSON.stringify(evidence.pages.map(page=>page.pageNumber))!==JSON.stringify(metadata.selectedPages)){
+    throw new Error('Pagination evidence does not match the selected pages');
+  }
+  const context=stagePaginationRequest(evidence,{model:needed('PDF_IMPORT_MODEL'),sourcePageCount:metadata.sourcePageCount});
+  const output=join(dir,'pagination-decision.json');
+  if(context.status==='review'){
+    await save(output,context);
+    console.log(JSON.stringify(context));
+    return;
+  }
+  const request=JSON.stringify(context.request);
+  if(stageOnly){
+    await save(join(dir,'pagination-request.json'),context.request);
+    console.log(JSON.stringify({status:'staged',requestBytes:context.requestBytes}));
+    return;
+  }
+  const key=needed('OPENAI_API_KEY');
+  const lock=await open(join(dir,'pagination-attempt.json'),'wx',0o600);
+  const requestSha256=createHash('sha256').update(request).digest('hex');
+  try{await lock.writeFile(JSON.stringify({requestSha256,requestBytes:context.requestBytes})+'\n');}
+  finally{await lock.close();}
+  const response=await fetch('https://api.openai.com/v1/responses',{
+    method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    body:request,signal:AbortSignal.timeout(90_000),
+  });
+  if(!response.ok)throw new Error('Pagination API failed with HTTP '+response.status);
+  const answer=await response.json();
+  const parts=answer.output?.flatMap(item=>item.content??[])??[];
+  if(answer.status!=='completed'||parts.some(item=>item.type==='refusal'))throw new Error('Pagination API did not complete');
+  const text=parts.filter(item=>item.type==='output_text').map(item=>item.text).join('\n');
+  const decision=interpretPaginationResponse(context,JSON.parse(text));
+  await save(output,{...decision,requestSha256,requestBytes:context.requestBytes,usage:answer.usage,requestId:response.headers.get('x-request-id')});
+  console.log(JSON.stringify({status:decision.status,requestBytes:context.requestBytes}));
+}
 
 async function main(){
   const [command,path,...args]=process.argv.slice(2);
@@ -67,6 +109,11 @@ async function main(){
     const scans=metadata.evidence.scanLayouts;
     if(scans)summary.scans={layouts:scans.groups.length,pagesRead:scans.occurrences.length,unreadPages:scans.unreadPages};
     console.log(JSON.stringify(summary));
+    return;
+  }
+  if(command==='pagination'){
+    if(args.length>1||(args.length===1&&args[0]!=='--stage'))throw new Error(usage);
+    await pagination(resolve(path),args.length===1);
     return;
   }
   if(args.length||!['generate','submit'].includes(command))throw new Error(usage);

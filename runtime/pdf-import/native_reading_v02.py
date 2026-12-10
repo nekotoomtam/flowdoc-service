@@ -5,7 +5,7 @@ from statistics import median
 from shapely.geometry import Point, Polygon
 from shapely.strtree import STRtree
 
-from native_table_v02 import midpoint, rows_by_position, spaced_groups
+from native_table_v02 import midpoint, record_starts, rows_by_position, spaced_groups
 
 
 def ids(words):
@@ -124,14 +124,22 @@ def attach_reading_evidence(page, styles):
             continue
         header = []
         body = []
-        record_id = f'record-{region}'
+        lane = {}
         for col in table['columns']:
             header.extend(by_id[key] for key in col['headingTextIds'])
             rows = rows_by_position([by_id[key] for key in col['bodyTextIds']])
             col['bodyLineTextIds'] = [ids(row) for row in rows]
-            body.extend(flatten(rows))
-        blocks = [reading_block('table_header',region,header,f'head-{region}'),reading_block('table_record',region,body,record_id)]
-        relations.append({'kind':'record_in_table','fromId':record_id,'toIds':[region],'basis':'column_alignment'})
+            items = flatten(rows)
+            body.extend(items)
+            lane.update((word['id'], col['index']) for word in items)
+        blocks = [reading_block('table_header',region,header,f'head-{region}')]
+        body_rows = rows_by_position(body)
+        starts = record_starts(body_rows, lambda word: lane[word['id']], median(map(text_height, body)))
+        for index, (start, end) in enumerate(zip(starts, starts[1:] + [len(body_rows)]), 1):
+            record_id = f'record-{region}' if index == 1 else f'record-{region}-{index}'
+            record_words = sorted(flatten(body_rows[start:end]), key=lambda word: lane[word['id']])
+            blocks.append(reading_block('table_record', region, record_words, record_id))
+            relations.append({'kind':'record_in_table','fromId':record_id,'toIds':[region],'basis':'column_alignment'})
         claimed = set(ids(header)+ids(body))
         joint = max(w['bboxPt'][3] for w in body)
         height = median(text_height(w) for w in body)
