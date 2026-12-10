@@ -255,7 +255,7 @@
         "tags": [
           "โครงเอกสาร"
         ],
-        "description": "คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF",
+        "description": "คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ และโครงที่ยังไม่มีรุ่นเผยแพร่ ตามสิทธิ์ดูรายการของกุญแจ API",
         "parameters": [
           {
             "schema": {
@@ -284,15 +284,13 @@
                   "example": {
                     "total": 12,
                     "published": 10,
-                    "unpublished": 2,
-                    "withRenderAccess": 5
+                    "unpublished": 2
                   },
                   "type": "object",
                   "required": [
                     "total",
                     "published",
-                    "unpublished",
-                    "withRenderAccess"
+                    "unpublished"
                   ],
                   "additionalProperties": false,
                   "properties": {
@@ -310,11 +308,6 @@
                       "type": "integer",
                       "minimum": 0,
                       "description": "จำนวนโครงที่ยังไม่มีรุ่นเผยแพร่"
-                    },
-                    "withRenderAccess": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "description": "จำนวนโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF"
                     }
                   }
                 }
@@ -576,7 +569,7 @@
         "tags": [
           "โครงเอกสาร"
         ],
-        "description": "ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null",
+        "description": "ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นเผยแพร่ที่ใช้อ่าน Schema ของพื้นที่ทำงาน ใช้รุ่นที่บริษัทปักไว้หรือรุ่นเผยแพร่ล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null",
         "parameters": [
           {
             "schema": {
@@ -603,7 +596,7 @@
             "serviceToken": []
           }
         ],
-        "x-overview": "ใช้ก่อนเปลี่ยนการเชื่อมต่อหรือไล่สาเหตุที่ไฟล์ออกมาต่างจากรุ่นล่าสุด เพื่อดูว่าบริษัทกำลังออกเอกสารด้วยรุ่นใด",
+        "x-overview": "ดูรายการรุ่นที่เผยแพร่และรุ่นที่พื้นที่ทำงานใช้อ่านรูปแบบข้อมูล",
         "responses": {
           "200": {
             "description": "รุ่นที่เผยแพร่และรุ่นที่ API ใช้",
@@ -740,7 +733,7 @@
         "tags": [
           "โครงเอกสาร"
         ],
-        "description": "นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ",
+        "description": "ใช้ templateId จากรายการโครงและสิทธิ์อ่าน Schema ผลลัพธ์อ้างอิงรุ่นที่เผยแพร่อยู่ตาม apiVersion แม้มีร่างใหม่ โครงที่มีเพียงร่างจะตอบ NO_PUBLISHED_VERSION อ่าน key, type และ required เพื่อกรอกค่าใน data หรือ sections ตาม sectionKey แต่ละ section ใช้ instanceKey ไม่ซ้ำกัน สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ",
         "parameters": [
           {
             "schema": {
@@ -787,7 +780,9 @@
                       "type": "string"
                     },
                     "apiVersion": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "รุ่นเผยแพร่ที่ใช้สร้าง Schema"
                     },
                     "data": {
                       "type": "array",
@@ -939,269 +934,6 @@
                       "type": "string",
                       "enum": [
                         "NO_PUBLISHED_VERSION"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/flowdoc/v1/templates/{templateId}/render": {
-      "post": {
-        "operationId": "renderTemplatePdf",
-        "summary": "ออกเอกสาร PDF",
-        "tags": [
-          "ออกเอกสาร"
-        ],
-        "description": "ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ส่ง JSON ที่มี data และ sections ของโครงและรุ่นนั้น หากมี Body จากหน้าเผยแพร่สำหรับ POST /documents ให้ใช้คู่มือของปลายทางนั้น เพราะใช้ form-data",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "sections"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "data": {
-                    "type": "object",
-                    "additionalProperties": true
-                  },
-                  "sections": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": true
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "query",
-            "name": "workspaceId",
-            "required": false,
-            "description": "รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API"
-          },
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "path",
-            "name": "templateId",
-            "required": true,
-            "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
-          }
-        ],
-        "security": [
-          {
-            "serviceToken": []
-          }
-        ],
-        "x-overview": "ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด",
-        "responses": {
-          "200": {
-            "description": "ไฟล์ PDF พร้อมเลขรุ่นและคำเตือนจากการสร้างไฟล์",
-            "headers": {
-              "X-FlowDoc-Version": {
-                "schema": {
-                  "type": "integer"
-                },
-                "description": "รุ่นที่ใช้จริง"
-              },
-              "X-FlowDoc-Warnings": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "example": 1
-                },
-                "description": "จำนวนคำเตือนทั้งหมดจากการสร้าง PDF ค่า 0 หมายถึงไม่มีคำเตือน"
-              },
-              "X-FlowDoc-Warning-Codes": {
-                "schema": {
-                  "type": "string",
-                  "maxLength": 1024,
-                  "example": "FORMAT_CONTENT_OMITTED"
-                },
-                "description": "รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส"
-              }
-            },
-            "content": {
-              "application/pdf": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_CREDENTIAL"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
-                  "type": "object",
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "WORKSPACE_MISMATCH",
-                        "TEMPLATE_RENDER_DENIED"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "ไม่พบโครงในขอบเขตสิทธิ์ของการเชื่อมต่อ",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "ไม่พบโครงในขอบเขตสิทธิ์ของการเชื่อมต่อ",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "TEMPLATE_NOT_FOUND"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "ยังไม่มีรุ่นเผยแพร่",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "ยังไม่มีรุ่นเผยแพร่",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "NO_PUBLISHED_VERSION"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด",
-                  "type": "object",
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_DOCUMENT_DATA",
-                        "IMAGE_UPLOAD_REQUIRED"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "กำลังออกเอกสารเต็มจำนวนที่รองรับ",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "RENDER_BUSY"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "ไม่สามารถสร้าง PDF ได้",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "ไม่สามารถสร้าง PDF ได้",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "RENDER_UNAVAILABLE"
                       ]
                     }
                   }

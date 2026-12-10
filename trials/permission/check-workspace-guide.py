@@ -1,4 +1,5 @@
 """Run against the dedicated workspace-guide lab on loopback."""
+import json
 import os
 from urllib.parse import quote
 from playwright.sync_api import expect, sync_playwright
@@ -30,6 +31,8 @@ with sync_playwright() as pw:
     public_paths = owner.request.get(raw).json()['paths']
     assert public_paths['/flowdoc/v1/templates/search']['post']['operationId'] == 'searchTemplates'
     assert '/flowdoc/v1/context' not in public_paths
+    assert '/flowdoc/v1/templates/{templateId}/render' not in public_paths
+    assert public_paths['/flowdoc/v1/templates/{templateId}/schema']['get']['operationId'] == 'getTemplateInputSchema'
     assert 'searchTemplates' not in may.request.get(raw).text()
     r = owner.request.post(root+'/api/companies/A/tags',headers=headers,data={'name':tag,'actions':['docs.read']})
     assert r.status in (201,409),(r.status,r.text())
@@ -40,6 +43,13 @@ with sync_playwright() as pw:
     expect(page.locator('#api-searchTemplates .operation-title')).to_have_text('ค้นหาโครงเอกสาร')
     assert may.request.get(raw).status == 200
     expect(page.locator('#api-searchTemplates').get_by_role('button',name='คัดลอก cURL')).to_be_visible()
+    payload = json.loads(page.locator('#documents-payload').inner_text())
+    assert payload['data']['projectName'] == 'Shared project'
+    assert len(payload['sections']) == 3
+    assert all(entry['sectionKey'] and entry['instanceKey'] and entry['data']['title'] for entry in payload['sections'])
+    command = page.locator('#documents-command').inner_text()
+    assert '/documents' in command and 'Authorization: Bearer <DOCUMENT_TOKEN>' in command
+    assert 'Doc-Key: contents-sections' in command and 'Document-Version: 1' in command
     page.locator('.exports summary').click()
     expect(page.locator('a[download]')).to_be_visible()
     page.goto(root+'/library.html?phase1=1&company=A')

@@ -61,9 +61,7 @@ if(personal){
   const {registerEzySuiteContext}=await import('../../dist/http/ezysuite-context.js');
   app.register(async routes=>{
     routes.addHook('onRoute',route=>{route.config={...route.config,companyApi:true};});
-    const image=process.env.FLOWDOC_TRIAL_PDF_IMAGE;
-    const renderer=image?(await import('./company-pdf-renderer.mjs')).companyPdfRenderer(image):undefined;
-    registerEzySuiteContext(routes,pool,renderer);
+    registerEzySuiteContext(routes,pool);
   });
   registerGuide(app,pool,origin);
 }

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {publishCurrent} from '../../dist/templates/publish.js';
+import {companyConsumer,setDocumentBaseline} from '../../dist/templates/baseline.js';
+import {publicInputFields} from '../../dist/templates/public-input-fields.js';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import Fastify from 'fastify';
@@ -15,6 +17,8 @@ const root = '/flowdoc/v1';
 const summaryPath = root+'/template-catalog/summary';
 const listPath = root+'/templates';
 const searchPath = listPath+'/search';
+const primaryCompany=process.env.FLOWDOC_TRIAL_PRIMARY_COMPANY??'A';
+const secondaryCompany=process.env.FLOWDOC_TRIAL_SECONDARY_COMPANY??'B';
 
 async function grant(workspace,name,ids,actions){
   const token='fwk_'+randomBytes(32).toString('base64url');
@@ -42,10 +46,10 @@ try {
     JOIN scope_bindings s ON (s.sb_company,s.sb_issuer,s.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
     JOIN scope_allowed_docs d ON (d.sad_company,d.sad_id)=(s.sb_company,s.sb_scope_id)
     JOIN templates t ON t.tpl_id=d.sad_template_id
-    WHERE p.pt_provider='A' AND s.sb_action='render' AND p.pt_tag LIKE 'API%'
-    LIMIT 1`);
-  assert(fixture,'Expected a copy of the A company permission trial');
-  const initialKey=await grant(fixture.workspace,'Catalog initial fixture',[fixture.id],['list','versions','render']);
+    WHERE p.pt_provider=$1 AND s.sb_action='render' AND p.pt_tag LIKE 'API%'
+    LIMIT 1`,[primaryCompany]);
+  assert(fixture,'Expected a copy of the primary company permission trial');
+  const initialKey=await grant(fixture.workspace,'Catalog initial fixture',[fixture.id],['list','versions','schema']);
   registerEzySuiteContext(app,pool);
   const origin=await app.listen({host:'127.0.0.1',port:0});
   async function get(url,status=200,head=initialKey.headers){
@@ -60,13 +64,17 @@ try {
     assert.equal(result.status,status,'POST '+searchPath+query+' → '+result.status);
     return result.json();
   }
-  assert.deepEqual(await get(summaryPath),{total:1,published:1,unpublished:0,withRenderAccess:1});
+  assert.deepEqual(await get(summaryPath),{total:1,published:1,unpublished:0});
   assert.equal((await get(summaryPath+'?include=statusCounts',400)).code,'INVALID_QUERY');
   assert.equal((await get(summaryPath+'?q=anything',400)).code,'INVALID_QUERY');
   await get(root+'/context',404);
   await get(listPath,404);
   await get(listPath+'?limit=1',404);
   const {id:templateId,docKey,name}=fixture;
+  const retired=await fetch(origin+listPath+'/'+templateId+'/render',{
+    method:'POST',headers:{...initialKey.headers,'content-type':'application/json'},body:'{}'
+  });
+  assert.equal(retired.status,404);
   assert.deepEqual(await search(),{items:[{templateId,docKey,name,isPublished:true}],nextCursor:null});
   assert.equal((await search({},401,{})).code,'INVALID_CREDENTIAL');
   for(const invalid of [[],null,{q:3},{isPublished:'false'},{limit:0},{limit:101},{limit:'25'},{categoryId:'billing'}]){
@@ -83,13 +91,13 @@ try {
   const runId=randomUUID().slice(0,8);
   const source=JSON.parse(await readFile('examples/area-template.json','utf8'));
   const {rows:[actor]}=await pool.query("SELECT pwa_account_id AS id FROM perm_web_accounts WHERE pwa_login='A'");
-  const authoring=createAuthoring(pool,'company:A:'+actor.id,{maxOutstanding:1,imagesEnabled:false});
+  const authoring=createAuthoring(pool,'company:'+primaryCompany+':'+actor.id,{maxOutstanding:1,imagesEnabled:false});
   async function makeDraft(label){
     const definition={...structuredClone(source),docKey:'editor-draft-catalog-'+runId+'-'+label,name:'Catalog QA '+label,examples:[]};
     const created=await authoring.createInitial({definition,expectedRevision:0,idempotencyKey:'catalog-'+runId+'-'+label});
     assert(created.ok,JSON.stringify(created.issues));
     const row=created.value;
-    await pool.query("INSERT INTO perm_owners(po_customer,po_template_id) VALUES ('A',$1)",[row.templateId]);
+    await pool.query('INSERT INTO perm_owners(po_customer,po_template_id) VALUES ($1,$2)',[primaryCompany,row.templateId]);
     return row;
   }
   const draft=await makeDraft('draft');
@@ -101,7 +109,10 @@ try {
     assert(result.ok,JSON.stringify(result.issues));
     assert.equal((await pool.query('SELECT tv_source_draft_revision FROM template_versions WHERE tv_id=$1',[result.value.versionId])).rows[0].tv_source_draft_revision,row.revision);
   }
-  const edited=await authoring.save(changed.templateId,{definition:{...changed.definition,name:'Catalog QA changed v2'},expectedRevision:changed.revision,idempotencyKey:'update-'+runId});
+  const updatedDefinition={...changed.definition,name:'Catalog QA changed v2',globalSchema:{
+    ...changed.definition.globalSchema,fields:{...changed.definition.globalSchema.fields,draftOnlyInput:{type:'string'}}
+  }};
+  const edited=await authoring.save(changed.templateId,{definition:updatedDefinition,expectedRevision:changed.revision,idempotencyKey:'update-'+runId});
   assert(edited.ok,JSON.stringify(edited.issues));
   const revisionCheck=(await pool.query('SELECT tc_catalog_check AS status,tc_catalog_checked_revision AS revision FROM template_current WHERE tc_template_id=$1',[changed.templateId])).rows[0];
   if(edited.value.fontReadiness.status==='incomplete'){
@@ -115,20 +126,27 @@ try {
   const syntheticIds=[draft,published,changed,blocked].map(r=>r.templateId);
   await pool.query("UPDATE templates SET tpl_updated_at='2026-11-29T00:00:00.123456Z' WHERE tpl_id=ANY($1::text[])",[syntheticIds]);
   // Seed grants directly in the trial for the unpublished-template count regression.
-  const full=await grant(fixture.workspace,'Catalog full fixture',syntheticIds,['list','read','versions','render']);
+  const full=await grant(fixture.workspace,'Catalog full fixture',syntheticIds,['list','read','versions','schema']);
   const listOnly=await grant(fixture.workspace,'Catalog list fixture',syntheticIds,['list']);
-  const renderOnly=await grant(fixture.workspace,'Catalog render fixture',[published.templateId],['render']);
-  await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
-  const {rows:[{id:foreign}]}=await pool.query("SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key='B'");
+  const legacyRenderOnly=await grant(fixture.workspace,'Catalog legacy fixture',[published.templateId],['render']);
+  await pool.query('INSERT INTO perm_company_spaces(pcs_company) VALUES ($1) ON CONFLICT DO NOTHING',[secondaryCompany]);
+  const {rows:[{id:foreign}]}=await pool.query('SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key=$1',[secondaryCompany]);
   const other=await grant(foreign,'Catalog empty fixture',[],['list']);
   assert.notEqual(foreign,fixture.workspace);
-  const empty={total:0,published:0,unpublished:0,withRenderAccess:0};
+  const empty={total:0,published:0,unpublished:0};
   assert.deepEqual(await get(summaryPath,200,other.headers),empty);
-  assert.deepEqual(await get(summaryPath,200,renderOnly.headers),empty);
+  assert.deepEqual(await get(summaryPath,200,legacyRenderOnly.headers),empty);
   assert.deepEqual(await search({},200,other.headers,'?workspaceId='+foreign),{items:[],nextCursor:null});
-  assert.deepEqual(await search({},200,renderOnly.headers),{items:[],nextCursor:null});
+  assert.deepEqual(await search({},200,legacyRenderOnly.headers),{items:[],nextCursor:null});
   assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'WORKSPACE_MISMATCH');
   assert.equal((await search({},403,full.headers,'?workspaceId='+foreign)).code,'WORKSPACE_MISMATCH');
+  const schemaPath=id=>listPath+'/'+id+'/schema';
+  const publishedSchema={templateId:changed.templateId,apiVersion:1,...publicInputFields(changed.definition)};
+  assert.deepEqual(await get(schemaPath(changed.templateId),200,full.headers),publishedSchema);
+  assert.deepEqual(await get(schemaPath(draft.templateId),409,full.headers),{code:'NO_PUBLISHED_VERSION'});
+  assert.deepEqual(await get(schemaPath(changed.templateId),403,listOnly.headers),{code:'TEMPLATE_SCHEMA_DENIED'});
+  assert.deepEqual(await get(schemaPath(changed.templateId),404,other.headers),{code:'TEMPLATE_NOT_FOUND'});
+  assert.deepEqual(await get(schemaPath(changed.templateId)+'?workspaceId='+foreign,403,full.headers),{code:'WORKSPACE_MISMATCH'});
 
   const publishedSearch=await search({q:'  CATALOG qa  ',isPublished:true,limit:100},200,listOnly.headers,
     '?workspaceId='+fixture.workspace);
@@ -157,8 +175,8 @@ try {
 
   const fullSummary=async()=>get(summaryPath,200,full.headers);
   const initial=await fullSummary();
-  assert.deepEqual(initial,{total:4,published:3,unpublished:1,withRenderAccess:3});
-  assert.deepEqual(await get(summaryPath,200,listOnly.headers),{...initial,withRenderAccess:0});
+  assert.deepEqual(initial,{total:4,published:3,unpublished:1});
+  assert.deepEqual(await get(summaryPath,200,listOnly.headers),initial);
   assert.equal((await get(summaryPath+'?workspaceId='+fixture.workspace+'&workspaceId='+fixture.workspace,403,full.headers)).code,'WORKSPACE_MISMATCH');
 
   const listOnlyPage=await search({q:runId+'-changed',isPublished:true},200,listOnly.headers);
@@ -174,10 +192,22 @@ try {
   assert.equal(remaining.items[0].templateId,all.items[2].templateId);
   const removedDraft=all.items[1].templateId===draft.templateId;
   const publishedRemaining=removedDraft?3:2;
-  assert.deepEqual(await fullSummary(),{total:3,published:publishedRemaining,unpublished:3-publishedRemaining,withRenderAccess:publishedRemaining});
+  assert.deepEqual(await fullSummary(),{total:3,published:publishedRemaining,unpublished:3-publishedRemaining});
+  const newer=await publishCurrent(pool,{templateId:changed.templateId,requestId:'publish-v2-'+runId});
+  assert(newer.ok,JSON.stringify(newer.issues));
+  assert.equal(newer.value.version,2);
+  const schemaAccess=await grant(fixture.workspace,'Schema release fixture',[changed.templateId],['versions','schema']);
+  const latestSchema=await get(schemaPath(changed.templateId),200,schemaAccess.headers);
+  assert.equal(latestSchema.apiVersion,2);
+  assert.deepEqual(latestSchema.data.find(field=>field.key==='draftOnlyInput'),{key:'draftOnlyInput',type:'string',required:false});
+  const pin=await setDocumentBaseline(pool,changed.templateId,companyConsumer(primaryCompany),{pinned:null,latest:2},1);
+  assert.equal(pin,'updated');
+  assert.deepEqual(await get(schemaPath(changed.templateId),200,schemaAccess.headers),publishedSchema);
+  await revoke(schemaAccess);
+  assert.deepEqual(await get(schemaPath(changed.templateId),401,schemaAccess.headers),{code:'INVALID_CREDENTIAL'});
   await revoke(full);
   assert.equal((await search(nextSearchRequest,401,full.headers)).code,'INVALID_CREDENTIAL');
-  console.log('Two Workspaces, overview, POST search, publication, cursor pagination, scope and revocation passed.');
+  console.log('Two Workspaces, three Overview counts, POST search/pagination, published-only Schema, version changes/pin, scope, revocation and retired render passed.');
 } finally {
   await app.close();
   await pool.end();

@@ -7,7 +7,7 @@ import {ownerQuery} from './scope-editor.mjs';
 
 const path='/api/workspaces/:workspaceId/api-keys';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const capabilities=new Set(['list','read','versions','schema','render']);
+const capabilities=new Set(['list','read','versions','schema']);
 const documentsQuery=String.raw`
   SELECT t.tpl_id AS id,t.tpl_name AS name,latest.tv_version AS "latestVersion",
          pin.db_version AS "pinnedVersion",
@@ -24,9 +24,9 @@ const keysQuery=String.raw`
   SELECT k.wak_id AS id,k.wak_name AS name,k.wak_key_prefix AS "keyPrefix",
          k.wak_created_at AS "createdAt",k.wak_revoked_at AS "revokedAt",
          ARRAY(SELECT DISTINCT g.wakg_template_id FROM workspace_api_key_grants g
-           WHERE g.wakg_key_id=k.wak_id ORDER BY g.wakg_template_id) AS "templateIds",
+           WHERE g.wakg_key_id=k.wak_id AND g.wakg_action<>'render' ORDER BY g.wakg_template_id) AS "templateIds",
          ARRAY(SELECT DISTINCT g.wakg_action FROM workspace_api_key_grants g
-           WHERE g.wakg_key_id=k.wak_id ORDER BY g.wakg_action) AS actions
+           WHERE g.wakg_key_id=k.wak_id AND g.wakg_action<>'render' ORDER BY g.wakg_action) AS actions
   FROM workspace_api_keys k WHERE k.wak_workspace_id=$1`;
 
 function readSelection(body){

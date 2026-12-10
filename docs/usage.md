@@ -76,9 +76,8 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 เริ่มใช้งานได้โดยเรียก `POST /flowdoc/v1/templates/search` ด้วยกุญแจ API และส่ง JSON `{}` เพื่อขอหน้าแรก เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
 
 - `GET /flowdoc/v1/template-catalog/summary` คืนจำนวนโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ
-  เป็นตัวเลขสี่ค่า `total`, `published`, `unpublished` และ `withRenderAccess`
-  โครงที่มีรุ่นเผยแพร่แล้วนับใน `published` แม้มีการแก้ร่างรุ่นถัดไป
-  `withRenderAccess` นับโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF
+  ใน `total`, `published` และ `unpublished` โครงที่มีรุ่นเผยแพร่แล้วนับใน
+  `published` แม้มีการแก้ร่างรุ่นถัดไป ตัวกรองค้นหาไม่มีผลต่อตัวเลข Summary
 - `POST /flowdoc/v1/templates/search` ใช้ค้นหาโครงที่กุญแจมีสิทธิ์ดูรายการ
   ส่ง JSON `{}` เพื่อเปิดหน้าแรกได้ ฟิลด์ `q`, `isPublished`, `limit` และ `cursor` เป็นทางเลือก
   `q` ค้นบางส่วนของชื่อหรือ `docKey` ส่วน `isPublished` กรองตามการมีรุ่นเผยแพร่
@@ -88,10 +87,49 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
   ส่ง `nextCursor` กลับเป็น `cursor` พร้อมคำค้น ตัวกรอง และ `limit` เดิมเพื่อโหลดหน้าถัดไป
   ค่า `null` หมายถึงครบแล้ว เมื่อเปลี่ยนคำค้นหรือตัวกรอง หรือ cursor หมดอายุ ให้เริ่มหน้าแรก
 - ใช้ `GET /flowdoc/v1/templates/{templateId}/versions` เพื่อดูรุ่นที่เผยแพร่ตามสิทธิ์ของกุญแจ
-  ตัวกรองค้นหาไม่มีผลต่อตัวเลข Summary
+- ใช้ `GET /flowdoc/v1/templates/{templateId}/schema` ด้วยสิทธิ์อ่าน Schema เพื่อดูตัวแปร
+  ของรุ่นเผยแพร่ที่ Workspace เลือกไว้ หรือรุ่นเผยแพร่ล่าสุดหากยังไม่ได้เลือก
+  `apiVersion` ระบุรุ่นที่คืนมา ถ้ากุญแจมีสิทธิ์และโครงยังไม่มีรุ่นเผยแพร่ จะได้
+  `409 NO_PUBLISHED_VERSION` การบันทึกร่างใหม่ไม่เปลี่ยนตัวแปรของรุ่นเผยแพร่
 - หากเปิด Service หลาย instance ให้ตั้ง `FLOWDOC_CATALOG_CURSOR_SECRET`
   เป็นค่าที่แชร์กันอย่างน้อย 32 ไบต์ ค่าเริ่มต้นสำหรับทดลองมีอายุเท่ากับ process
   และ cursor ที่ออกมีอายุ 10 นาที
+
+### จาก Schema ไปยังการออกเอกสาร
+
+อ่าน `key`, `type` และ `required` จาก Schema แล้วส่งชื่อกับค่าของตัวแปรใน JSON
+ตัวแปรส่วนกลางอยู่ใน `data` ตัวแปรตามส่วนอยู่ใน `sections[].data`
+ใช้ `sectionKey` จาก Schema และกำหนด `instanceKey` ให้ต่างกันในแต่ละรายการ
+แม้เลือกรายการจาก section เดียวกัน
+
+ตัวอย่างนี้ใช้โครง [contents-sections](../examples/contents-sections-template.json)
+เมื่อเผยแพร่โครงตัวอย่างเป็นรุ่น 1 ให้บันทึก JSON นี้เป็น `payload.json`
+
+```json
+{
+  "data": {"projectName": "Shared project"},
+  "sections": [
+    {"sectionKey": "S0001", "instanceKey": "I0001", "data": {"title": "Introduction"}},
+    {"sectionKey": "S0002", "instanceKey": "I0002", "data": {"title": "Details"}},
+    {"sectionKey": "S0003", "instanceKey": "I0003", "data": {"title": "Closing"}}
+  ]
+}
+```
+
+ส่ง `POST /documents` ไปยัง URL ออกเอกสารจากหน้า API ของโครง
+ใช้ Bearer token สำหรับออกเอกสาร, `docKey` จากรายการโครงเป็น `Doc-Key`
+และ `apiVersion` จาก Schema เป็น `Document-Version` เพื่อเลือกโครงรุ่นเดียวกับที่อ่านมา
+Service อาจใช้รุ่นที่เลือกไว้สำหรับโทเค็นออกเอกสารเมื่อไม่ส่ง `Document-Version`
+
+```sh
+curl --fail -X POST "<DOCUMENT_SERVICE_URL>/documents" \
+  -H "Authorization: Bearer <DOCUMENT_TOKEN>" \
+  -H "Doc-Key: contents-sections" \
+  -H "Document-Version: 1" \
+  -H "Accept: application/pdf" \
+  --form "payload=<payload.json;type=application/json" \
+  --output document.pdf
+```
 
 ## อัปเดตจาก0.5.2 เป็น0.5.5: เตรียมก่อนติดตั้ง
 

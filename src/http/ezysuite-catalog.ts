@@ -10,7 +10,7 @@ type Scope={company:string;workspace:string;keyId:string};
 type SearchFilters={q:string;limit:number;isPublished:boolean|null};
 type CursorPosition={key:string;id:string;expires:number};
 type CatalogRow={templateId:string;docKey:string;name:string;isPublished:boolean;updatedAt:string};
-type SummaryCounts={total:number;published:number;unpublished:number;withRenderAccess:number};
+type SummaryCounts={total:number;published:number;unpublished:number};
 
 export function apiScopeRows(company:string,workspace:string,keyId:string){
   return `SELECT t.tpl_id AS id,g.wakg_action AS action
@@ -22,9 +22,9 @@ export function apiScopeRows(company:string,workspace:string,keyId:string){
 }
 
 function visibleTemplates(){
-  return `SELECT id,bool_or(action='render') AS can_render
+  return `SELECT DISTINCT id
     FROM (${apiScopeRows('$1','$2','$3')}) granted
-    GROUP BY id HAVING bool_or(action='list')`;
+    WHERE action='list'`;
 }
 
 export const catalogSearchInput=z.strictObject({
@@ -41,12 +41,11 @@ export const catalogErrorResponse={
 };
 export const summaryResponse={
   description:'จำนวนโครงเอกสารตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ',
-  example:{total:12,published:10,unpublished:2,withRenderAccess:5},
-  type:'object',required:['total','published','unpublished','withRenderAccess'],additionalProperties:false,properties:{
+  example:{total:12,published:10,unpublished:2},
+  type:'object',required:['total','published','unpublished'],additionalProperties:false,properties:{
     total:{type:'integer',minimum:0,description:'จำนวนโครงที่มีสิทธิ์ดูรายการ'},
     published:{type:'integer',minimum:0,description:'จำนวนโครงที่มีรุ่นเผยแพร่แล้ว'},
-    unpublished:{type:'integer',minimum:0,description:'จำนวนโครงที่ยังไม่มีรุ่นเผยแพร่'},
-    withRenderAccess:{type:'integer',minimum:0,description:'จำนวนโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF'}
+    unpublished:{type:'integer',minimum:0,description:'จำนวนโครงที่ยังไม่มีรุ่นเผยแพร่'}
   }
 };
 
@@ -76,14 +75,13 @@ function readCursor(cursor:string,scope:Scope,filters:SearchFilters):CursorPosit
 
 export async function summarizeCatalog(db:PoolClient,scope:Scope){
   const {rows}=await db.query<{counts:SummaryCounts}>(`WITH visible AS (${visibleTemplates()}), publication AS (
-    SELECT can_render,EXISTS (SELECT FROM template_versions WHERE tv_template_id=visible.id) AS published
+    SELECT EXISTS (SELECT FROM template_versions WHERE tv_template_id=visible.id) AS published
     FROM visible
   )
   SELECT json_build_object(
     'total',count(*),
     'published',count(*) FILTER (WHERE published),
-    'unpublished',count(*) FILTER (WHERE NOT published),
-    'withRenderAccess',count(*) FILTER (WHERE published AND can_render)
+    'unpublished',count(*) FILTER (WHERE NOT published)
   ) AS counts FROM publication`,[scope.company,scope.workspace,scope.keyId]);
   return rows[0]!.counts;
 }

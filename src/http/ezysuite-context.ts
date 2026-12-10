@@ -1,17 +1,13 @@
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod/v4';
 
 import {transaction} from '../db/connection.js';
 import {companyConsumer, documentBaseline} from '../templates/baseline.js';
-import type {PoolClient} from 'pg';
 
 import {publicInputFields} from '../templates/public-input-fields.js';
 import type {TemplateDefinition} from '@flowdoc/core';
 
-import type {DocumentJobRenderer} from '../jobs/render.js';
-import {createPublishedPdfRenderer,type PublishedPdfDependencies} from './render-published-pdf.js';
-import {withRequestSignal} from './request-signal.js';
 import {workspaceApiKeyDigest} from './workspace-api-credential.js';
 import {catalogErrorResponse,catalogSearchInput,catalogSearchQuery,apiScopeRows,searchCatalog,
   summarizeCatalog,summaryResponse,validateSummaryQuery} from './ezysuite-catalog.js';
@@ -59,7 +55,7 @@ const summarySchema={
   ...accessSchema,operationId:'summarizeTemplateCatalog',tags:catalogTags,
   summary:'ดูภาพรวมคลังโครงเอกสาร',
   'x-overview':'ใช้แสดงจำนวนโครงเอกสารตามขอบเขตสิทธิ์ของการเชื่อมต่อ',
-  description:'คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF',
+  description:'คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ และโครงที่ยังไม่มีรุ่นเผยแพร่ ตามสิทธิ์ดูรายการของกุญแจ API',
   response:{...accessSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
 };
 
@@ -87,9 +83,9 @@ const versionNumber = {type:'integer', minimum:1, nullable:true};
 const versionsSchema = {
   ...detailSchema,
   operationId:'listTemplateVersions',
-  'x-overview': 'ใช้ก่อนเปลี่ยนการเชื่อมต่อหรือไล่สาเหตุที่ไฟล์ออกมาต่างจากรุ่นล่าสุด เพื่อดูว่าบริษัทกำลังออกเอกสารด้วยรุ่นใด',
+  'x-overview': 'ดูรายการรุ่นที่เผยแพร่และรุ่นที่พื้นที่ทำงานใช้อ่านรูปแบบข้อมูล',
   summary:'ดูรุ่นที่เผยแพร่',
-  description:'ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นที่ใช้เมื่อออกเอกสารโดยไม่ระบุรุ่น หากบริษัทปักรุ่นไว้จะใช้รุ่นนั้น มิฉะนั้นใช้รุ่นล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null',
+  description:'ใช้ templateId จากรายการโครง ต้องมีสิทธิ์ดูรุ่นที่เผยแพร่ของใบนี้ versions เรียงจากใหม่ไปเก่า latestPublishedVersion คือรุ่นล่าสุด ส่วน apiVersion คือรุ่นเผยแพร่ที่ใช้อ่าน Schema ของพื้นที่ทำงาน ใช้รุ่นที่บริษัทปักไว้หรือรุ่นเผยแพร่ล่าสุด หากยังไม่เผยแพร่จะได้รายการว่างและเลขรุ่นเป็น null',
   response:{...detailSchema.response,
     200:{description:'รุ่นที่เผยแพร่และรุ่นที่ API ใช้',type:'object',
       required:['templateId','versions','latestPublishedVersion','pinnedVersion','apiVersion'],
@@ -107,11 +103,11 @@ const schemaOperation = {
   operationId:'getTemplateInputSchema',
   summary:'ดูรูปแบบข้อมูลสำหรับออกเอกสาร',
   'x-overview':'ใช้เมื่อระบบของคุณต้องอ่านโครงสร้างตัวแปร เช่น สร้างช่องกรอกเอง หรือเช็กว่าข้อมูลที่จับคู่ไว้ยังตรงกับรุ่นที่บริษัทเลือก',
-  description:'นำ templateId จากรายการโครงมาแทนใน URL ต้องมีสิทธิ์ดูรูปแบบข้อมูลรายใบ อ่าน key, type และ required เพื่อจัดข้อมูลลง data หรือ sections ตาม sectionKey แต่ละครั้งที่ส่ง section ให้กำหนด instanceKey ไม่ซ้ำและส่ง data ด้วย สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ',
+  description:'ใช้ templateId จากรายการโครงและสิทธิ์อ่าน Schema ผลลัพธ์อ้างอิงรุ่นที่เผยแพร่อยู่ตาม apiVersion แม้มีร่างใหม่ โครงที่มีเพียงร่างจะตอบ NO_PUBLISHED_VERSION อ่าน key, type และ required เพื่อกรอกค่าใน data หรือ sections ตาม sectionKey แต่ละ section ใช้ instanceKey ไม่ซ้ำกัน สำหรับ array ให้ใช้ items เป็นช่องของแต่ละแถว และ area ให้ส่งรายการ {format,data} ตาม formats ที่ระบุ',
   response:{...detailSchema.response,
     200:{description:'ช่องรับข้อมูลของรุ่นที่ใช้จริง แยกตามตำแหน่งในคำขอ',type:'object',
       required:['templateId','apiVersion','data','sections'],
-      properties:{templateId:{type:'string'},apiVersion:{type:'integer'},data:inputFieldList,
+      properties:{templateId:{type:'string'},apiVersion:{type:'integer',minimum:1,description:'รุ่นเผยแพร่ที่ใช้สร้าง Schema'},data:inputFieldList,
         sections:{type:'array',items:{type:'object',required:['sectionKey','data'],properties:{
           sectionKey:{type:'string'},data:inputFieldList,header:inputFieldList,footer:inputFieldList}}}},
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',apiVersion:1,
@@ -121,38 +117,6 @@ const schemaOperation = {
     409:errorResponse('โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้', 'NO_PUBLISHED_VERSION')
   }
 };
-
-const renderSchema={
-  ...detailSchema,operationId:'renderTemplatePdf', summary:'ออกเอกสาร PDF', tags:['ออกเอกสาร'],
-  'x-overview':'ใช้เมื่อผู้ใช้ในระบบของคุณกดออกเอกสาร ส่งข้อมูลจริงของใบนั้น แล้วนำไฟล์ PDF ที่ได้รับไปแสดงหรือดาวน์โหลด',
-  description:'ต้องมีสิทธิ์ออกเอกสารเฉพาะโครงนั้น ใช้รุ่นที่บริษัทเลือก หากไม่ได้ปักรุ่นจะใช้รุ่นเผยแพร่ล่าสุด ตรวจรุ่นที่ใช้จริงจาก X-FlowDoc-Version ส่ง JSON ที่มี data และ sections ของโครงและรุ่นนั้น หากมี Body จากหน้าเผยแพร่สำหรับ POST /documents ให้ใช้คู่มือของปลายทางนั้น เพราะใช้ form-data',
-  body:{type:'object',required:['sections'],additionalProperties:false,properties:{
-    data:{type:'object',additionalProperties:true},sections:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}}}},
-  response:{...detailSchema.response,
-    200:{description:'ไฟล์ PDF พร้อมเลขรุ่นและคำเตือนจากการสร้างไฟล์',headers:{
-      'X-FlowDoc-Version':{type:'integer',description:'รุ่นที่ใช้จริง'},
-      'X-FlowDoc-Warnings':{type:'integer',minimum:0,example:1,description:'จำนวนคำเตือนทั้งหมดจากการสร้าง PDF ค่า 0 หมายถึงไม่มีคำเตือน'},
-      'X-FlowDoc-Warning-Codes':{type:'string',maxLength:1024,example:'FORMAT_CONTENT_OMITTED',
-        description:'รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส'}},
-      content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
-    403:{description:'พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง',type:'object',required:['code'],properties:{code:{type:'string',enum:['WORKSPACE_MISMATCH','TEMPLATE_RENDER_DENIED']}}},
-    409:errorResponse('ยังไม่มีรุ่นเผยแพร่','NO_PUBLISHED_VERSION'),
-    422:{description:'ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด',type:'object',required:['code'],properties:{code:{type:'string',enum:['INVALID_DOCUMENT_DATA','IMAGE_UPLOAD_REQUIRED']}}},
-    429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
-};
-
-function pdfWarningCodes(warnings:readonly {code:string}[]):string {
-  // Leave room for the catch-all while keeping even maximum-length codes below 1 KiB.
-  const codes=new Set<string>();
-  let other=false;
-  for(const {code} of warnings){
-    if(codes.has(code))continue;
-    if(codes.size<15&&/^[A-Z][A-Z0-9_]{0,63}$/.test(code))codes.add(code);
-    else other=true;
-  }
-  if(other)codes.add('OTHER_WARNING');
-  return [...codes].sort().join(',');
-}
 
 const scopedDocuments = `FROM (${apiScopeRows('k.company','k.workspace_id','k.key_id')}) granted
   JOIN templates t ON t.tpl_id=granted.id`;
@@ -174,10 +138,8 @@ const schemaProjection = `, (SELECT bool_or(granted.action='schema')
   ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema')
 ) AS schema_allowed`;
 
-export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:DocumentJobRenderer|PublishedPdfDependencies) {
-  const renderPublishedPdf=createPublishedPdfRenderer(pdf);
-  let activeRenders=0;
-  function handler(operation: 'search' | 'summary' | 'detail' | 'versions' | 'schema' | 'render') {
+export function registerEzySuiteContext(app: FastifyInstance, pool: Pool) {
+  function handler(operation: 'search' | 'summary' | 'detail' | 'versions' | 'schema') {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header('Cache-Control', 'no-store');
       const digest=workspaceApiKeyDigest(request.raw.headersDistinct?.authorization);
@@ -186,9 +148,9 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
       const catalogRead=operation==='summary'||operation==='search';
       // Resolve the key and its current allowlist in the same database snapshot.
       const values = [digest];
-      if (operation==='detail'||operation==='versions'||operation==='schema'||operation==='render') values.push((request.params as {templateId:string}).templateId);
-      const projection = {summary:'',search:'',detail:detailProjection,versions:versionsProjection,schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      if (!catalogRead) values.push((request.params as {templateId:string}).templateId);
+      const projection = {summary:'',search:'',detail:detailProjection,versions:versionsProjection,schema:schemaProjection}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; key_id:string; schema_allowed?: boolean | null; versions_allowed?: boolean | null; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         WITH key_context AS (
           SELECT w.ws_legacy_workspace_key AS company,k.wak_workspace_id AS workspace_id,k.wak_id AS key_id
           FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
@@ -220,17 +182,6 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           if('code' in page)reply.code(400);
           return page;
         }
-        if(operation==='render'){
-          if(context.render_allowed==null)return fail(404,'TEMPLATE_NOT_FOUND');
-          if(!context.render_allowed)return fail(403,'TEMPLATE_RENDER_DENIED');
-          if(request.validationError)return fail(422,'INVALID_DOCUMENT_DATA');
-          const {templateId}=request.params as {templateId:string};
-          const {versions,pinned}=await documentBaseline(db,templateId,companyConsumer(context.company));
-          const version=pinned??versions[0];
-          if(!version)return fail(409,'NO_PUBLISHED_VERSION');
-          const {rows:[doc]}=await db.query<{doc_key:string}>('SELECT tpl_doc_key AS doc_key FROM templates WHERE tpl_id=$1',[templateId]);
-          return {renderTarget:{docKey:doc!.doc_key,version}};
-        }
         if (operation === 'schema') {
           if(context.schema_allowed == null) return fail(404,'TEMPLATE_NOT_FOUND');
           if(!context.schema_allowed) return fail(403,'TEMPLATE_SCHEMA_DENIED');
@@ -256,27 +207,6 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
         if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
         return document;
       };
-      if(operation==='render'){
-        const grant=await transaction(pool,async client=>{
-          await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-          return lookup(client);
-        });
-        if(!('renderTarget' in grant) || !grant.renderTarget)return grant;
-        if(activeRenders>=2)return fail(429,'RENDER_BUSY');
-        activeRenders++;
-        try{
-          const {docKey,version}=grant.renderTarget;
-          const result=await withRequestSignal(request,reply,signal=>
-            renderPublishedPdf(pool,docKey,version,request.body as Record<string,unknown>,signal));
-          if(!result.bytes)return fail(result.status,result.error);
-          reply.header('X-FlowDoc-Warnings',result.warnings.length);
-          if(result.warnings.length)reply.header('X-FlowDoc-Warning-Codes',pdfWarningCodes(result.warnings));
-          return reply.type('application/pdf').header('X-FlowDoc-Version',version)
-            .header('Content-Disposition','attachment; filename="document.pdf"').send(result.bytes);
-        }catch{
-          return fail(503,'RENDER_UNAVAILABLE');
-        }finally{activeRenders--;}
-      }
       if(catalogRead){
         try{
           return await transaction(pool,async client=>{
@@ -307,5 +237,4 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
   app.get('/flowdoc/v1/templates/:templateId', {schema: detailSchema, attachValidation: true}, handler('detail'));
   app.get('/flowdoc/v1/templates/:templateId/versions', {schema: versionsSchema, attachValidation:true}, handler('versions'));
   app.get('/flowdoc/v1/templates/:templateId/schema', {schema:schemaOperation, attachValidation:true}, handler('schema'));
-  app.post('/flowdoc/v1/templates/:templateId/render',{schema:renderSchema,attachValidation:true},handler('render'));
 }
