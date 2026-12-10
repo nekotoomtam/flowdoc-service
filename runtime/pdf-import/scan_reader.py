@@ -11,6 +11,7 @@ from collections import defaultdict
 from itertools import islice
 from pathlib import Path
 from time import monotonic
+from xml.etree import ElementTree
 
 import cv2
 import numpy as np
@@ -129,7 +130,29 @@ def merge_candidates(horizontal, vertical):
     return sorted(cells, key=lambda cell: (cell[0][1], cell[0][0], cell[0][3], cell[0][2]))
 
 
-def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=None):
+def hocr_line_metrics(path):
+    """Index Tesseract's line baselines by the line boxes shared with TSV."""
+    try:
+        markup = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError):
+        return {}
+    lines = {}
+    for node in markup.iter():
+        if node.get('class') != 'ocr_line':
+            continue
+        fields = dict(field.strip().split(maxsplit=1) for field in node.get('title', '').split(';') if ' ' in field.strip())
+        try:
+            left, top, right, bottom = map(int, fields['bbox'].split())
+            slope, intercept = map(float, fields['baseline'].split())
+            size = float(fields['x_size'])
+        except (ValueError, KeyError):
+            continue
+        if all(map(math.isfinite, (slope, intercept, size))) and size > 0 and right > left and bottom > top:
+            lines[left, top, right, bottom] = (left, bottom + intercept, slope, size)
+    return lines
+
+
+def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=None, *, metrics=False):
     valid, encoded = cv2.imencode('.png', gray, [cv2.IMWRITE_PNG_COMPRESSION, 3])
     if not valid:
         raise OcrReadError("Could not encode page for local OCR")
@@ -138,8 +161,12 @@ def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=No
     if remaining <= 0:
         raise OcrReadError("Local OCR exceeded its per-page deadline")
     options = ['-c', f'tessedit_char_whitelist={whitelist}'] if whitelist else []
+    output = path.with_suffix('') if metrics else 'stdout'
+    if metrics:
+        # TSV and hOCR share the same recognition pass and the same line boxes.
+        options += ['-c', 'tessedit_create_hocr=1']
     try:
-        result = subprocess.run([str(executable), str(path), 'stdout', '--dpi', str(dpi), '-l', language,
+        result = subprocess.run([str(executable), str(path), str(output), '--dpi', str(dpi), '-l', language,
                                  '--psm', str(psm), '-c', 'tessedit_create_tsv=1', *options],
                                 capture_output=True, encoding='utf-8', check=True,
                                 env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
@@ -148,18 +175,24 @@ def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=No
         raise OcrReadError("Local OCR exceeded its per-page deadline") from None
     except (OSError, subprocess.CalledProcessError):
         raise OcrReadError("Tesseract could not run local OCR with the requested language") from None
-    rows = csv.DictReader(io.StringIO(result.stdout), delimiter='\t', quoting=csv.QUOTE_NONE)
+    tsv = output.with_suffix('.tsv').read_text(encoding='utf-8') if metrics else result.stdout
+    line_metrics = hocr_line_metrics(output.with_suffix('.hocr')) if metrics else {}
+    rows = csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE)
     if not rows.fieldnames or 'conf' not in rows.fieldnames or 'text' not in rows.fieldnames:
         raise OcrReadError("Tesseract did not return word positions")
     words = []
+    by_line = {}
     for row in rows:
-        if row.get('level') != '5' or not row.get('text', '').strip():
+        if row.get('level') not in ('4', '5'):
             continue
+        line = (row['block_num'], row['par_num'], row['line_num'])
         x, y, width, height = (int(row[key]) for key in ('left', 'top', 'width', 'height'))
-        if width > 0 and height > 0:
+        if row['level'] == '4' and metrics:
+            by_line[line] = line_metrics.get((x, y, x + width, y + height))
+        if row['level'] == '5' and row.get('text', '').strip() and width > 0 and height > 0:
             words.append({'text': row['text'].strip(), 'box': (x, y, x + width, y + height),
-                          'line': (row['block_num'], row['par_num'], row['line_num']),
-                          'confidence': float(row['conf'])})
+                          'line': line, 'confidence': float(row['conf']),
+                          **({'lineMetrics': by_line[line]} if by_line.get(line) else {})})
     return words
 
 
@@ -269,6 +302,13 @@ def rounded(values):
 def observed_line(line, sx, sy):
     observed = {'text': text_for(line), 'boxPt': rounded(scale_box(bounds(line), sx, sy)),
                 'confidence': round(sum(word['confidence'] for word in line) / len(line), 2)}
+    metrics = next((word['lineMetrics'] for word in line if 'lineMetrics' in word), None)
+    if metrics:
+        x, y, slope, size = metrics
+        left, _, right, _ = bounds(line)
+        middle = (left + right) / 2
+        observed['baselinePointPt'] = [middle * sx, (y + slope * (middle - x)) * sy]
+        observed['lineSizePt'] = size * sy
     if any('originalText' in word for word in line):
         observed['originalText'] = text_for([{**word, 'text': word.get('originalText', word['text'])} for word in line])
     uncertain = [{'text': word['text'], 'boxPt': rounded(scale_box(word['box'], sx, sy)),
@@ -408,11 +448,12 @@ def read_scan(page, original_page, scratch, tesseract, language='eng', *, eviden
     with tempfile.TemporaryDirectory(prefix='scan-', dir=Path(scratch)) as folder:
         path = Path(folder) / 'ocr.png'
 
-        def read(image, mode, whitelist=None, language_override=None):
-            return words_for(image, path, dpi, tesseract, language_override or language, mode, deadline, whitelist)
+        def read(image, mode, whitelist=None, language_override=None, *, metrics=False):
+            return words_for(image, path, dpi, tesseract, language_override or language, mode, deadline,
+                             whitelist, metrics=metrics)
 
         grouped = defaultdict(list)
-        for word in read(gray, 11):
+        for word in read(gray, 11, metrics=evidence_assets is not None):
             grouped[word['line']].append(word)
         lines = list(grouped.values())
         counter = find_counter(gray, lines, horizontal, vertical, sx, sy, read)

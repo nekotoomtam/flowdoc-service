@@ -3,6 +3,7 @@
 import pymupdf
 
 from native_assets_v02 import painted_images, saved_asset
+from spacing_v02 import measure_spacing, native_word_baseline
 
 
 def pixel_color(value):
@@ -87,11 +88,17 @@ class EvidenceDocument:
                 'sourceType': 'image_pdf' if scan_only else 'mixed' if mixed else 'pdf_native',
                 'text': [], 'lines': [], 'regions': [], 'images': [], 'fields': []}
         self.pages.append(page)
+        baselines = {}
+        line_sizes = {}
+        offset_x, offset_y = source_offset(native_page)
+        viewport = clipped([offset_x, offset_y, offset_x + native_page.rect.width,
+                            offset_y + native_page.rect.height], size)
 
         def add(kind, prefix, source, box, **details):
             items = page[kind]
             items.append({'id': f'{prefix}{len(items) + 1}', 'sourceType': source,
                           'bboxPt': clipped(box, size), **details})
+            return items[-1]['id']
 
         if not scan_only:
             for word in pdf_page.extract_words(return_chars=True):
@@ -107,8 +114,11 @@ class EvidenceDocument:
                         runs.append({'text': char['text'], 'styleId': style})
                 if runs:
                     text = ''.join(run['text'] for run in runs)
-                    add('text', 't', 'pdf_native', bounds(word), text=text, granularity='word',
-                        confidence=None, observedInkBoxHeightPt=None, runs=runs)
+                    key = add('text', 't', 'pdf_native', bounds(word), text=text, granularity='word',
+                              confidence=None, observedInkBoxHeightPt=None, runs=runs)
+                    baseline = native_word_baseline(word['chars'], pdf_page.height + pdf_page.mediabox[1])
+                    if baseline is not None and 0 <= baseline <= size[1]:
+                        baselines[key] = baseline
             for edge in pdf_page.edges:
                 if not edge.get('stroke') or edge.get('orientation') not in ('h', 'v'):
                     continue
@@ -126,7 +136,6 @@ class EvidenceDocument:
                     'status': 'blank' if value in (None, '') else 'value',
                     'value': None if value in (None, '') else value})
 
-        offset_x, offset_y = source_offset(native_page)
         if not scan_only:
             from native_table_v02 import measure_vector_layout
 
@@ -166,6 +175,7 @@ class EvidenceDocument:
                     assetId=key, geometryBasis='exact', paintOrder=order, layer=layer)
         if not scan:
             self.attach_reading_evidence(page)
+            page['spacing'] = measure_spacing(page, baselines, viewport)
             return
         matrix = scan['deskewedToRenderedPt'][:]
         matrix[2] += offset_x
@@ -205,10 +215,15 @@ class EvidenceDocument:
             existing_text = ' '.join(word['text'] for word in sorted(neighbors, key=lambda word: word['bboxPt'][0]))
             if ''.join(existing_text.casefold().split()) == ''.join(line['text'].casefold().split()):
                 continue
-            add('text', 't', 'ocr', box, text=line['text'], granularity='line',
-                confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(line['boxPt'][3] - line['boxPt'][1], 3),
-                geometryPt=geometry, observedInkRgb=ink,
-                runs=[{'text': line['text'], 'styleId': self.style_id(ink=palette, basis='estimated')}])
+            key = add('text', 't', 'ocr', box, text=line['text'], granularity='line',
+                      confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(line['boxPt'][3] - line['boxPt'][1], 3),
+                      geometryPt=geometry, observedInkRgb=ink,
+                      runs=[{'text': line['text'], 'styleId': self.style_id(ink=palette, basis='estimated')}])
+            if 'baselinePointPt' in line:
+                _, baseline = map_points(matrix, [line['baselinePointPt']])[0]
+                if box[1] - 2 <= baseline <= box[3] + 2 and 0 <= baseline <= size[1]:
+                    baselines[key] = baseline
+                line_sizes[key] = line['lineSizePt']
         native_lines = list(page['lines'])
 
         def add_raster_line(points, width, dash=None):
@@ -230,6 +245,7 @@ class EvidenceDocument:
         for line in scan['dashed']:
             add_raster_line(line['pointsPt'], line['widthPt'], line['dashPatternPt'])
         self.attach_reading_evidence(page)
+        page['spacing'] = measure_spacing(page, baselines, viewport, line_sizes)
 
     def attach_reading_evidence(self, page):
         if page['regions']:
