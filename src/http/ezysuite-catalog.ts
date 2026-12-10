@@ -1,5 +1,6 @@
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {PoolClient} from 'pg';
+import {z} from 'zod/v4';
 import {companyConsumer} from '../templates/baseline.js';
 
 const statuses=['published','changed','needsFix','draft','unknown'] as const;
@@ -15,11 +16,12 @@ const cursorKey=cursorSecret??randomBytes(32);
 type CatalogStatus=(typeof statuses)[number];
 type CatalogSort=(typeof sorts)[number];
 type Scope={company:string;workspace:string;keyId:string};
-type CatalogFilters={q:string;categoryId:string;status:CatalogStatus|'';sort:CatalogSort;limit:number};
+type CatalogFilters={q:string;categoryId:string;status:CatalogStatus|'';sort:CatalogSort;limit:number;isPublished?:boolean|null};
+type CatalogRequest={filters:CatalogFilters;cursor:string|null};
 type CursorPosition={key:string;id:string;expires:number};
 type CatalogRow={
   templateId:string;docKey:string;name:string;canRead:boolean;canViewVersions:boolean;status:CatalogStatus;
-  category:{id:string;name:string}|null;updatedAt:string;apiVersion:number|null;
+  category:{id:string;name:string}|null;updatedAt:string;apiVersion:number|null;isPublished:boolean;
 };
 type SummaryCounts={total:number;published:number;unpublished:number;withRenderAccess:number};
 
@@ -44,6 +46,7 @@ function catalogQuery(){
     SELECT t.tpl_id AS "templateId",t.tpl_doc_key AS "docKey",t.tpl_name AS name,
       v.can_read AS "canRead",v.can_view_versions AS "canViewVersions",
       t.tpl_updated_at AS updated_at,cat.tcc_id AS category_id,cat.tcc_name AS category_name,
+      (latest.tv_version IS NOT NULL) AS "isPublished",
       CASE
         WHEN c.tc_catalog_checked_revision=c.tc_revision AND c.tc_catalog_check='blocked' THEN 'needsFix'
         WHEN latest.tv_version IS NULL THEN 'draft'
@@ -73,6 +76,13 @@ export const catalogQueryProperties={
   limit:{type:'integer',minimum:1,maximum:100,description:'ระบุเพื่อเปิดโหมดแบ่งหน้า'},
   cursor:{type:'string',maxLength:4096,description:'ค่าจาก nextCursor ส่งพร้อมตัวกรองและ limit เดิม'}
 };
+export const catalogSearchInput=z.strictObject({
+  q:z.string().max(128).regex(/^[^\x00]*$/u).optional().describe('ค้นหาชื่อหรือรหัสโครง'),
+  isPublished:z.boolean().optional().describe('กรองตามการมีรุ่นเผยแพร่'),
+  limit:z.number().int().min(1).max(100).default(25).describe('จำนวนรายการต่อหน้า ค่าเริ่มต้น 25'),
+  cursor:z.string().min(1).max(4096).optional().describe('ค่าจาก nextCursor ส่งพร้อมตัวกรองและ limit เดิม'),
+});
+export const catalogSearchQuery=z.strictObject({workspaceId:z.string().optional()});
 export const catalogItemProperties={
   category:{type:'object',nullable:true,required:['id','name'],properties:{id:{type:'string'},name:{type:'string'}}},
   status:{type:'string',enum:statuses},
@@ -109,7 +119,7 @@ export function validateSummaryQuery(query:URLSearchParams):CatalogError|undefin
   if(fields.length)return {code:'INVALID_QUERY',fields};
 }
 
-export function readCatalogFilters(query:URLSearchParams):{filters:CatalogFilters;cursor:string|null}|CatalogError{
+export function readCatalogFilters(query:URLSearchParams):CatalogRequest|CatalogError{
   const invalid=invalidQueryFields(query,['workspaceId',...listFields]);
   const q=(query.get('q')??'').trim().normalize();
   const categoryId=query.get('categoryId')??'';
@@ -158,7 +168,7 @@ export async function summarizeCatalog(db:PoolClient,scope:Scope){
   return rows[0]!.counts;
 }
 
-export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:CatalogFilters;cursor:string|null}){
+async function catalogPage(db:PoolClient,scope:Scope,request:CatalogRequest){
   const {filters,cursor}=request;
   const position=cursor===null?null:readCursor(cursor,scope,filters);
   if(cursor&&!position)return {code:'INVALID_CURSOR' as const};
@@ -170,7 +180,7 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
     : {seek:'(updated_at,"templateId" COLLATE "C") < ($7::timestamptz,$8::text COLLATE "C")',
        sql:'updated_at DESC,"templateId" COLLATE "C" DESC'};
   const result=await db.query<CatalogRow>(`${catalogQuery()}
-    SELECT "templateId","docKey",name,"canRead","canViewVersions",status,"apiVersion",
+    SELECT "templateId","docKey",name,"canRead","canViewVersions",status,"apiVersion","isPublished",
       CASE WHEN category_id IS NOT NULL THEN json_build_object('id',category_id,'name',category_name) END AS category,
       to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt"
     FROM catalog
@@ -178,9 +188,10 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
       AND ($5::text='' OR COALESCE(category_id,'unassigned')=$5)
       AND ($6::text='' OR status=$6)
       AND ($7::text IS NULL OR ${order.seek})
+      AND ($11::boolean IS NULL OR "isPublished"=$11)
     ORDER BY ${order.sql}
     LIMIT $9`,[scope.company,scope.workspace,companyConsumer(scope.company).ownerKey,
-    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1,scope.keyId]);
+    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1,scope.keyId,filters.isPublished??null]);
   const shown=result.rows.slice(0,filters.limit);
   const last=shown.at(-1);
   let nextCursor=null;
@@ -189,9 +200,28 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
     const encoded=Buffer.from(JSON.stringify({key,id:last.templateId,expires:Date.now()+cursorLifetime})).toString('base64url');
     nextCursor=encoded+'.'+cursorSignature(encoded,scope,filters).toString('base64url');
   }
-  return {items:shown.map(row=>{
-    if(row.canViewVersions)return row;
-    const {apiVersion,...visible}=row;
+  return {rows:shown,nextCursor};
+}
+
+export async function listCatalog(db:PoolClient,scope:Scope,request:CatalogRequest){
+  const page=await catalogPage(db,scope,request);
+  if('code' in page)return page;
+  return {items:page.rows.map(({isPublished,...item})=>{
+    if(item.canViewVersions)return item;
+    const {apiVersion,...visible}=item;
     return visible;
-  }),nextCursor};
+  }),nextCursor:page.nextCursor};
+}
+
+export async function searchCatalog(db:PoolClient,scope:Scope,input:z.infer<typeof catalogSearchInput>){
+  const page=await catalogPage(db,scope,{
+    filters:{q:input.q?.trim().normalize()??'',categoryId:'',status:'',sort:'updatedAt:desc',
+      limit:input.limit,isPublished:input.isPublished??null},
+    cursor:input.cursor??null
+  });
+  if('code' in page)return page;
+  return {
+    items:page.rows.map(({templateId,docKey,name,isPublished})=>({templateId,docKey,name,isPublished})),
+    nextCursor:page.nextCursor
+  };
 }

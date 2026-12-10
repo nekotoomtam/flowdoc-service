@@ -427,6 +427,238 @@
         }
       }
     },
+    "/flowdoc/v1/templates/search": {
+      "post": {
+        "operationId": "searchTemplates",
+        "summary": "ค้นหาโครงเอกสาร",
+        "tags": [
+          "โครงเอกสาร"
+        ],
+        "description": "ค้นหาบางส่วนของชื่อหรือรหัสโครง กรองตามการมีรุ่นเผยแพร่ และเรียงจากโครงที่อัปเดตล่าสุด ส่ง cursor จาก nextCursor พร้อมตัวกรองและ limit เดิมเพื่ออ่านหน้าถัดไป",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "q": {
+                    "description": "ค้นหาชื่อหรือรหัสโครง",
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^[^\\x00]*$"
+                  },
+                  "isPublished": {
+                    "description": "กรองตามการมีรุ่นเผยแพร่",
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "default": 25,
+                    "description": "จำนวนรายการต่อหน้า ค่าเริ่มต้น 25",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  },
+                  "cursor": {
+                    "description": "ค่าจาก nextCursor ส่งพร้อมตัวกรองและ limit เดิม",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "additionalProperties": false,
+                "example": {
+                  "q": "invoice",
+                  "isPublished": true,
+                  "limit": 25
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "workspaceId",
+            "required": false,
+            "description": "รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API"
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "x-overview": "ค้นหาโครงตามสิทธิ์ของการเชื่อมต่อและโหลดผลลัพธ์ทีละหน้า",
+        "responses": {
+          "200": {
+            "description": "ผลการค้นหาและ cursor สำหรับหน้าถัดไป",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ผลการค้นหาและ cursor สำหรับหน้าถัดไป",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "templateId",
+                          "docKey",
+                          "name",
+                          "isPublished"
+                        ],
+                        "properties": {
+                          "templateId": {
+                            "type": "string"
+                          },
+                          "docKey": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "isPublished": {
+                            "type": "boolean",
+                            "description": "เป็นจริงเมื่อโครงมีรุ่นเผยแพร่อย่างน้อยหนึ่งรุ่น"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "ค่า null หมายถึงอ่านครบแล้ว"
+                    }
+                  },
+                  "example": {
+                    "items": [
+                      {
+                        "templateId": "3918cf27-f39a-4988-94d8-813300214abe",
+                        "docKey": "invoice-standard",
+                        "name": "ใบแจ้งหนี้",
+                        "isPublished": true
+                      }
+                    ],
+                    "nextCursor": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
+                  "type": "object",
+                  "required": [
+                    "code"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_QUERY",
+                        "INVALID_CURSOR"
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "INVALID_CREDENTIAL"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "WORKSPACE_MISMATCH"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "ไม่สามารถอ่านคลังโครงเอกสารได้",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "CATALOG_UNAVAILABLE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/flowdoc/v1/template-catalog/summary": {
       "get": {
         "operationId": "summarizeTemplateCatalog",

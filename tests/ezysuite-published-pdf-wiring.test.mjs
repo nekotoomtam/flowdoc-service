@@ -94,11 +94,18 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
   expect(spec.statusCode).toBe(200);
   const document=spec.json();
   const operations=Object.values(document.paths).flatMap(path=>Object.values(path));
-  expect(operations).toHaveLength(7);
+  expect(operations).toHaveLength(8);
   for(const operation of operations){
    expect(operation.security).toEqual([{serviceToken:[]}]);
    expect(operation.parameters?.find(p=>p.name==='x-flowdoc-tag')).toBeUndefined();
   }
+  const search=document.paths['/flowdoc/v1/templates/search'].post;
+  expect(search.requestBody.content['application/json'].schema.properties.limit).toMatchObject({
+   type:'integer',minimum:1,maximum:100,default:25
+  });
+  expect(search.responses['200'].content['application/json'].schema.properties.items.items.required).toEqual([
+   'templateId','docKey','name','isPublished'
+  ]);
   const contract=document.paths['/flowdoc/v1/templates/{templateId}/render'].post.responses['200'];
   expect(contract.content['application/pdf'].schema).toEqual({type:'string',format:'binary'});
   expect(contract.headers).toMatchObject({

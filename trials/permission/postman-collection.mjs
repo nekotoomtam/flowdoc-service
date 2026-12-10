@@ -8,7 +8,12 @@ export async function postmanCollection(spec) {
   if (!result.result) throw Error('OpenAPI conversion failed');
   const collection = result.output[0].data;
   const base = collection.variable?.find(v=>v.key==='baseUrl')?.value;
+  const searchPath='/flowdoc/v1/templates/search';
+  const searchExample=spec.paths[searchPath]?.post?.requestBody?.content?.['application/json']?.schema?.example;
   function prepare(request) {
+    if(searchExample&&request?.method==='POST'&&request.url?.path?.join('/')===searchPath.slice(1)&&request.body?.mode==='raw'){
+      request.body.raw=JSON.stringify(searchExample,null,2);
+    }
     if (request?.url?.host?.join('.')==='{{baseUrl}}' && base && !base.includes('{{')) {
       const url = new URL(base);
       Object.assign(request.url,{protocol:url.protocol.slice(0,-1),host:[url.hostname],

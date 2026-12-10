@@ -14,6 +14,7 @@ const digest = key => createHash('sha256').update(key).digest('hex');
 const root = '/flowdoc/v1';
 const summaryPath = root+'/template-catalog/summary';
 const listPath = root+'/templates';
+const searchPath = listPath+'/search';
 
 async function grant(workspace,name,ids,actions){
   const token='fwk_'+randomBytes(32).toString('base64url');
@@ -51,6 +52,13 @@ try {
     assert.equal(result.status,status,url+' → '+result.status);
     return result.json();
   }
+  async function search(body={},status=200,head=initialKey.headers,query=''){
+    const result=await fetch(origin+searchPath+query,{
+      method:'POST',headers:{...head,'content-type':'application/json'},body:JSON.stringify(body)
+    });
+    assert.equal(result.status,status,'POST '+searchPath+query+' → '+result.status);
+    return result.json();
+  }
   assert.deepEqual(await get(summaryPath),{total:1,published:1,unpublished:0,withRenderAccess:1});
   assert.equal((await get(summaryPath+'?include=statusCounts',400)).code,'INVALID_QUERY');
   assert.equal((await get(summaryPath+'?q=anything',400)).code,'INVALID_QUERY');
@@ -61,12 +69,20 @@ try {
   assert.equal(page.items[0].templateId,fixture.id);
   assert.equal(page.items[0].apiVersion,1);
   assert.equal(page.nextCursor,null);
+  const {templateId,docKey,name}=page.items[0];
+  assert.deepEqual(await search(),{items:[{templateId,docKey,name,isPublished:true}],nextCursor:null});
+  assert.equal((await search({},401,{})).code,'INVALID_CREDENTIAL');
+  for(const invalid of [[],null,{q:3},{isPublished:'false'},{limit:0},{limit:101},{limit:'25'},{categoryId:'billing'}]){
+    await search(invalid,400);
+  }
+  await search({},400,initialKey.headers,'?q=ignored');
   assert.deepEqual(await get(listPath+'?limit=1&q=nonexistent-'+randomUUID()),{items:[],nextCursor:null});
   assert.equal((await get(listPath+'?limit=0',400)).code,'INVALID_QUERY');
   assert.equal((await get(listPath+'?limit=1&status=bogus',400)).code,'INVALID_QUERY');
   assert.equal((await get(summaryPath+'?workspaceId='+randomUUID(),403)).code,'WORKSPACE_MISMATCH');
   await revoke(initialKey);
   assert.equal((await get(summaryPath,401)).code,'INVALID_CREDENTIAL');
+  assert.equal((await search({},401)).code,'INVALID_CREDENTIAL');
   console.log('Catalog Summary, filters, pagination contract and revoked key passed.');
 
   const runId=randomUUID().slice(0,8);
@@ -119,7 +135,33 @@ try {
   assert.deepEqual(await get(summaryPath,200,other.headers),empty);
   assert.deepEqual(await get(summaryPath,200,renderOnly.headers),empty);
   assert.deepEqual(await get(listPath+'?limit=3',200,other.headers),{items:[],nextCursor:null});
+  assert.deepEqual(await search({},200,other.headers),{items:[],nextCursor:null});
+  assert.deepEqual(await search({},200,renderOnly.headers),{items:[],nextCursor:null});
   assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'WORKSPACE_MISMATCH');
+  assert.equal((await search({},403,full.headers,'?workspaceId='+foreign)).code,'WORKSPACE_MISMATCH');
+
+  const publishedSearch=await search({q:'  CATALOG qa  ',isPublished:true,limit:100},200,listOnly.headers,
+    '?workspaceId='+fixture.workspace);
+  assert.equal(publishedSearch.nextCursor,null);
+  assert.deepEqual(publishedSearch.items.map(row=>row.templateId).sort(),
+    [published,changed,blocked].map(row=>row.templateId).sort());
+  assert(publishedSearch.items.every(row=>row.isPublished));
+  assert.deepEqual((await search({q:runId+'-draft',isPublished:false},200,full.headers)).items.map(
+    ({templateId,isPublished})=>[templateId,isPublished]),[[draft.templateId,false]]);
+  assert.deepEqual(await search({q:runId+'-draft',isPublished:true},200,full.headers),{items:[],nextCursor:null});
+
+  const searchFilters={q:'Catalog QA',limit:2};
+  const firstSearchPage=await search(searchFilters,200,full.headers);
+  assert.equal(firstSearchPage.items.length,2);
+  assert(firstSearchPage.nextCursor);
+  const nextSearchRequest={...searchFilters,cursor:firstSearchPage.nextCursor};
+  const secondSearchPage=await search(nextSearchRequest,200,full.headers);
+  assert.equal(secondSearchPage.nextCursor,null);
+  assert.deepEqual([...firstSearchPage.items,...secondSearchPage.items].map(row=>row.templateId).sort(),[...syntheticIds].sort());
+  for(const key of [listOnly,other]){
+    assert.equal((await search(nextSearchRequest,400,key.headers)).code,'INVALID_CURSOR');
+  }
+  assert.equal((await search({...nextSearchRequest,isPublished:true},400,full.headers)).code,'INVALID_CURSOR');
 
   const fullSummary=async()=>get(summaryPath,200,full.headers);
   const initial=await fullSummary();
@@ -161,7 +203,8 @@ try {
   assert.deepEqual(await fullSummary(),{total:3,published:publishedRemaining,unpublished:3-publishedRemaining,withRenderAccess:publishedRemaining});
   await revoke(full);
   assert.equal((await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),401,full.headers)).code,'INVALID_CREDENTIAL');
-  console.log('Two workspaces, summary aggregation, draft-publish provenance, list-only visibility, tied pagination and revocation passed.');
+  assert.equal((await search(nextSearchRequest,401,full.headers)).code,'INVALID_CREDENTIAL');
+  console.log('Two Workspaces, overview, POST search, publication, cursor pagination, scope and revocation passed.');
 } finally {
   await app.close();
   await pool.end();

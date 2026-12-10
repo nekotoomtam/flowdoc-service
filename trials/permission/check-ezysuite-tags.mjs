@@ -44,7 +44,7 @@ try {
   const url = await app.listen({host:'127.0.0.1',port:0});
   assert.equal((await fetch(url+'/flowdoc/v1/docs/json')).status,404);
   const spec = JSON.parse(await readFile(local('./ezysuite.openapi.json'),'utf8'));
-  assert.deepEqual(Object.keys(spec.paths), [path, '/flowdoc/v1/templates', '/flowdoc/v1/template-catalog/summary', '/flowdoc/v1/templates/{templateId}', '/flowdoc/v1/templates/{templateId}/versions', '/flowdoc/v1/templates/{templateId}/schema', '/flowdoc/v1/templates/{templateId}/render']);
+  assert.deepEqual(Object.keys(spec.paths), [path, '/flowdoc/v1/templates', '/flowdoc/v1/templates/search', '/flowdoc/v1/template-catalog/summary', '/flowdoc/v1/templates/{templateId}', '/flowdoc/v1/templates/{templateId}/versions', '/flowdoc/v1/templates/{templateId}/schema', '/flowdoc/v1/templates/{templateId}/render']);
   assert.equal(spec.paths[path].get.operationId, 'getIntegrationContext');
   for(const operation of Object.values(spec.paths).flatMap(methods=>Object.values(methods))){
     assert.deepEqual(operation.security,[{serviceToken:[]}]);
@@ -66,13 +66,13 @@ try {
   await check('B Workspace key accepted',bKey.token,200,bContext);
   const sample='sample-document';
   for(const [method,route] of [
-    ['GET',path],['GET','/flowdoc/v1/templates'],['GET','/flowdoc/v1/template-catalog/summary'],['GET','/flowdoc/v1/templates/'+sample],
+    ['GET',path],['GET','/flowdoc/v1/templates'],['POST','/flowdoc/v1/templates/search'],['GET','/flowdoc/v1/template-catalog/summary'],['GET','/flowdoc/v1/templates/'+sample],
     ['GET','/flowdoc/v1/templates/'+sample+'/versions'],['GET','/flowdoc/v1/templates/'+sample+'/schema'],
     ['POST','/flowdoc/v1/templates/'+sample+'/render']
   ]){
     const res=await fetch(url+route+'?workspaceId='+b.id,{method,
       headers:{authorization:'Bearer '+aKey.token,...(method==='POST'?{'content-type':'application/json'}:{})},
-      ...(method==='POST'?{body:JSON.stringify({sections:[{}]})}:{})});
+      ...(method==='POST'?{body:JSON.stringify(route.endsWith('/search')?{}:{sections:[{}]})}:{})});
     assert.equal(res.status,403,method+' '+route);
     assert.deepEqual(await res.json(),{code:'WORKSPACE_MISMATCH'});
   }

@@ -9,24 +9,31 @@ const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}
 
 
 function catalogWalkthrough(){
+  const searchBody={q:'invoice',isPublished:true,limit:25};
+  const summaryRequest='GET /flowdoc/v1/template-catalog/summary\nAuthorization: Bearer <API_KEY>';
+  const searchRequest=body=>'POST /flowdoc/v1/templates/search\nAuthorization: Bearer <API_KEY>\nContent-Type: application/json\n\n'+JSON.stringify(body,null,2);
   const examples=[
-    ['catalog-summary-request','ดูภาพรวมคลังโครงเอกสาร','/flowdoc/v1/template-catalog/summary'],
-    ['catalog-list-request','ค้นหาและกรองหน้าแรก','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed'],
-    ['catalog-next-request','โหลดหน้าถัดไป','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed&cursor=<nextCursor>']
+    ['catalog-summary-request','ดูภาพรวมคลังโครงเอกสาร',summaryRequest],
+    ['catalog-list-request','ค้นหาและกรองหน้าแรก',searchRequest(searchBody)],
+    ['catalog-next-request','โหลดหน้าถัดไป',searchRequest({...searchBody,cursor:'<nextCursor>'})]
   ];
-  const requests=examples.map(([id,title,path])=>
+  const requests=examples.map(([id,title,request])=>
     '<div class="snippet"><div class="snippet-head"><strong>'+escape(title)+'</strong>'
       +'<button type="button" class="copy" data-copy="'+id+'" aria-label="คัดลอก '+escape(title)+'">คัดลอก</button></div>'
-      +'<pre id="'+id+'">'+escape('GET '+path)+'</pre></div>').join('');
+      +'<pre id="'+id+'">'+escape(request)+'</pre></div>').join('');
   return '<section id="catalog" data-topic tabindex="-1"><h2>อ่านคลังโครง</h2>'
-    +'<p>ตอนเปิดคลังให้เรียก <a href="#api-summarizeTemplateCatalog">Summary</a> และ <a href="#api-listTemplates">List</a> พร้อมกัน '
-    +'ใช้กุญแจ API จากการเชื่อมต่อเดียวกันในทั้งสองคำขอ</p>'
-    +'<ul><li><strong>Summary</strong> คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ '
+    +'<p>ใช้ <a href="#api-searchTemplates">ค้นหาโครงเอกสาร</a> สำหรับรายการและ <a href="#api-summarizeTemplateCatalog">ภาพรวมคลัง</a> สำหรับจำนวนโครง '
+    +'ส่งกุญแจ API ของพื้นที่ทำงานใน <code>Authorization</code> ทุกคำขอ</p>'
+    +'<ul><li><strong>ภาพรวมคลัง</strong> คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ '
     +'และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF ตัวเลขนับตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ</li>'
-    +'<li><strong>List</strong> ใช้ <code>q</code>, <code>categoryId</code> และ <code>status</code> กรองรายการ '
-    +'ส่ง <code>limit</code> เพื่อเปิดโหมดโหลดทีละหน้า</li>'
-    +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมตัวกรองและลำดับเดิม '
-    +'เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li></ul>'
+    +'<li><strong>ค้นหาโครงเอกสาร</strong> ส่ง JSON ว่าง <code>{}</code> เพื่อเปิดหน้าแรกได้เลย '
+    +'ใส่ <code>q</code> เพื่อค้นบางส่วนของชื่อหรือรหัสโครง ใส่ <code>isPublished</code> เพื่อกรองตามว่ามีรุ่นเผยแพร่หรือยัง '
+    +'และใส่ <code>limit</code> ตั้งแต่ 1 ถึง 100 เพื่อกำหนดจำนวนต่อหน้า ค่าเริ่มต้นคือ 25</li>'
+    +'<li><code>items</code> คืน <code>templateId</code>, <code>docKey</code>, <code>name</code> และ <code>isPublished</code> ต่อโครง '
+    +'โครงที่มีรุ่นเผยแพร่แล้วและกำลังแก้ร่างถัดไปมี <code>isPublished: true</code></li>'
+    +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมคำค้น ตัวกรอง และ <code>limit</code> เดิม '
+    +'เมื่อเปลี่ยนค่าเหล่านี้ให้เริ่มหน้าแรก ค่า <code>null</code> หมายถึงครบแล้ว</li>'
+    +'<li>ระบบที่ใช้ <a href="#api-listTemplates">GET /templates</a> อยู่เรียกต่อได้ตามสัญญาเดิม</li></ul>'
     + requests + '</section>';
 }
 
@@ -78,7 +85,7 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
       body='<section id="intro" data-topic><h1>การเชื่อมต่อ API กับ FlowDoc</h1>'
         +'<p>เก็บกุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ไว้ในระบบหลังบ้าน และส่งใน <code>Authorization: Bearer &lt;API_KEY&gt;</code> ทุกคำขอ</p>'
         +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
-        +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
+        +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-searchTemplates">ค้นหาโครงเอกสาร</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
         +'<h2>ตรวจสอบการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจสอบการเชื่อมต่อ API</a> เมื่อกำหนดค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
       if(hasCatalog)body+=catalogWalkthrough();
       for(const [category,entries] of groups){
