@@ -181,17 +181,21 @@ def scan_runtime():
     return (read_scan, tesseract, language), None
 
 
-def evidence_for(selected, original_pages, assets, scratch, common=None):
+def evidence_for(selected, original_pages, assets, scratch, common=None, *, layout_only=False):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
-    poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
     shapes = ElementTree.parse(geometry).getroot().findall("page")
-    canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+    canvases = []
+    if not layout_only:
+        poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
+        canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+        if len(canvases) != len(original_pages):
+            raise ValueError("PDF raster count does not match selected pages")
     result = []
     scans, unread = [], []
     runtime = None
     with pdfplumber.open(selected) as pdf, pymupdf.open(selected) as native:
-        for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
+        for page, shape, original in zip(pdf.pages, shapes, original_pages, strict=True):
             text = text_observations(page)
             native_page = native[page.page_number - 1]
             scan_only = scan_image_page(page, text, native_page)
@@ -204,7 +208,7 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
                 runtime = runtime if runtime is not None else scan_runtime()
                 config, unavailable = runtime
                 if unavailable:
-                    if scan_only:
+                    if scan_only and not layout_only:
                         unread.append({"originalPage": original, "reason": unavailable})
                     if common is not None:
                         common.warnings.append({"pageNumber": original, "reason": unavailable})
@@ -213,17 +217,24 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
                     try:
                         scan = read_scan(native_page, original, scratch, tesseract, language,
                                          evidence_assets=common.raster_assets if common is not None else None)
-                        if scan_only:
+                        if scan_only and not layout_only:
                             scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics", "textInk")})
                     except (OSError, ValueError, subprocess.SubprocessError):
-                        if scan_only:
+                        if scan_only and not layout_only:
                             unread.append({"originalPage": original, "reason": "scan-read-failed"})
                         if common is not None:
                             common.warnings.append({"pageNumber": original, "reason": "scan-read-failed"})
-            with Image.open(raster) as bitmap:
+            observed = {"originalPage": original, "page_size_pt": [page.width, page.height]}
+            if layout_only:
+                observed["images"] = image_observations(shape, page.width, page.height, assets, scratch)
+                common.append_page(page, native_page, observed, scan, scan_only, mixed)
+                page.close()
+                continue
+            with Image.open(canvases[page.page_number - 1]) as bitmap:
                 rules = writing_rules(page, bitmap, assets)
             result.append({
-                "file_page": page.page_number, "originalPage": original, "page_size_pt": [page.width, page.height],
+                "file_page": page.page_number,
+                **observed,
                 "typography_observations": text,
                 "table_observations": None,
                 "vector_lines": [drawing(line) for line in page.lines],
@@ -238,6 +249,8 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
             if common is not None:
                 common.append_page(page, native_page, result[-1], scan, scan_only, mixed)
             result[-1]["table_observations"] = page_tables(native_page)
+    if layout_only:
+        return None
     evidence = {"coordinates": "PDF points from the top left", "pages": result}
     if scans or unread:
         from scan_layout import group_scanned_pages
@@ -286,7 +299,9 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--pages", type=lambda value: [int(page) for page in value.split(",")])
-    parser.add_argument("--evidence-v02", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--evidence-v02", action="store_true")
+    mode.add_argument("--layout-evidence-only", action="store_true")
     args = parser.parse_args()
     if args.source.stat().st_size > MAX_BYTES:
         raise ValueError("Source PDF exceeds the import size limit")
@@ -301,15 +316,22 @@ def main():
             pages, count = selected_pdf(args.source.resolve(), args.pages, selected, Path(temp))
             assets = Assets(args.output)
             common = None
-            if args.evidence_v02:
+            if args.evidence_v02 or args.layout_evidence_only:
                 from evidence_v02 import EvidenceDocument
-                common = EvidenceDocument(hashlib.sha256(args.source.read_bytes()).hexdigest(),
+                digest = hashlib.sha256()
+                with args.source.open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                common = EvidenceDocument(digest.hexdigest(),
                                           Assets(args.output, prefix="ocr-asset"),
                                           Assets(args.output, prefix="pdf-asset"))
-            evidence = evidence_for(selected, pages, assets, Path(temp), common)
+            evidence = evidence_for(selected, pages, assets, Path(temp), common, layout_only=args.layout_evidence_only)
             if common is not None:
-                (args.output / "evidence-v02.json").write_text(json.dumps(common.as_dict(), ensure_ascii=False), encoding="utf8")
-        metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values()), "evidence": evidence}
+                with (args.output / "evidence-v02.json").open("w", encoding="utf8") as file:
+                    json.dump(common.as_dict(), file, ensure_ascii=False)
+        metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values())}
+        if not args.layout_evidence_only:
+            metadata["evidence"] = evidence
         if common is not None:
             metadata["evidenceV02"] = {"version": "0.2", "file": "evidence-v02.json", "warnings": common.warnings}
         (args.output / "prepared.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf8")

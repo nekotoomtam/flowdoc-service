@@ -7,7 +7,7 @@ import {generateDraft,importResult,submitDraft} from './import.mjs';
 import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
 
 const usage = `PDF Import operator tool
-  node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02]
+  node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02 | --layout-evidence-only]
   node runtime/pdf-import/run.mjs pagination WORK_DIR [--stage]
   node runtime/pdf-import/run.mjs generate WORK_DIR
   node runtime/pdf-import/run.mjs submit WORK_DIR
@@ -18,7 +18,8 @@ Image-only pages use OpenCV and Tesseract during prepare when available.
 Set PDF_IMPORT_TESSERACT to override the Tesseract executable and PDF_IMPORT_OCR_LANG
 to select installed languages. The default is tha+eng when both are installed, otherwise eng.
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
-Pagination requires prepare --evidence-v02. It sends geometry only, or writes the request with --stage.
+Use --layout-evidence-only for pagination when the legacy draft output is unnecessary.
+Pagination uses Evidence 0.2 and sends geometry only, or writes the request with --stage.
 Generate sends only the selected pages to OpenAI. Configure OPENAI_API_KEY and PDF_IMPORT_MODEL.
 Submit uses AUTHORING_URL and AUTHORING_TOKEN for FlowDoc Service and queues a draft preview.
 Reuse the same work directory to resume submission. Use a new preparation for another paid call.
@@ -84,25 +85,26 @@ async function main(){
   if(!path)throw new Error(usage);
   if(command==='prepare'){
     const [out,...flags]=args;
-    const options=flags.filter(flag=>flag!=='--evidence-v02');
-    const common=options.length!==flags.length;
+    const isEvidenceMode=flag=>flag==='--evidence-v02'||flag==='--layout-evidence-only';
+    const modes=flags.filter(isEvidenceMode);
+    const options=flags.filter(flag=>!isEvidenceMode(flag));
     const [pagesFlag,pages]=options;
-    if(!out||flags.length-options.length>1||(options.length!==0&&(options.length!==2||pagesFlag!=='--pages'||!pages)))throw new Error(usage);
+    if(!out||modes.length>1||(options.length!==0&&(options.length!==2||pagesFlag!=='--pages'||!pages)))throw new Error(usage);
     const file=fileURLToPath(new URL('prepare.py',import.meta.url));
-    const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(path),resolve(out),...(pages?['--pages',pages]:[]),...(common?['--evidence-v02']:[])],{
+    const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(path),resolve(out),...(pages?['--pages',pages]:[]),...modes],{
       stdio:'inherit',windowsHide:true,timeout:600_000,
     });
     if(result.error||result.status!==0)throw new Error('PDF preparation failed');
     const metadata=await json(join(out,'prepared.json'));
     const summary={sourcePageCount:metadata.sourcePageCount,selectedPages:metadata.selectedPages,assets:metadata.assets.length};
-    if(common){
+    if(modes.length){
       const evidence=await json(join(out,'evidence-v02.json'));
       if(evidence.version!=='0.2'||JSON.stringify(evidence.pages.map(page=>page.pageNumber))!==JSON.stringify(metadata.selectedPages)){
         throw new Error('Invalid preparation evidence');
       }
       summary.evidenceV02=metadata.evidenceV02;
     }
-    const scans=metadata.evidence.scanLayouts;
+    const scans=metadata.evidence?.scanLayouts;
     if(scans)summary.scans={layouts:scans.groups.length,pagesRead:scans.occurrences.length,unreadPages:scans.unreadPages};
     console.log(JSON.stringify(summary));
     return;
@@ -115,6 +117,7 @@ async function main(){
   if(args.length||!['generate','submit'].includes(command))throw new Error(usage);
   const dir=resolve(path);
   const prepared=await json(join(dir,'prepared.json'));
+  if(!prepared.evidence)throw new Error('Run prepare with legacy evidence before generate or submit');
   if(!Array.isArray(prepared.assets)||prepared.assets.some(key=>typeof key!=='string'||!assetKey.test(key)))throw new Error('Invalid prepared asset list');
   const identityPath=join(dir,'identity.json');
   if(command==='generate'){

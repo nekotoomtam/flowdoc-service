@@ -28,7 +28,8 @@ async function runtimeReady(evidenceV02=layoutReviewEnabled()){
   const result=(async()=>{
     const python=process.env.PDF_IMPORT_PYTHON||'python';
     const extra=evidenceV02?',shapely':'';
-    await exec(python,['-B','-c',`import pdfplumber,pymupdf,PIL,shutil${extra}; assert all(shutil.which(p) for p in ('pdftohtml','pdftoppm','pdfunite','pdfseparate'))`],{timeout:15000,windowsHide:true});
+    const tools=evidenceV02?['pdftohtml','pdfunite','pdfseparate']:['pdftohtml','pdftoppm','pdfunite','pdfseparate'];
+    await exec(python,['-B','-c',`import pdfplumber,pymupdf,PIL,shutil,sys${extra}; assert all(shutil.which(p) for p in sys.argv[1:])`,...tools],{timeout:15000,windowsHide:true});
     if(!evidenceV02&&process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
     return true;
   })().catch(()=>false);
@@ -40,7 +41,7 @@ export async function companyImportAvailable(pool,company,digest){
 }
 async function prepare(directory,pages,signal,evidenceV02){
   await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),
-    '--pages',pages,...(evidenceV02?['--evidence-v02']:[])],{signal,timeout:600000,windowsHide:true});
+    '--pages',pages,...(evidenceV02?['--layout-evidence-only']:[])],{signal,timeout:600000,windowsHide:true});
 }
 async function generate(prepared,signal){
   await exec(process.execPath,[join(runtime,'run.mjs'),'generate',prepared],{signal,timeout:330000,windowsHide:true});
