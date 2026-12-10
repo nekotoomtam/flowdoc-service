@@ -128,6 +128,10 @@ class EvidenceDocument:
 
         offset_x, offset_y = source_offset(native_page)
         if not scan_only:
+            from native_table_v02 import measure_vector_layout
+
+            if not measure_vector_layout(page):
+                self.warnings.append({'pageNumber': original, 'reason': 'vector-topology-edge-limit'})
             rendered_text = [list(pymupdf.Rect(word[:4]) * native_page.rotation_matrix)
                              for word in native_page.get_text('words')] if scan else []
             raster_text_count = 0
