@@ -54,10 +54,12 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     const units=fallbackWidth(line.text);
     return Math.max(2,Math.min(size,(b-t)/1.3,(r-l+1)/Math.max(.5,units)));
   };
-  // The available Sarabun faces use a 1.3em line box in the Core/WASM
-  // preview. Reserve that box so the positioned rows do not accumulate drift.
-  const lineHeight = line=>Math.ceil(fontSize(line)*1300)/1000;
-  const blockTop = line => round((line.baselinePt??line.bboxPt[3]-fontSize(line)*.208)-fontSize(line)*1.068);
+  // Bundled Sarabun metrics in em, as used by the Core preview and PDF renderer.
+  const fontAscent = 1.068;
+  const fontBox = 1.3;
+  const lineHeight = line=>Math.ceil(fontSize(line)*fontBox*1000)/1000;
+  const baselineOffset = (line,height)=>height/2+round(fontSize(line))*(fontAscent-fontBox/2);
+  const blockTop = line => round((line.baselinePt??line.bboxPt[3]-fontSize(line)*.208)-fontSize(line)*fontAscent);
   function splitAlongGaps(line){
     const groups=[];
     for(const run of line.runs){
@@ -219,6 +221,16 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
       left:Math.max(0,line.bboxPt[0]-column.leftPt)});
   });
   const rowFields={},rowData=table.records.map(()=>({}));
+  const sourceY = line=>line.baselinePt??line.bboxPt[1];
+  const recordStarts=table.records.map(record=>Math.min(...record.cells.flatMap(cell=>cell.lines.slice(0,1).map(sourceY))));
+  const firstLines=columns.map((_,index)=>{
+    const recordIndex=table.records.findIndex(record=>record.cells[index].lines.length);
+    const line=table.records[recordIndex]?.cells[index].lines[0];
+    const inset=line?sourceY(line)-recordStarts[recordIndex]:0;
+    return {line,inset:inset<=bandTolerancePt?0:inset};
+  });
+  const firstHeight=Math.max(...firstLines.flatMap(({line})=>line?[lineHeight(line)]:[]));
+  const firstBaseline=Math.max(...firstLines.flatMap(({line})=>line?[baselineOffset(line,firstHeight)]:[]));
   const recordCells=columns.map((column,index)=>{
     const observed=table.records.map(record=>record.cells[index]);
     const example=observed.find(item=>item.lines.length);
@@ -232,12 +244,24 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
       rowFields[key]={type:'string',label:lineIndex?`${headings[index]} (${lineIndex+1})`:headings[index],allowEmpty:true};
       for(const [rowIndex,item] of observed.entries())rowData[rowIndex][key]=item.lines[lineIndex]?.text??'';
       const nextLine=example?.lines[lineIndex+1];
-      const spacing=nextLine?Math.max(lineHeight(reference),nextLine.bboxPt[1]-reference.bboxPt[1]):lineHeight(reference);
-      children.push(phrase(graph,reference,{field:key,scope:'item',height:spacing,align}));
+      const naturalHeight=lineHeight(reference);
+      const height=ruled&&lineIndex===0?firstHeight:naturalHeight;
+      const leading=!ruled&&nextLine?Math.max(height,nextLine.bboxPt[1]-reference.bboxPt[1]):height;
+      children.push(phrase(graph,reference,{field:key,scope:'item',height:leading,align}));
+      if(ruled&&nextLine){
+        // Keep the measured baseline pitch as separate whitespace. Leading on
+        // the text itself centers the glyphs and shifts the current baseline.
+        const gap=round(sourceY(nextLine)-sourceY(reference)+baselineOffset(reference,height)
+          -baselineOffset(nextLine,lineHeight(nextLine))-height);
+        if(gap>0)children.push(node(graph,'text-block',{role:{role:'paragraph'},
+          props:{textStyleId:styleFor(reference,gap)},children:[]}));
+      }
     }
     const [x,,r]=example?.lines[0]?.bboxPt??[column.leftPt,0,column.rightPt];
     const centerOffset=(x+r-column.leftPt-column.rightPt)/2;
-    return cell(graph,index,children,{top:1,bottom:1,
+    const {line:firstLine,inset}=firstLines[index];
+    const topPad=ruled&&firstLine?1+firstBaseline-baselineOffset(firstLine,firstHeight)+inset:1;
+    return cell(graph,index,children,{top:topPad,bottom:1,
       left:align==='left'?Math.max(0,x-column.leftPt):align==='center'?Math.max(0,2*centerOffset):0,
       right:align==='right'?Math.max(0,column.rightPt-r):align==='center'?Math.max(0,-2*centerOffset):0});
   });
