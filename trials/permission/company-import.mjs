@@ -8,7 +8,8 @@ import {promisify} from 'node:util';
 import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
 import {transaction} from '../../dist/db/connection.js';
 import {importResult} from '../../runtime/pdf-import/import.mjs';
-import {readPreparedPagination,stagePaginationRequest} from '../../runtime/pdf-import/pagination-evidence.mjs';
+import {readPreparedPagination,requestPaginationDecision,stagePaginationRequest} from '../../runtime/pdf-import/pagination-evidence.mjs';
+import {assembleLayoutDraft} from '../../runtime/pdf-import/layout-assembly.mjs';
 import {ownerQuery} from './scope-editor.mjs';
 
 const exec=promisify(execFile);
@@ -56,7 +57,7 @@ async function temporarySample(prepared,identity,sampleRequest){
   return {importSample:sampleRequest,importImages};
 }
 export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(),prepareDocument=prepare,
-  generateDraft=generate,composeDraft,workerReady=()=>runtimeReady(evidenceV02)}={}){
+  generateDraft=generate,composeDraft,paginationDecision,workerReady=()=>runtimeReady(evidenceV02)}={}){
   const jobs=new Map(),samples=new Map();
   let active=false;
   const base='/api/companies/:company/pdf-import/:jobId';
@@ -79,6 +80,7 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
       dir=await mkdtemp(join(tmpdir(),'flowdoc-company-import-'));
       await writeFile(join(dir,'upload.pdf'),file,{mode:0o600});
       const prepared=join(dir,'prepared');
+      let draftDir=prepared,layout;
       await prepareDocument(dir,pages,signal,evidenceV02);
       signal.throwIfAborted();
       if(!await owns(pool,job.company,job.digest))throw Error('access');
@@ -87,28 +89,48 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
         const documentId=createHash('sha256').update(file).digest('hex');
         const {evidence,sourcePageCount}=await readPreparedPagination(prepared,{documentId,selectedPages});
         signal.throwIfAborted();
-        const context=stagePaginationRequest(evidence,{model:'layout-review',sourcePageCount});
+        const model=process.env.PDF_IMPORT_MODEL?.trim();
+        const key=process.env.OPENAI_API_KEY?.trim();
+        const decide=paginationDecision??(model&&key?((context,{signal})=>requestPaginationDecision(context,{key,signal})):undefined);
+        const context=stagePaginationRequest(evidence,{model:model??'layout-review',sourcePageCount});
         const sendReview=(code,pageNumbers)=>{job.status={stage:'review',code,pageNumbers};};
         if(context.status==='review')return sendReview('layout-evidence-insufficient',selectedPages);
         const covered=new Set(context.sourcePagesWithRecords);
         const flagged=new Set(context.reviewTables.map(table=>table.pageNumber));
         const reviewPages=selectedPages.filter(page=>!covered.has(page)||flagged.has(page));
         if(reviewPages.length)return sendReview('layout-needs-review',reviewPages);
-        if(!composeDraft)return sendReview('draft-composition-unavailable',selectedPages);
-        update(job,'generate','local-compose');
-        await composeDraft({prepared,evidence,signal});
+        if(!composeDraft&&!decide)return sendReview('draft-composition-unavailable',selectedPages);
+        if(composeDraft){
+          update(job,'generate','local-compose');
+          await composeDraft({prepared,evidence,signal});
+        }else{
+          // The editable assembler currently supports one native source page with a closed table.
+          if(selectedPages.length!==1||evidence.pages[0]?.sourceType!=='pdf_native')
+            return sendReview('layout-needs-review',selectedPages);
+          update(job,'generate','waiting');
+          const decision=await decide(context,{evidence,signal});
+          signal.throwIfAborted();
+          update(job,'generate','assemble');
+          draftDir=join(dir,'assembled');
+          const result=await assembleLayoutDraft({dir:prepared,out:draftDir,decision,embedTableAnchor:false});
+          if(result.status!=='preview')return sendReview('layout-needs-review',selectedPages);
+          const {pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors}=await readJson(join(draftDir,'compile-report.json'));
+          layout={pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors};
+        }
       }else{
         update(job,'generate','waiting');
         await generateDraft(prepared,signal);
       }
       signal.throwIfAborted();
       update(job,'validate','schema');
-      const identity=await readJson(join(prepared,'identity.json'));
-      const {definition,sampleRequest}=importResult(await readJson(join(prepared,'draft.json')),identity);
+      const draft=await readJson(join(draftDir,'draft.json'));
+      const identity=layout?{templateId:draft.definition.templateId,docKey:draft.definition.docKey,assets:draft.assetBindings}:
+        await readJson(join(draftDir,'identity.json'));
+      const {definition,sampleRequest}=importResult(draft,identity);
       const authoring=createAuthoring(pool,'company-import:'+job.company,{maxOutstanding:1,imagesEnabled:false});
       const checked=await authoring.validate({definition,sampleRequest},signal);
       if(!checked.ok||!checked.value.composed)throw Error('invalid');
-      const sample=await temporarySample(prepared,identity,sampleRequest);
+      const sample=await temporarySample(draftDir,identity,sampleRequest);
       signal.throwIfAborted();
       update(job,'validate','saving');
       const saved=await transaction(pool,async client=>{
@@ -119,6 +141,8 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
           definition:{...definition,docKey:'editor-draft-'+job.id,examples:[]},
         });
         await client.query('INSERT INTO perm_owners(po_template_id,po_customer) VALUES ($1,$2)',[value.templateId,job.company]);
+        if(layout)await client.query('INSERT INTO draft_import_layouts(template_id,definition_fingerprint,layout_json) VALUES ($1,$2,$3)',
+          [value.templateId,value.fingerprint,JSON.stringify({...layout,sectionDefinitionId:definition.sections[0].id})]);
         return value;
       });
       sample.importSample={...sample.importSample,docKey:saved.docKey};

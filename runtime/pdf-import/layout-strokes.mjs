@@ -186,3 +186,21 @@ export function projectMeasuredStrokes(proof,pages) {
   }
   return {pages:projectedPages,strokeProof,warnings};
 }
+
+/** Apply trusted import geometry to the body pages of each matching section instance. */
+export function projectImportedLayout(proof,pages,sections){
+  const matching=new Set(sections.filter(section=>section.definitionId===proof.sectionDefinitionId).map(section=>section.sectionId));
+  const bySection=new Map();
+  pages.forEach((page,index)=>{
+    if(!matching.has(page.sectionId)||(page.pageRole&&page.pageRole!=='body'))return;
+    if(!bySection.has(page.sectionId))bySection.set(page.sectionId,[]);
+    bySection.get(page.sectionId).push(index);
+  });
+  const result=[...pages],warnings=[];
+  for(const indices of bySection.values()){
+    const projected=projectMeasuredStrokes(proof,indices.map(index=>pages[index]));
+    indices.forEach((index,offset)=>{result[index]=projected.pages[offset];});
+    warnings.push(...projected.warnings);
+  }
+  return {pages:result,warnings};
+}

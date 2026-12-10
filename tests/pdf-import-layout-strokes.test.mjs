@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'vitest';
-import {projectMeasuredStrokes} from '../runtime/pdf-import/layout-strokes.mjs';
+import {projectImportedLayout,projectMeasuredStrokes} from '../runtime/pdf-import/layout-strokes.mjs';
 
 const makeStroke = (id,bboxPt,sourceType = 'pdf_native') => ({id,bboxPt,sourceType,
   style:{basis:'exact',pattern:'solid',widthPt:0.5,inkRgb:[0,0,0],dashPatternPt:null}});
@@ -45,4 +45,25 @@ test('raw heading geometry can anchor a continuation and missing evidence does n
   assert.deepEqual(result.strokeProof[1].tableTop,{yPt:15,basis:'observed-heading'});
   assert.deepEqual(result.strokeProof[2].strokes.map(stroke => stroke.sourceId),['cargo-bottom','closing']);
   assert.deepEqual(result.warnings,[{code:'continuation-table-top-unresolved',page:3}]);
+});
+
+test('import geometry stays on matching section instances and skips unrelated or blank pages', () => {
+  const saved = {...proof,sectionDefinitionId:'imported'};
+  const first = page({sectionId:'a',pageRole:'body',borders:[nativeTop(75)]});
+  const next = page({sectionId:'a',pageRole:'body',borders:[nativeTop(17)]});
+  const blank = page({sectionId:'a',pageRole:'blank'});
+  const secondInstance = page({sectionId:'b',pageRole:'body'});
+  const unrelated = {sectionId:'c',pageRole:'body',widthPt:400,heightPt:200,borders:[]};
+  const sections=[{sectionId:'a',definitionId:'imported'},{sectionId:'b',definitionId:'imported'},
+    {sectionId:'c',definitionId:'other'}];
+  const {pages}=projectImportedLayout(saved,[first,next,blank,secondInstance,unrelated],sections);
+  assert.deepEqual(pages.map(item=>item.borders.map(border=>border.nodeId)),[
+    ['measured-stroke~upper','measured-stroke~left','measured-stroke~cargo-top'],
+    ['measured-stroke~left','measured-stroke~cargo-top','measured-stroke~cargo-bottom','measured-stroke~closing'],
+    [],
+    ['measured-stroke~upper','measured-stroke~left','measured-stroke~cargo-top','measured-stroke~cargo-bottom','measured-stroke~closing'],
+    [],
+  ]);
+  assert.equal(pages[2],blank);
+  assert.equal(pages[4],unrelated);
 });

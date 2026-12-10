@@ -17,7 +17,7 @@ function rgb(style) {
   return style?.inkRgb?.map(n=>Math.max(0,Math.min(255,Math.round(n))).toString(16).padStart(2,'0')).join('') ?? '000000';
 }
 
-export function composePlannedPage(plan, core) {
+export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   if(plan.status!=='planned')return plan;
   const {table,upper,closing,graphics,relationships}=plan;
   const paper=paperFor(plan.page.sizePt);
@@ -208,7 +208,7 @@ export function composePlannedPage(plan, core) {
     return y0===y1&&Math.abs(y0-tableTop)<.35&&x0<=left+.35&&x1>=right-.35;
   });
   const tableNodeId=newTable(graph,[left,...columns.map(column=>column.rightPt)],[headingRow,recordRow],
-    {headerRowCount:1,repeatHeaderRows:true,...(topStroke?{borders:{top:{style:topStroke.style.pattern==='dashed'?'dashed':'single',
+    {headerRowCount:1,repeatHeaderRows:true,...(embedTableAnchor&&topStroke?{borders:{top:{style:topStroke.style.pattern==='dashed'?'dashed':'single',
       width:pt(Math.max(.125,topStroke.style.widthPt??.5)),color:rgb(topStroke.style)}}}:{})});
   fields.cargo={type:'array',label:'Table records',items:object(rowFields)};
   fields[endingAreaId]={type:'area',areaId:endingAreaId,label:'Closing'};
@@ -234,7 +234,7 @@ export function composePlannedPage(plan, core) {
   if(!composition.ok)return {status:'review',reasons:['Core rejected composition.'],issues:composition.issues};
   const limitations=['The page-one upper form policy is provisional. The API only selected the table header for repetition.',
     'Source word boxes guide layout. Source fonts and glyph baselines are approximated by the available font.',
-    'Source strokes are a measured preview layer, independent of the editable Model 20 graph.'];
+    'Source strokes are a measured rendering layer, independent of the editable Model 20 graph.'];
   return {status:'preview',draft:{definition,sampleRequest,assetBindings,limitations}, assetCopies,
     proof:{pageSize:plan.page.sizePt,columns:headings,sourceTableId:table.sourceRegionId,sourceHeadingId:table.sourceHeadingId,
       sourceRecordIds:table.records.map(record=>record.sourceId),sourceSummaryIds:table.summary.map(block=>block.sourceId),

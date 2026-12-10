@@ -25,6 +25,7 @@ try{
   for(const name of ['preview-worker.mjs','preview-page.mjs'])await copyFile(join(here,name),join(out,name));
   for(const name of ['preview-glyph-paths.py','trial-preview-bindings.mjs','trial-preview-projection.mjs','trial-engine-layout.mjs','trial-preview-images.mjs','trial-export.mjs','section-backgrounds.mjs'])
     await copyFile(join(editor,'scripts',name),join(out,name));
+  await copyFile(join(service,'runtime/pdf-import/layout-strokes.mjs'),join(out,'layout-strokes.mjs'));
   await copyFile(join(editor,'dist/preview-watermark-runtime.cjs'),join(out,'preview-watermark-runtime.cjs'));
   execFileSync('docker',['build','--pull=false','--network=none','--target',target,'--build-arg','SERVICE_IMAGE='+serviceImage,'--build-arg','CORE_SHA256='+vendor.sha256,'-t',tag,context],{stdio:'inherit'});
 }finally{await rm(context,{recursive:true,force:true});}

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -292,4 +293,21 @@ export function interpretPaginationResponse(context, answer) {
   }
   return {status: sections.some(section => decisions[section].policy === 'review') ? 'review' : 'inferred',
     formType: answer.formType, paginationEvidence: answer.paginationEvidence, decisions, unknowns};
+}
+
+export async function requestPaginationDecision(context,{key,signal}){
+  const body=JSON.stringify(context.request);
+  const timeout=AbortSignal.timeout(90000);
+  const response=await fetch('https://api.openai.com/v1/responses',{
+    method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    body,signal:signal?AbortSignal.any([signal,timeout]):timeout,
+  });
+  if(!response.ok)throw Error('Pagination API failed with HTTP '+response.status);
+  const answer=await response.json();
+  const parts=answer.output?.flatMap(item=>item.content??[])??[];
+  if(answer.status!=='completed'||parts.some(item=>item.type==='refusal'))throw Error('Pagination API did not complete');
+  const parsed=JSON.parse(parts.filter(item=>item.type==='output_text').map(item=>item.text).join('\n'));
+  const decision=interpretPaginationResponse(context,parsed);
+  return {...decision,model:context.request.model,requestSha256:createHash('sha256').update(body).digest('hex'),
+    requestBytes:context.requestBytes,usage:answer.usage,requestId:response.headers.get('x-request-id')};
 }

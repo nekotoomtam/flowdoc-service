@@ -7,6 +7,7 @@ import {trialImages} from './trial-preview-images.mjs';
 import {markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
 import {createTrialExports} from './trial-export.mjs';
 import {glyphPaths,projectOriginalPage} from './preview-page.mjs';
+import {projectImportedLayout} from './layout-strokes.mjs';
 
 class InputError extends Error{
   constructor(result){super('Invalid render input');this.issues=result.issues.slice(0,20).map(({code,path})=>({code,path}));}
@@ -26,10 +27,15 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot}){
+async function render({draft,body,operation,snapshot,importLayout}){
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
-    const runner=createTrialExports('/tmp',()=>({ok:true,value:draft}),resourcesFor);
+    const projectPdfBorders=importLayout?((pages,sections)=>{
+      const projected=projectImportedLayout(importLayout,pages,sections);
+      return projected.pages.map(({widthPt,heightPt,borders})=>({widthPt,heightPt,
+        borders:(borders??[]).filter(border=>border.nodeId.startsWith('measured-stroke~'))}));
+    }):undefined;
+    const runner=createTrialExports('/tmp',()=>({ok:true,value:draft}),resourcesFor,undefined,{projectPdfBorders});
     const result=await runner.generate(draft.templateId,body);
     if(result.status!==200)return result;
     const {id,size,mediaType,warningCount}=result.body;
@@ -69,6 +75,8 @@ async function render({draft,body,operation,snapshot}){
   }
   const {result,prepared,resolved,assets}=laidOut;
   const draw=take(result);
+  const projected=importLayout?projectImportedLayout(importLayout,draw.pages,resolved.sections):undefined;
+  if(projected)draw.pages=projected.pages;
   const paths=await glyphPaths(draw,resources),bindings=trialBindings(definition,resolved,sample,draw);
   const projection={draw,bindings,paths,fonts:Object.keys(paths)};
   const pages=draw.pages.map((_,index)=>projectOriginalPage(projection,index));
@@ -87,7 +95,7 @@ async function render({draft,body,operation,snapshot}){
     ?resources.fonts.map(({id,sha256})=>({id,sha256})):undefined;
   return {status:200,body:{pages,pageCount:pages.length,fieldPages:bindings.fieldPages,formulaResults,
     previewId:randomUUID(),revision:draft.revision,fingerprint:draft.fingerprint,engineVersion:vendor.version,
-    layoutHash,workerFonts,blankMarkersOmitted,renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
+    layoutHash,workerFonts,blankMarkersOmitted,...(projected?{importStrokeWarnings:projected.warnings}:{}),renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
     assets:[...assets].map(([id,asset])=>({id,type:asset.type,bytes:asset.bytes.toString('base64')}))};
 }
 let result;

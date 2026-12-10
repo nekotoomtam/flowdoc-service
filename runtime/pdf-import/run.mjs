@@ -4,7 +4,7 @@ import {open,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
-import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
+import {readPreparedPagination,requestPaginationDecision,stagePaginationRequest} from './pagination-evidence.mjs';
 import {assembleLayoutDraft} from './layout-assembly.mjs';
 
 const usage = `PDF Import operator tool
@@ -65,18 +65,8 @@ async function pagination(dir, stageOnly){
   const requestSha256=createHash('sha256').update(request).digest('hex');
   try{await lock.writeFile(JSON.stringify({requestSha256,requestBytes:context.requestBytes})+'\n');}
   finally{await lock.close();}
-  const response=await fetch('https://api.openai.com/v1/responses',{
-    method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
-    body:request,signal:AbortSignal.timeout(90_000),
-  });
-  if(!response.ok)throw new Error('Pagination API failed with HTTP '+response.status);
-  const answer=await response.json();
-  const parts=answer.output?.flatMap(item=>item.content??[])??[];
-  if(answer.status!=='completed'||parts.some(item=>item.type==='refusal'))throw new Error('Pagination API did not complete');
-  const text=parts.filter(item=>item.type==='output_text').map(item=>item.text).join('\n');
-  const decision=interpretPaginationResponse(context,JSON.parse(text));
-  await save(output,{...decision,model:context.request.model,sourceDocumentId:evidence.documentId,requestSha256,
-    requestBytes:context.requestBytes,usage:answer.usage,requestId:response.headers.get('x-request-id')});
+  const decision=await requestPaginationDecision(context,{key});
+  await save(output,{...decision,sourceDocumentId:evidence.documentId});
   console.log(JSON.stringify({status:decision.status,requestBytes:context.requestBytes}));
 }
 

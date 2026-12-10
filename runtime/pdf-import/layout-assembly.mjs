@@ -21,9 +21,9 @@ function checkDecision(context,result){
   return interpretPaginationResponse(context,{formType:result.formType,paginationEvidence:result.paginationEvidence,...decisions,unknowns});
 }
 
-export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagination-decision.json')}){
+export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagination-decision.json'),decision:receipt,embedTableAnchor}){
   const {evidence,sourcePageCount}=await readPreparedPagination(dir);
-  const result=await json(decisionPath);
+  const result=receipt??await json(decisionPath);
   const model=result.model??(await json(join(dir,'pagination-request.json'))).model;
   const context=stagePaginationRequest(evidence,{model,sourcePageCount});
   if(context.status==='review')return context;
@@ -34,7 +34,7 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
   }
   const decision=checkDecision(context,result);
   const plan=planFromEvidence(evidence,decision);
-  const candidate=composePlannedPage(plan,await import('@flowdoc/core'));
+  const candidate=composePlannedPage(plan,await import('@flowdoc/core'),{embedTableAnchor});
   if(candidate.status!=='preview')return candidate;
   const {default:sharp}=await import('sharp');
   const staging=await mkdtemp(join(dirname(out),'.layout-draft-'));

@@ -162,7 +162,13 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       if(active>=2)return reply.code(429).send({error:'lab_busy'});
       active++;
       try{
-        const output=await render({operation,draft,body,snapshot});
+        let importLayout;
+        if(company!==undefined&&id!=='unsaved'&&(!working||validation.value.fingerprint===draft.fingerprint)){
+          const {rows:[entry]}=await pool.query('SELECT layout_json FROM draft_import_layouts WHERE template_id=$1 AND definition_fingerprint=$2',
+            [id,draft.fingerprint]);
+          importLayout=entry?.layout_json;
+        }
+        const output=await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
