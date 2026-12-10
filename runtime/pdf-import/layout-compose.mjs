@@ -4,6 +4,9 @@ const sizes = {Letter:[612,792], A4:[210*72/25.4,297*72/25.4]};
 const round = value => Math.round(value*1000)/1000;
 const pt = value => ({value:round(value),unit:'pt'});
 const object = fields => ({type:'object',fields});
+// Allow minor font-metric drift in measured form bands.
+const bandTolerancePt = .35;
+const formBandSize = height => ({mode:'content',minHeight:pt(height),maxHeight:pt(height+bandTolerancePt)});
 
 function paperFor(size) {
   for(const [name,dimensions] of Object.entries(sizes)) {
@@ -19,7 +22,7 @@ function rgb(style) {
 
 export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   if(plan.status!=='planned')return plan;
-  const {table,upper,closing,graphics,relationships}=plan;
+  const {table,upper,closing,form,graphics,relationships}=plan;
   const paper=paperFor(plan.page.sizePt);
   if(!paper || !upper.bboxPt || !table.summary.length || table.summary.some(block=>block.policy!=='last_page_only') ||
     plan.review.unknownReadingBlockIds.length || plan.review.unassignedTextIds.length || plan.review.unresolved.length) {
@@ -27,6 +30,8 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   }
   const [pageWidth,pageHeight]=plan.page.sizePt;
   const [left,tableTop,right,tableBottom]=table.bboxPt;
+  const fixedHeader=upper.policy==='repeat_on_continuation';
+  const fixedFooter=closing.policy==='repeat_on_continuation';
   const top=Math.max(0,Math.floor(Math.min(upper.bboxPt[1],...graphics.images.map(image=>image.bboxPt[1]))-5));
   const bottom=Math.min(pageHeight,Math.ceil(Math.max(tableBottom,closing.bboxPt?.[3]??0)+5));
   const templateId=randomUUID(),docKey='pdf-structure-'+templateId,sectionKey='importedPage',endingAreaId='endingForm';
@@ -52,7 +57,9 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
         Math.min(...runs.map(run=>run.bboxPt[1])),Math.max(...runs.map(run=>run.bboxPt[2])),Math.max(...runs.map(run=>run.bboxPt[3]))]}));
   }
   const linesIn = blocks => blocks.flatMap(block=>block.lines.flatMap(splitAlongGaps));
-  const upperLines=linesIn(upper.blocks), endingLines=[...linesIn(table.summary),...linesIn(closing.blocks)];
+  const upperLines=linesIn(upper.blocks), summaryLines=linesIn(table.summary), closingLines=linesIn(closing.blocks);
+  const endingLines=fixedFooter?summaryLines:[...summaryLines,...closingLines];
+  const endingBottom=fixedFooter?tableBottom:bottom;
   const closingStart=Math.min(closing.bboxPt?.[1]??tableBottom,...endingLines.map(blockTop));
   const sameIds=(a,b)=>a.length===b.length&&a.every(id=>b.includes(id));
   for(const pair of relationships.filter(item=>item.kind==='label_value_candidate')){
@@ -105,7 +112,7 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
 
   // Place static band contents on a layout grid with no printed borders. The
   // source strokes are tracked independently from these positioning cells.
-  function band(lines,images,start,end){
+  function band(lines,images,start,end,trimBlank=0){
     const graph={};
     const gutter=0.5;
     const shapes=[...lines.map(line=>{
@@ -126,7 +133,9 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     }
     const stops=values=>[...new Set(values.map(round))].sort((a,b)=>a-b);
     const xs=stops([left,left+gutter,right,...shapes.flatMap(shape=>[shape.x,shape.r])]);
-    const ys=stops([start,end,...shapes.flatMap(shape=>[shape.y,shape.b])]);
+    // Consume only trailing blank space before the band minimum restores the physical height.
+    const gridEnd=Math.max(start,end-trimBlank,...shapes.map(shape=>shape.b));
+    const ys=stops([start,gridEnd,...shapes.flatMap(shape=>[shape.y,shape.b])]);
     const starts=ys.slice(1).map(()=>[]);
     const occupied=starts.map(()=>Array(xs.length-1).fill(false));
     function place(y,x,h,w,children=[],padBottom=0){
@@ -157,10 +166,11 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   if(graphics.images.length!==fixedImages.length+endingImages.length){
     return {status:'review',reasons:['An image is in a flowing region or crosses band boundaries.']};
   }
-  let headerFragment, endingFragment;
+  let headerFragment, endingFragment, footerFragment;
   try{
-    headerFragment=band(upperLines,fixedImages,top,tableTop);
-    endingFragment=band(endingLines,endingImages,closingStart,bottom);
+    headerFragment=band(upperLines,fixedImages,top,tableTop,fixedHeader?bandTolerancePt:0);
+    endingFragment=band(endingLines,fixedFooter?[]:endingImages,closingStart,endingBottom);
+    if(fixedFooter)footerFragment=band(closingLines,endingImages,tableBottom,bottom,bandTolerancePt);
   }catch(error){return {status:'review',reasons:[error.message]};}
 
   const graph={};
@@ -219,8 +229,10 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
       top:pt(top),bottom:pt(pageHeight-bottom)}}}},
     styles,examples:[],globalSchema:object(globalFields),
     sections:[{id:randomUUID(),sectionKey,label:'Imported page',nameBase:'Imported page',inputSchema:object(fields),
-      headerMode:'first',header:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],fragment:headerFragment,
-        sizing:{mode:'content',minHeight:pt(tableTop-top)}},
+      headerMode:fixedHeader?'all':'first',header:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],fragment:headerFragment,
+        sizing:fixedHeader?formBandSize(tableTop-top):{mode:'content',minHeight:pt(tableTop-top)}},
+      ...(fixedFooter?{footerMode:'all',footer:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],
+        fragment:footerFragment,sizing:formBandSize(bottom-tableBottom)}}:{}),
       source:{kind:'authored',fragment:{rootIds:[tableNodeId,endingNodeId],nodes:graph},repeats:[
         {tableId:tableNodeId,rowTemplateId:recordRow,source:{scope:'section',key:'cargo'}}]}}],
     areaFormats:{closing:{key:'closing',ownerAreaId:endingAreaId,inputSchema:object({}),fragment:endingFragment,repeats:[]}}};
@@ -232,15 +244,15 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   if(!prepared.ok)return {status:'review',reasons:['Core rejected the sample.'],issues:prepared.issues};
   const composition=core.composeDocument(validation.value,prepared.value);
   if(!composition.ok)return {status:'review',reasons:['Core rejected composition.'],issues:composition.issues};
-  const limitations=['The page-one upper form policy is provisional. The API only selected the table header for repetition.',
+  const limitations=[...(fixedHeader?[]:['The page-one upper form policy is provisional. The API only selected the table header for repetition.']),
     'Source word boxes guide layout. Source fonts and glyph baselines are approximated by the available font.',
     'Source strokes are a measured rendering layer, independent of the editable Model 20 graph.'];
   return {status:'preview',draft:{definition,sampleRequest,assetBindings,limitations}, assetCopies,
     proof:{pageSize:plan.page.sizePt,columns:headings,sourceTableId:table.sourceRegionId,sourceHeadingId:table.sourceHeadingId,
       sourceRecordIds:table.records.map(record=>record.sourceId),sourceSummaryIds:table.summary.map(block=>block.sourceId),
-      sourceClosingIds:closing.regions.map(region=>region.id),strokes:graphics.strokes,tableBoxPt:table.bboxPt,tableNodeId,headingNodeId,endingAreaId,
+      form,sourceClosingIds:closing.regions.map(region=>region.id),strokes:graphics.strokes,tableBoxPt:table.bboxPt,tableNodeId,headingNodeId,endingAreaId,
       anchors:{topMarginPt:top,bottomMarginPt:pageHeight-bottom,topHeadingTextPt:headingTop,closingStartPt:closingStart,sourceEndPt:bottom},
-      sourceTextItems:[...upperLines,...endingLines,...columns.flatMap(column=>column.heading.lines),
+      sourceTextItems:[...upperLines,...summaryLines,...closingLines,...columns.flatMap(column=>column.heading.lines),
         ...table.records.flatMap(record=>record.cells.flatMap(cell=>cell.lines))].reduce((count,line)=>count+line.textIds.length,0),
       review:plan.review,limitations}};
 }

@@ -114,8 +114,8 @@ export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(
           draftDir=join(dir,'assembled');
           const result=await assembleLayoutDraft({dir:prepared,out:draftDir,decision,embedTableAnchor:false});
           if(result.status!=='preview')return sendReview('layout-needs-review',selectedPages);
-          const {pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors}=await readJson(join(draftDir,'compile-report.json'));
-          layout={pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors};
+          const {pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form}=await readJson(join(draftDir,'compile-report.json'));
+          layout={pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form};
         }
       }else{
         update(job,'generate','waiting');

@@ -1,3 +1,5 @@
+import {evaluateFormBands} from './layout-form.mjs';
+
 /** Build a local composition plan from measured evidence and resolved policy IDs. */
 class PlanReview extends Error {}
 const requirePlan = (condition, reason) => { if (!condition) throw new PlanReview(reason); };
@@ -207,10 +209,15 @@ function compilePlan(evidence, decision) {
       throw new PlanReview('unknown-closing-target');
     }
   }
-  const upper = {bboxPt:null,blocks:[],regions:[],policy:'review'};
-  const closing = {bboxPt:null,blocks:[],regions:[],policy:'last_page_only'};
+  for (const region of regions.values()) requirePlan(validBox(region.bboxPt,size),'invalid-region-geometry');
+  const graphics=graphicsPlan(page,assets,size,table.bboxPt,tableBottom);
+  const form=evaluateFormBands({formType:decision.formType,regions:regions.values(),strokes:graphics.strokes,tableBoxPt:table.bboxPt});
+  // A separately targeted trailing block must retain its last-page treatment.
+  if ([...closingRegionIds].some(id=>!form.footerRegionIds.includes(id))) form.footerRegionIds=[];
+  for (const id of form.footerRegionIds) closingRegionIds.add(id);
+  const upper = {bboxPt:null,blocks:[],regions:[],policy:form.kind==='fixed_form'?'repeat_on_continuation':'review'};
+  const closing = {bboxPt:null,blocks:[],regions:[],policy:form.footerRegionIds.length?'repeat_on_continuation':'last_page_only'};
   for (const region of regions.values()) {
-    requirePlan(validBox(region.bboxPt,size),'invalid-region-geometry');
     if (region.id === table.regionId) continue;
     if (closingRegionIds.has(region.id)) closing.regions.push(region);
     else if (region.bboxPt[3] <= tableTop+.35) upper.regions.push(region);
@@ -241,11 +248,11 @@ function compilePlan(evidence, decision) {
   return {status:'planned',page:{pageNumber,sizePt:size},
     table:{sourceRegionId:table.regionId,bboxPt:table.bboxPt,bodyEndPt:table.bodyEnd.yPt,columns,
       sourceHeadingId:header.id,records,summary,columnGuides:table.columnGuides},
-    upper,closing,graphics:graphicsPlan(page,assets,size,table.bboxPt,closing.bboxPt?.[1]??tableBottom),
+    upper,closing,form,graphics,
     styles:[...styles.values()],relationships:page.relationships??[],
     review:{unknowns:decision.unknowns??[],unknownReadingBlockIds,unresolved,
       unassignedTextIds:[...words.keys()].filter(id => !used.has(id)),
-      notes:['Upper-form repetition remains unresolved.',
+      notes:[...(form.kind==='fixed_form'?[]:['Upper-form repetition remains unresolved.']),
         'Text lines use PDF word boxes. Baselines and source whitespace between words are unavailable.',
         'Alignment is inferred only from consistent anchors in multiple distinct-width lines.',
         ...(summary.some(block => block.policy === 'review') ? ['The source summary is present without a supporting last-page target.'] : [])]}};

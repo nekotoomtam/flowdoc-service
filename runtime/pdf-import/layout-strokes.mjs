@@ -45,22 +45,22 @@ function sourceKind(box,table) {
   return 'body';
 }
 
-function placements(box,kind,isFirst,isLast,top,bodyBottom,table) {
+function placements(box,kind,showUpper,showClosing,top,bodyBottom,table) {
   const [x1,y1,x2,y2] = box;
   const [,sourceTop,,bottom] = table;
   switch (kind) {
     case 'side':
       if (top === null || top >= bottom) return [];
-      return [{zone:'side',bboxPt:[x1,isFirst?y1:top,x2,isLast?y2:bodyBottom]}];
+      return [{zone:'side',bboxPt:[x1,showUpper?y1:top,x2,showClosing?y2:bodyBottom]}];
     case 'table-top': {
       if (top === null || top >= bottom) return [];
       const dy = top-sourceTop;
       return [{zone:kind,bboxPt:[x1,y1+dy,x2,y2+dy]}];
     }
     case 'upper':
-      return isFirst?[{zone:kind,bboxPt:box}]:[];
+      return showUpper?[{zone:kind,bboxPt:box}]:[];
     case 'closing':
-      return isLast?[{zone:kind,bboxPt:box}]:[];
+      return showClosing?[{zone:kind,bboxPt:box}]:[];
     default:
       return [];
   }
@@ -139,21 +139,21 @@ export function projectMeasuredStrokes(proof,pages) {
   const strokeProof = [];
   const mapped = new Set();
   const projectedPages = pages.map((page,index) => {
-    const isFirst = index === 0;
-    const isLast = index === pages.length-1;
+    const showUpper = index === 0 || proof.form?.kind === 'fixed_form';
+    const showClosing = index === pages.length-1 || !!proof.form?.footerRegionIds?.length;
     const nativeTop = nativeTopBorder(proof,page);
-    const top = isFirst ? {yPt:table[1],basis:'source-table-box'} : continuationTop(proof,page,nativeTop);
+    const top = showUpper ? {yPt:table[1],basis:'source-table-box'} : continuationTop(proof,page,nativeTop);
     if (!Number.isFinite(top.yPt) || top.yPt < 0 || top.yPt >= table[3]) {
       warn('continuation-table-top-unresolved',{page:index+1});
       top.yPt = null;
     }
-    const bodyBottom = continuationBottom(proof,page,top.yPt,isLast);
+    const bodyBottom = continuationBottom(proof,page,top.yPt,showClosing);
     const original = page.borders??[];
     const strokes = [];
     const addedBorders = [];
     let replacedNativeTop = false;
     for (const {id,bboxPt,kind,border} of measured) {
-      const pageParts = pages.length === 1?[{zone:kind,bboxPt}]:placements(bboxPt,kind,isFirst,isLast,top.yPt,bodyBottom,table);
+      const pageParts = pages.length === 1?[{zone:kind,bboxPt}]:placements(bboxPt,kind,showUpper,showClosing,top.yPt,bodyBottom,table);
       for (const part of pageParts) {
         const [x1Pt,y1Pt,x2Pt,y2Pt] = part.bboxPt;
         if (!insidePage(part.bboxPt,page.widthPt,page.heightPt)) {

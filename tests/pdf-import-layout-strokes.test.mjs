@@ -67,3 +67,14 @@ test('import geometry stays on matching section instances and skips unrelated or
   assert.equal(pages[2],blank);
   assert.equal(pages[4],unrelated);
 });
+
+test('a fixed form keeps the original upper grid, table frame and closing lines on every page', () => {
+  const fixed = {...proof,form:{kind:'fixed_form',headerRegionIds:['upper'],footerRegionIds:['closing']}};
+  const result = projectMeasuredStrokes(fixed,[page(),page(),page()]);
+  for (const painted of result.strokeProof) {
+    assert.equal(painted.tableTop.yPt,75);
+    assert.equal(painted.tableBottomPt,175);
+    assert.deepEqual(painted.strokes.map(stroke => [stroke.sourceId,stroke.bboxPt]),
+      proof.strokes.filter(stroke => stroke.sourceType === 'pdf_native').map(stroke => [stroke.id,stroke.bboxPt]));
+  }
+});
