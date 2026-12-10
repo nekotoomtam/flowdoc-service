@@ -214,7 +214,7 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
                         scan = read_scan(native_page, original, scratch, tesseract, language,
                                          evidence_assets=common.raster_assets if common is not None else None)
                         if scan_only:
-                            scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics")})
+                            scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics", "textInk")})
                     except (OSError, ValueError, subprocess.SubprocessError):
                         if scan_only:
                             unread.append({"originalPage": original, "reason": "scan-read-failed"})
@@ -304,7 +304,8 @@ def main():
             if args.evidence_v02:
                 from evidence_v02 import EvidenceDocument
                 common = EvidenceDocument(hashlib.sha256(args.source.read_bytes()).hexdigest(),
-                                          Assets(args.output, prefix="ocr-asset"))
+                                          Assets(args.output, prefix="ocr-asset"),
+                                          Assets(args.output, prefix="pdf-asset"))
             evidence = evidence_for(selected, pages, assets, Path(temp), common)
             if common is not None:
                 (args.output / "evidence-v02.json").write_text(json.dumps(common.as_dict(), ensure_ascii=False), encoding="utf8")

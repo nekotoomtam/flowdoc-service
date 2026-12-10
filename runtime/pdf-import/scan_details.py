@@ -82,7 +82,7 @@ def dashed_rules(gray, sx, sy):
     return rules
 
 
-def color_graphics(page, dpi, affine, sx, sy, assets):
+def color_details(page, dpi, affine, sx, sy, assets, lines):
     pixmap = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
     samples = pixmap.samples_mv
     rgb = np.frombuffer(samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, 3)
@@ -112,4 +112,14 @@ def color_graphics(page, dpi, affine, sx, sy, assets):
         key = assets.add(Image.fromarray(rgb[top:bottom, left:right]))
         if key:
             candidates.append({'assetId': key, 'boxPt': [left * sx, top * sy, right * sx, bottom * sy]})
-    return candidates
+    text_colors = []
+    for line in lines:
+        left, top, right, bottom = line['boxPt']
+        region = rgb[max(0, round(top / sy)):round(bottom / sy), max(0, round(left / sx)):round(right / sx)]
+        if not region.size:
+            text_colors.append(None)
+            continue
+        gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+        ink = region[gray < np.percentile(gray, 80) * .72]
+        text_colors.append(np.percentile(ink, 25, axis=0).astype(int).tolist() if len(ink) >= 4 else None)
+    return candidates, text_colors

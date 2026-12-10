@@ -424,7 +424,7 @@ def read_scan(page, original_page, scratch, tesseract, language='eng', *, eviden
             'pageCounter': counter}
 
     if evidence_assets is not None:
-        from scan_details import color_graphics, dashed_rules
+        from scan_details import color_details, dashed_rules
 
         detail, detail_dpi = rasterize(page, dpi_limit=300)
         if detail_dpi == dpi:
@@ -436,7 +436,7 @@ def read_scan(page, original_page, scratch, tesseract, language='eng', *, eviden
                 detail = cv2.warpAffine(detail, detail_affine, (detail_width, detail_height), borderValue=255)
             result['dashed'] = dashed_rules(detail, page.rect.width / detail_width, page.rect.height / detail_height)
         del detail
-        result['graphics'] = color_graphics(page, dpi, affine, sx, sy, evidence_assets)
+        result['graphics'], result['textInk'] = color_details(page, dpi, affine, sx, sy, evidence_assets, result['lines'])
         # Convert the exact inverse OpenCV matrix from pixels to PDF points.
         inverse = cv2.invertAffineTransform(affine) if affine is not None else np.eye(2, 3)
         (a, b, c), (d, e, f) = inverse.tolist()

@@ -1,5 +1,9 @@
 """Build the versioned, local evidence sidecar from live PDF and OCR reads."""
 
+import pymupdf
+
+from native_assets_v02 import painted_images, saved_asset
+
 
 def pixel_color(value):
     if isinstance(value, (tuple, list)) and len(value) == 3:
@@ -59,13 +63,15 @@ def enclosing_box(points):
 
 
 class EvidenceDocument:
-    def __init__(self, document_id, raster_assets):
+    def __init__(self, document_id, raster_assets, native_assets):
         self.styles = {}
         self.assets = {}
         self.pages = []
         self.warnings = []
         self.document_id = document_id
         self.raster_assets = raster_assets
+        self.native_assets = native_assets
+        self.saved_images = {}
 
     def style_id(self, font=None, size=None, ink=None, *, basis):
         key = (font, size, tuple(ink) if ink is not None else None, basis)
@@ -120,16 +126,43 @@ class EvidenceDocument:
                     'status': 'blank' if value in (None, '') else 'value',
                     'value': None if value in (None, '') else value})
 
-        for image in metadata['images']:
-            key = image.get('prepared_asset_key')
-            if key:
+        offset_x, offset_y = source_offset(native_page)
+        if not scan_only:
+            rendered_text = [list(pymupdf.Rect(word[:4]) * native_page.rotation_matrix)
+                             for word in native_page.get_text('words')] if scan else []
+            raster_text_count = 0
+            if scan:
+                for line in scan['lines']:
+                    aligned = enclosing_box(map_points(scan['deskewedToRenderedPt'], box_corners(line['boxPt'])))
+                    if not any(overlap(aligned, rect) > 0 for rect in rendered_text):
+                        raster_text_count += 1
+            for image, order, layer in painted_images(native_page):
+                rect = pymupdf.Rect(image['bbox']) * native_page.rotation_matrix
+                if (raster_text_count >= 3 and raster_text_count > len(rendered_text) / 2
+                        and rect.get_area() >= .75 * native_page.rect.get_area()):
+                    # A mixed page can carry the form as pixels plus an overlaid native title.
+                    # Do not also emit that text-bearing scan as a reusable background.
+                    continue
+                xref = image['xref']
+                if xref not in self.saved_images:
+                    self.saved_images[xref] = saved_asset(native_page.parent, image, self.native_assets)
+                key = self.saved_images[xref]
+                if key is None:
+                    for observed in metadata['images']:
+                        x, y, w, h = observed['pdf_drawn_box_xywh_pt']
+                        if max(abs(a - b) for a, b in zip((x, y, x + w, y + h), rect)) <= 1:
+                            key = observed.get('prepared_asset_key')
+                            if key is not None:
+                                break
+                if key is None:
+                    self.warnings.append({'pageNumber': original, 'reason': 'native-image-unavailable'})
+                    continue
                 self.assets[key] = {'id': key, 'fileName': key + '.png'}
-                x, y, w, h = image['pdf_drawn_box_xywh_pt']
-                add('images', 'i', 'pdf_native', [x, y, x + w, y + h], assetId=key, geometryBasis='exact')
+                add('images', 'i', 'pdf_native', [rect.x0 + offset_x, rect.y0 + offset_y, rect.x1 + offset_x, rect.y1 + offset_y],
+                    assetId=key, geometryBasis='exact', paintOrder=order, layer=layer)
         if not scan:
             return
         matrix = scan['deskewedToRenderedPt'][:]
-        offset_x, offset_y = source_offset(native_page)
         matrix[2] += offset_x
         matrix[5] += offset_y
         page['ocrToSourcePt'] = matrix
@@ -148,10 +181,11 @@ class EvidenceDocument:
                 continue
             key = graphic['assetId']
             self.assets[key] = {'id': key, 'fileName': key + '.png'}
-            add('images', 'i', 'opencv', box, assetId=key, geometryBasis='estimated')
+            add('images', 'i', 'opencv', box, assetId=key, geometryBasis='estimated', paintOrder=None, layer='unknown')
 
         native_words = list(page['text'])
-        for line in scan['lines']:
+        for line, ink in zip(scan['lines'], scan['textInk'], strict=True):
+            palette = [min(255, round(value / 16) * 16) for value in ink] if ink else None
             geometry = source_geometry(box_corners(line['boxPt']))
             box = enclosing_box(geometry)
             area = box_area(box)
@@ -168,8 +202,8 @@ class EvidenceDocument:
                 continue
             add('text', 't', 'ocr', box, text=line['text'], granularity='line',
                 confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(line['boxPt'][3] - line['boxPt'][1], 3),
-                geometryPt=geometry,
-                runs=[{'text': line['text'], 'styleId': self.style_id(basis='estimated')}])
+                geometryPt=geometry, observedInkRgb=ink,
+                runs=[{'text': line['text'], 'styleId': self.style_id(ink=palette, basis='estimated')}])
         native_lines = list(page['lines'])
 
         def add_raster_line(points, width, dash=None):
