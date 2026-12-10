@@ -22,8 +22,9 @@ function checkDecision(context,result){
   return interpretPaginationResponse(context,{formType:result.formType,paginationEvidence:result.paginationEvidence,...decisions,unknowns});
 }
 
-function decisionForPage(decision,pageNumber) {
-  return {...decision,selectedPages:[pageNumber],
+function decisionForPage(decision,pageNumber,sourceBands) {
+  return {...decision,selectedPages:[pageNumber],sourceBands,
+    ...(sourceBands&&sourceBands.basis!=='observed'?{paginationEvidence:'not_observed'}:{}),
     decisions:Object.fromEntries(Object.entries(decision.decisions).map(([role,item])=>[role,{
       ...item,targets:item.targets.filter(ref=>ref.pageNumber===pageNumber),
       evidence:item.evidence.filter(ref=>ref.pageNumber===pageNumber),
@@ -41,7 +42,8 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
   const matches=ctx=>ctx.status==='staged' && ctx.requestBytes===result.requestBytes &&
     createHash('sha256').update(JSON.stringify(ctx.request)).digest('hex')===result.requestSha256;
   // Decisions already saved must still match the exact request that produced them.
-  const context=matches(current)?current:stagePaginationRequest(evidence,{model,sourcePageCount,legacy:true});
+  const spacing=matches(current)?current:stagePaginationRequest(evidence,{model,sourcePageCount,bandEvidence:false});
+  const context=matches(spacing)?spacing:stagePaginationRequest(evidence,{model,sourcePageCount,legacy:true});
   if(!matches(context)){
     if(current.status==='review')return current;
     throw new Error('Pagination decision does not match this preparation');
@@ -51,7 +53,8 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
   const core=await import('@flowdoc/core');
   const candidates=[];
   for(const page of evidence.pages){
-    const plan=planFromEvidence({...evidence,pages:[page]},decisionForPage(decision,page.pageNumber));
+    const sourceBands=context.bandObservation?.byPage.get(page.pageNumber);
+    const plan=planFromEvidence({...evidence,pages:[page]},decisionForPage(decision,page.pageNumber,sourceBands));
     const candidate=composePlannedPage(plan,core,{embedTableAnchor});
     if(candidate.status!=='preview')return {...candidate,pageNumbers:[page.pageNumber]};
     candidates.push(candidate);

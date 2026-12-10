@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import {observeSourcePageBands} from './source-page-bands.mjs';
 
 const policies = {
   fixedHeader: ['repeat_on_continuation', 'first_page_only', 'review'],
@@ -304,8 +305,10 @@ function readPage(source, alias, references, {legacy,includeCellInsets}) {
 const instructions = `Recommend how FlowDoc should paginate records from the supplied layout. For each decision cite target and supporting IDs from the summary. Use geometry and reading blocks. Return review with insufficient evidence when an action cannot be supported. A single selected page cannot demonstrate observed pagination even when the source is longer. A recommendation for an unseen continuation is inferred. State concrete uncertainties, using supporting IDs. The summary contains layout evidence only. Never invent IDs or document content.`;
 const openInstructions = ` A table with a null regionId has a measured heading and separate record candidates. An unresolved bodyEnd does not establish where the table ends. If a table needs review, keep flowingRows and bottomContent in review. Separate source pages containing records do not establish observed continuation.`;
 const spacingInstructions = ` The page geometry and spacing come from Import Evidence 0.2 in PDF points. Consider page insets, line heights and baseline distances separately. Estimated OCR measurements can support, but cannot establish, missing boundaries. Blocks with imageOverlapIds are OCR inside graphics; do not use them as structural evidence for header, record, or bottom policies. For review use targetIds:[] and put supporting IDs in evidenceIds.`;
+const bandsInstructions = ` Use sourcePageBands to distinguish actual continuations from separate forms. The observed groups use printed page counters and exclude conflicting document keys. Interpret page header, table heading and page footer independently. Each observed policy describes where that band appears in its own group. A single-page or unconfirmed pattern is not proof of repetition. Cite at least two pages of the same observed group for observed pagination.`;
 
-export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInputBytes = 48 * 1024, legacy = false, includeCellInsets = true} = {}) {
+export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInputBytes = 48 * 1024,
+  legacy = false, includeCellInsets = true, bandEvidence = true} = {}) {
   requireEvidence(evidence?.version === '0.2' && Array.isArray(evidence.pages) && evidence.pages.length > 0);
   requireEvidence(Number.isInteger(sourcePageCount) && sourcePageCount > 0 && id(model) && Number.isInteger(maxInputBytes) && maxInputBytes > 0);
   const seenPages = new Set();
@@ -322,7 +325,9 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
   }
   const openTables = pages.flatMap(page => page.tables.filter(table => table.id));
   const reviewTables = openTables.filter(table => table.needsReview).map(table => references.get(table.id));
-  const mayObservePagination = openTables.length === 0 && pages.length > 1;
+  const bandObservation = !legacy&&bandEvidence ? observeSourcePageBands(evidence.pages) : null;
+  const hasBandComparison = bandObservation && pages.length>1;
+  const mayObservePagination = bandObservation ? bandObservation.groups.length>0 : openTables.length===0&&pages.length>1;
   const ids = {type: 'array', items: text};
   const decision = values => object({policy: enumOf(values), targetIds: ids, evidenceIds: ids,
     basis: enumOf(['inferred', 'insufficient']), reason: text});
@@ -334,16 +339,20 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
   const hasOpenSummaries = pages.some(page => page.blocks.some(block => block.kind === 'table_non_record' && block.tableId));
   const detached = ' A table_non_record block below the final measured record is separate from the flowing records. Consider it for bottomContent. For multiple independent complete forms, apply supported policies to each source page and cite its own table header, records, and detached blocks as targets.';
   const request = {model, store: false, instructions: instructions +
-     (openTables.length ? openInstructions : '') + (hasOpenSummaries ? detached : '') + (legacy ? '' : spacingInstructions),
-     input: JSON.stringify({...(legacy ? {} : {evidenceVersion:evidence.version}), sourcePageCount, pages}),
+     (openTables.length ? openInstructions : '') + (hasOpenSummaries ? detached : '') + (legacy ? '' : spacingInstructions) +
+     (hasBandComparison ? bandsInstructions : ''),
+     input: JSON.stringify({...(legacy ? {} : {evidenceVersion:evidence.version}), sourcePageCount, pages,
+       ...(hasBandComparison?{sourcePageBands:{observed:bandObservation.groups,
+         single:pages.filter(page=>bandObservation.byPage.get(page.pageNumber).basis==='provisional').map(page=>page.pageNumber),
+         review:pages.filter(page=>bandObservation.byPage.get(page.pageNumber).basis==='review').map(page=>page.pageNumber)}}:{})}),
     max_output_tokens: 1400, text: {format: {type: 'json_schema', name: 'flowdoc_pagination_evidence', strict: true, schema}}};
   const requestBytes = Buffer.byteLength(JSON.stringify(request));
   if (requestBytes > maxInputBytes && !legacy && includeCellInsets && pages.some(page=>page.spacing?.cellInsets.length)) {
-    return stagePaginationRequest(evidence,{model,sourcePageCount,maxInputBytes,includeCellInsets:false});
+    return stagePaginationRequest(evidence,{model,sourcePageCount,maxInputBytes,includeCellInsets:false,bandEvidence});
   }
   if (requestBytes > maxInputBytes) return review('layout-evidence-exceeds-request-budget');
   return {status: 'staged', request, requestBytes, references, selectedPageCount: pages.length, sourcePagesWithRecords,
-    mayObservePagination, reviewTables};
+    mayObservePagination, reviewTables,bandObservation};
 }
 
 function checkReferences(ids, context) {
@@ -381,7 +390,9 @@ export function interpretPaginationResponse(context, answer) {
     return [section,{policy: value.policy, basis: value.basis, reason: value.reason, targets:isReview?[]:targets, evidence}];
   }));
   if (answer.formType === 'review') requireAnswer(sections.every(section => decisions[section].policy === 'review'));
-  if (answer.paginationEvidence === 'observed') requireAnswer(citedPages.size >= 2);
+  if (answer.paginationEvidence === 'observed') requireAnswer(context.bandObservation
+    ? context.bandObservation.groups.some(group=>group.pages.filter(page=>citedPages.has(page)).length>=2)
+    : citedPages.size>=2);
   const unknowns = answer.unknowns.map(item => {
     requireAnswer(exactKeys(item, ['reason', 'evidenceIds']) && nonempty(item.reason));
     return {reason: item.reason, evidence: checkReferences(item.evidenceIds, context)};

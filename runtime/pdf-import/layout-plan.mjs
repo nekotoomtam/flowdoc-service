@@ -158,7 +158,9 @@ function compilePlan(evidence, decision) {
   requirePlan(page?.sourceType === 'pdf_native' && Number.isInteger(page.pageNumber) && page.pageNumber > 0
     && Array.isArray(page.pageSizePt) && page.pageSizePt.length === 2 && page.pageSizePt.every(n => Number.isFinite(n) && n > 0),
     'native-page-required');
-  requirePlan(decision && ['inferred','review'].includes(decision.status) && decision.paginationEvidence === 'not_observed'
+  const measured=decision?.sourceBands?.basis==='observed'?decision.sourceBands:null;
+  requirePlan(decision && ['inferred','review'].includes(decision.status) &&
+    (decision.paginationEvidence === 'not_observed' || measured && decision.paginationEvidence==='observed')
     && (!decision.selectedPages || sameIds(decision.selectedPages,[page.pageNumber])), 'unverified-decision-page');
   const {pageNumber,pageSizePt:size} = page;
   const styles = indexById(evidence.styles,'style');
@@ -202,7 +204,7 @@ function compilePlan(evidence, decision) {
   // A single native record already has an unbreakable row in the authored graph.
   const keepsSingleRecord=ruled&&knownRecords.size===1&&decision.decisions?.flowingRows?.policy==='keep_together';
   const recordIds = targetIds(decision,'flowingRows',keepsSingleRecord?'keep_together':'flow_across_pages',pageNumber);
-  const closingIds = targetIds(decision,'bottomContent','last_page_only',pageNumber);
+  const closingIds = measured ? [] : targetIds(decision,'bottomContent','last_page_only',pageNumber);
   const [header] = headerIds.map(id => readings.get(id));
   requirePlan(headerIds.length === 1 && header?.kind === 'table_header' && header.regionId === table.regionId,
     'header-outside-selected-table');
@@ -262,11 +264,24 @@ function compilePlan(evidence, decision) {
   // A separately targeted trailing block must retain its last-page treatment.
   if ([...closingRegionIds].some(id=>!form.footerRegionIds.includes(id))) form.footerRegionIds=[];
   for (const id of form.footerRegionIds) closingRegionIds.add(id);
-  const upper = {bboxPt:null,blocks:[],regions:[],policy:form.kind==='fixed_form'?'repeat_on_continuation':'review'};
-  const closing = {bboxPt:null,blocks:[],regions:[],policy:form.footerRegionIds.length?'repeat_on_continuation':'last_page_only'};
+  let headerPolicy=form.kind==='fixed_form'?'repeat_on_continuation':'review';
+  let footerPolicy=form.footerRegionIds.length?'repeat_on_continuation':'last_page_only';
+  if(measured){
+    requirePlan([measured.pageHeader,measured.tableHeader,measured.pageFooter].every(policy=>policy!=='review'),
+      'unconfirmed-source-page-bands');
+    headerPolicy=measured.pageHeader==='first_page_only'&&!measured.first?'none':measured.pageHeader;
+    footerPolicy=measured.pageFooter==='last_page_only'&&!measured.last?'none':measured.pageFooter;
+    form.bandEvidence=measured;
+  }else if(decision.sourceBands?.basis==='review'){
+    requirePlan(form.kind!=='fixed_form','unconfirmed-source-page-bands');
+  }else if(decision.sourceBands){
+    form.bandEvidence=decision.sourceBands;
+  }
+  const upper = {bboxPt:null,blocks:[],regions:[],policy:headerPolicy};
+  const closing = {bboxPt:null,blocks:[],regions:[],policy:footerPolicy};
   for (const region of regions.values()) {
     if (region.id === table.regionId) continue;
-    if (closingRegionIds.has(region.id)||(ruled&&region.bboxPt[1]>=tableBottom-.35)) closing.regions.push(region);
+    if (closingRegionIds.has(region.id)||((ruled||measured)&&region.bboxPt[1]>=tableBottom-.35)) closing.regions.push(region);
     else if (region.bboxPt[3] <= tableTop+.35) upper.regions.push(region);
   }
   const summary = [];
@@ -280,8 +295,8 @@ function compilePlan(evidence, decision) {
     if (block.kind === 'table_non_record' && block.regionId === table.regionId && (!ruled||summaryIds.has(block.id))) {
       requirePlan(!ruled||bboxPt[0]>=tableLeft-.5&&bboxPt[2]<=tableRight+.5&&
         bboxPt[1]>=Math.max(...records.map(record=>record.bboxPt[3]))&&bboxPt[3]<=tableBottom+.5,'summary-outside-table-tail');
-      summary.push({...metadata,policy:summaryTargets.has(block.id) ? 'last_page_only' : 'review',lines:visualLines(take(block.textIds))});
-    } else if (closingRegionIds.has(block.regionId)||(ruled&&bboxPt[1]>=tableBottom-.35)) {
+      summary.push({...metadata,policy:measured||summaryTargets.has(block.id) ? 'last_page_only' : 'review',lines:visualLines(take(block.textIds))});
+    } else if (closingRegionIds.has(block.regionId)||((ruled||measured)&&bboxPt[1]>=tableBottom-.35)) {
       closing.blocks.push({...metadata,lines:visualLines(take(block.textIds))});
     } else if (bboxPt[3] <= tableTop+.35) {
       upper.blocks.push({...metadata,lines:visualLines(take(block.textIds))});
@@ -290,13 +305,18 @@ function compilePlan(evidence, decision) {
     }
   }
   const upperParts = [...upper.regions,...upper.blocks], closingParts = [...closing.regions,...closing.blocks];
+  if(measured){
+    requirePlan(headerPolicy!=='none'||!upper.blocks.length,'observed-missing-header-contradiction');
+    requirePlan(footerPolicy!=='none'||!closing.blocks.length,'observed-missing-footer-contradiction');
+  }
   if (upperParts.length) upper.bboxPt = boxOf(upperParts);
   if (closingParts.length) closing.bboxPt = boxOf(closingParts);
   const unresolved = records.flatMap(record => record.cells.filter(cell => cell.status === 'unresolved')
     .map(cell => ({recordId:record.sourceId,columnId:cell.sourceColumnId})));
   return {status:'planned',page:{pageNumber,sizePt:size},
     table:{sourceRegionId:table.regionId,sourceId:table.id,basis:table.basis,bboxPt:table.bboxPt,bodyEndPt:table.bodyEnd.yPt,columns,
-      sourceHeadingId:header.id,records,summary,columnGuides:table.columnGuides},
+      sourceHeadingId:header.id,records,summary,columnGuides:table.columnGuides,
+      ...(measured?{repeatHeading:measured.tableHeader==='repeat_on_continuation'}:{})},
     upper,closing,form,graphics,
     styles:[...styles.values()],relationships:page.relationships??[],
     review:{unknowns:decision.unknowns??[],unknownReadingBlockIds,unresolved,

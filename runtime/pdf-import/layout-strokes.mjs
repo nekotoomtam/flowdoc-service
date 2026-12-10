@@ -141,8 +141,10 @@ export function projectMeasuredStrokes(proof,pages) {
   const strokeProof = [];
   const mapped = new Set();
   const projectedPages = pages.map((page,index) => {
-    const showUpper = index === 0 || proof.form?.kind === 'fixed_form';
-    const showClosing = index === pages.length-1 || !!proof.form?.footerRegionIds?.length;
+    const {upper,closing}=proof.form?.bandVisibility??{};
+    const showUpper = upper ? upper==='all'||upper==='first'&&index===0 : index===0||proof.form?.kind==='fixed_form';
+    const showClosing = closing ? closing==='all'||closing==='last'&&index===pages.length-1 :
+      index===pages.length-1 || !!proof.form?.footerRegionIds?.length;
     const nativeTop = nativeTopBorder(proof,page);
     const top = showUpper ? {yPt:table[1],basis:'source-table-box'} : continuationTop(proof,page,nativeTop);
     if (!Number.isFinite(top.yPt) || top.yPt < 0 || top.yPt >= table[3]) {
@@ -155,7 +157,10 @@ export function projectMeasuredStrokes(proof,pages) {
     const addedBorders = [];
     let replacedNativeTop = false;
     for (const {id,bboxPt,kind,border} of measured) {
-      const pageParts = pages.length === 1?[{zone:kind,bboxPt}]:placements(bboxPt,kind,showUpper,showClosing,top.yPt,bodyBottom,table);
+      const isTableEdge=upper&&kind==='closing'&&close(bboxPt[1],table[3])&&close(bboxPt[3],table[3]);
+      const retainSingle=pages.length===1&&(!upper||kind==='body');
+      const pageParts = isTableEdge ? [{zone:kind,bboxPt:[bboxPt[0],bodyBottom,bboxPt[2],bodyBottom]}] :
+        retainSingle?[{zone:kind,bboxPt}]:placements(bboxPt,kind,showUpper,showClosing,top.yPt,bodyBottom,table);
       for (const part of pageParts) {
         const [x1Pt,y1Pt,x2Pt,y2Pt] = part.bboxPt;
         if (!insidePage(part.bboxPt,page.widthPt,page.heightPt)) {

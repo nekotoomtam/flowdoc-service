@@ -29,7 +29,9 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   if(plan.status!=='planned')return plan;
   const {table,upper,closing,form,graphics,relationships}=plan;
   const paper=paperFor(plan.page.sizePt);
-  if(!paper || !upper.bboxPt || !table.summary.length || table.summary.some(block=>block.policy!=='last_page_only') ||
+  const measured=form?.bandEvidence?.basis==='observed';
+  const omitHeader=measured&&upper.policy==='none';
+  if(!paper || !omitHeader&&!upper.bboxPt || !measured&&!table.summary.length || table.summary.some(block=>block.policy!=='last_page_only') ||
     plan.review.unknownReadingBlockIds.length || plan.review.unassignedTextIds.length || plan.review.unresolved.length) {
     return {status:'review',reasons:['A complete bounded page and resolved table cells are required for the draft.'],review:plan.review};
   }
@@ -37,7 +39,7 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
   const [left,tableTop,right,tableBottom]=table.bboxPt;
   const fixedHeader=upper.policy==='repeat_on_continuation';
   const fixedFooter=closing.policy==='repeat_on_continuation';
-  const top=Math.max(0,Math.floor(Math.min(upper.bboxPt[1],...graphics.images.map(image=>image.bboxPt[1]))-5));
+  const top=omitHeader?tableTop:Math.max(0,Math.floor(Math.min(upper.bboxPt[1],...graphics.images.map(image=>image.bboxPt[1]))-5));
   const bottom=Math.min(pageHeight,Math.ceil(Math.max(tableBottom,closing.bboxPt?.[3]??0)+5));
   const templateId=randomUUID(),docKey='pdf-structure-'+templateId,sectionKey='importedPage',endingAreaId='endingForm';
   const globalFields={},assetBindings={},assetCopies=[], fields={},sectionData={},styleMap={},styles={}, fixedFields=new Map();
@@ -195,13 +197,15 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
 
   const fixedImages=graphics.images.filter(img=>img.zones.includes('upper'));
   const endingImages=graphics.images.filter(img=>img.zones.includes('closing'));
-  if(graphics.images.length!==fixedImages.length+endingImages.length){
+  if(graphics.images.length!==fixedImages.length+endingImages.length ||
+    omitHeader&&fixedImages.length || measured&&closing.policy==='none'&&endingImages.length){
     return {status:'review',reasons:['An image is in a flowing region or crosses band boundaries.']};
   }
+  const hasEnding=!measured||endingLines.length>0||!fixedFooter&&endingImages.length>0;
   let headerFragment, endingFragment, footerFragment;
   try{
-    headerFragment=band(upperLines,fixedImages,top,tableTop,fixedHeader?bandTolerancePt:0);
-    endingFragment=band(endingLines,fixedFooter?[]:endingImages,closingStart,endingBottom);
+    if(!omitHeader)headerFragment=band(upperLines,fixedImages,top,tableTop,fixedHeader?bandTolerancePt:0);
+    if(hasEnding)endingFragment=band(endingLines,fixedFooter?[]:endingImages,closingStart,endingBottom);
     if(fixedFooter)footerFragment=band(closingLines,endingImages,tableBottom,bottom,bandTolerancePt);
   }catch(error){return {status:'review',reasons:[error.message]};}
 
@@ -272,11 +276,14 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
     return y0===y1&&Math.abs(y0-tableTop)<.35&&x0<=left+.35&&x1>=right-.35;
   });
   const tableNodeId=newTable(graph,[left,...columns.map(column=>column.rightPt)],[headingRow,recordRow],
-    {headerRowCount:1,repeatHeaderRows:true,...(embedTableAnchor&&topStroke?{borders:{top:{style:topStroke.style.pattern==='dashed'?'dashed':'single',
+    {headerRowCount:1,repeatHeaderRows:table.repeatHeading??true,...(embedTableAnchor&&topStroke?{borders:{top:{style:topStroke.style.pattern==='dashed'?'dashed':'single',
       width:pt(Math.max(.125,topStroke.style.widthPt??.5)),color:rgb(topStroke.style)}}}:{})});
   fields.cargo={type:'array',label:'Table records',items:object(rowFields)};
-  fields[endingAreaId]={type:'area',areaId:endingAreaId,label:'Closing'};
-  const endingNodeId=node(graph,'area',{props:{areaId:endingAreaId,verticalAlign:'bottom'}});
+  const rootIds=[tableNodeId];
+  if(hasEnding){
+    fields[endingAreaId]={type:'area',areaId:endingAreaId,label:'Closing'};
+    rootIds.push(node(graph,'area',{props:{areaId:endingAreaId,verticalAlign:'bottom'}}));
+  }
   const definition={schemaVersion:1,nodeModelVersion:20,version:1,templateId,docKey,name:'PDF structure preview',
     book:{contentSlot:'body',defaultPageLayoutId:'source'},
     // Independent rounding of the right margin must not make the measured grid wider than the paper.
@@ -284,28 +291,32 @@ export function composePlannedPage(plan, core, {embedTableAnchor=true}={}) {
       top:pt(top),bottom:pt(pageHeight-bottom)}}}},
     styles,examples:[],globalSchema:object(globalFields),
     sections:[{id:randomUUID(),sectionKey,label:'Imported page',nameBase:'Imported page',inputSchema:object(fields),
-      headerMode:fixedHeader?'all':'first',header:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],fragment:headerFragment,
-        sizing:fixedHeader?formBandSize(tableTop-top):{mode:'content',minHeight:pt(tableTop-top)}},
+      headerMode:omitHeader?'none':fixedHeader?'all':'first',
+      ...(!omitHeader?{header:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],fragment:headerFragment,
+        sizing:fixedHeader?formBandSize(tableTop-top):{mode:'content',minHeight:pt(tableTop-top)}}}:{}),
       ...(fixedFooter?{footerMode:'all',footer:{inputSchema:object({}),baseTextStyleId:Object.keys(styles)[0],
         fragment:footerFragment,sizing:formBandSize(bottom-tableBottom)}}:{}),
-      source:{kind:'authored',fragment:{rootIds:[tableNodeId,endingNodeId],nodes:graph},repeats:[
+      source:{kind:'authored',fragment:{rootIds,nodes:graph},repeats:[
         {tableId:tableNodeId,rowTemplateId:recordRow,source:{scope:'section',key:'cargo'}}]}}],
-    areaFormats:{closing:{key:'closing',ownerAreaId:endingAreaId,inputSchema:object({}),fragment:endingFragment,repeats:[]}}};
+    areaFormats:hasEnding?{closing:{key:'closing',ownerAreaId:endingAreaId,inputSchema:object({}),fragment:endingFragment,repeats:[]}}:{}};
   const sampleRequest={docKey,version:1,data:assetBindings,sections:[{sectionKey,instanceKey:`source-page-${plan.page.pageNumber}`,
-    data:{...sectionData,cargo:rowData,[endingAreaId]:[{format:'closing',data:{}}]}}]};
+    data:{...sectionData,cargo:rowData,...(hasEnding?{[endingAreaId]:[{format:'closing',data:{}}]}:{})}}]};
   const validation=core.validateTemplate(definition);
   if(!validation.ok)return {status:'review',reasons:['Core rejected the draft.'],issues:validation.issues};
   const prepared=core.prepareGeneration(validation.value,sampleRequest);
   if(!prepared.ok)return {status:'review',reasons:['Core rejected the sample.'],issues:prepared.issues};
   const composition=core.composeDocument(validation.value,prepared.value);
   if(!composition.ok)return {status:'review',reasons:['Core rejected composition.'],issues:composition.issues};
-  const limitations=[...(fixedHeader?[]:['The page-one upper form policy is provisional. The API only selected the table header for repetition.']),
+  const limitations=[...(measured?[]:['Page bands are provisional for a single source page.']),
     'Source word boxes guide layout. Source fonts and glyph baselines are approximated by the available font.',
     'Source strokes are a measured rendering layer, independent of the editable Model 20 graph.'];
   return {status:'preview',draft:{definition,sampleRequest,assetBindings,limitations}, assetCopies,
     proof:{pageSize:plan.page.sizePt,columns:headings,sourceTableId:table.sourceRegionId??table.sourceId,sourceHeadingId:table.sourceHeadingId,
       sourceRecordIds:table.records.map(record=>record.sourceId),sourceSummaryIds:table.summary.map(block=>block.sourceId),
-      form,sourceClosingIds:closing.regions.map(region=>region.id),strokes:graphics.strokes,tableBoxPt:table.bboxPt,tableNodeId,headingNodeId,endingAreaId,
+      form:measured?{...form,bandVisibility:{upper:omitHeader?'none':fixedHeader?'all':'first',
+        closing:closing.policy==='none'?'none':fixedFooter?'all':'last'}}:form,
+      sourceClosingIds:closing.regions.map(region=>region.id),strokes:graphics.strokes,tableBoxPt:table.bboxPt,tableNodeId,headingNodeId,
+      ...(hasEnding?{endingAreaId}:{}),
       anchors:{topMarginPt:top,bottomMarginPt:pageHeight-bottom,topHeadingTextPt:headingTop,closingStartPt:closingStart,sourceEndPt:bottom},
       sourceTextItems:[...upperLines,...summaryLines,...closingLines,...columns.flatMap(column=>column.heading.lines),
         ...table.records.flatMap(record=>record.cells.flatMap(cell=>cell.lines))].reduce((count,line)=>count+line.textIds.length,0),

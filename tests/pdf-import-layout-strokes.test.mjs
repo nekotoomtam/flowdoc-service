@@ -79,6 +79,21 @@ test('a fixed form keeps the original upper grid, table frame and closing lines 
   }
 });
 
+test('observed last-page footer overrides the fixed grid without hiding a printed table edge',()=>{
+  const measured={...proof,form:{kind:'fixed_form',footerRegionIds:['closing'],bandVisibility:{upper:'all',closing:'last'}}};
+  const {strokeProof}=projectMeasuredStrokes(measured,[page(),page()]);
+  assert.ok(strokeProof.every(part=>part.strokes.some(stroke=>stroke.sourceId==='upper')));
+  assert.ok(strokeProof.every(part=>part.strokes.some(stroke=>stroke.sourceId==='cargo-bottom')));
+  assert.deepEqual(strokeProof.map(part=>part.strokes.some(stroke=>stroke.sourceId==='closing')),[false,true]);
+  const preceding={...measured,form:{...measured.form,bandVisibility:{upper:'all',closing:'none'}}};
+  const [onePage]=projectMeasuredStrokes(preceding,[page()]).strokeProof;
+  assert.ok(!onePage.strokes.some(stroke=>stroke.sourceId==='closing'));
+  assert.deepEqual(onePage.strokes.find(stroke=>stroke.sourceId==='left').bboxPt,[20,10,20,175]);
+  const [overflow]=projectMeasuredStrokes(preceding,[page({lines:[{xPt:30,yPt:198,widthPt:25,heightPt:8}]})]).strokeProof;
+  assert.equal(overflow.strokes.find(stroke=>stroke.sourceId==='cargo-bottom').bboxPt[3],206);
+  assert.equal(overflow.strokes.find(stroke=>stroke.sourceId==='left').bboxPt[3],206);
+});
+
 test('uses the measured strokes belonging to each imported section, allowing whole-point PDF paper sizes', () => {
   const first={...proof,sectionDefinitionId:'first'};
   const later={...proof,sectionDefinitionId:'later',strokes:[makeStroke('later-only',[20,10,179.75,10])]};

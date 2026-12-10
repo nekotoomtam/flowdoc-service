@@ -33,6 +33,26 @@ const answer = () => ({formType: 'structured_form', fixedHeader: proposal('repea
   unknowns: [{reason: 'Next-page layout has not been tested.', evidenceIds: ['p1:t1']}]});
 
 describe('Pagination staging for editable PDF tables', () => {
+  it('allows observed pagination only for cited pages in the same measured continuation',()=>{
+    const sheets=[openPage(2,false),openPage(3,false)];
+    for(const [index,page] of sheets.entries()){
+      const counter={...word('counter',125,2),text:`Page ${index+1} of 2`,sourceType:'pdf_native'};
+      page.text.push(counter);
+      Object.assign(page,{spacing:{lineMetrics:[{textIds:['counter'],sourceType:'pdf_native',bboxPt:counter.bboxPt,
+        lineHeightPt:6,lineHeightBasis:'pdf_text_box',nextTextIds:null,nextBaselineDistancePt:null}],
+        cellInsets:[],pageInsets:{content:{insetsPt:{left:1,top:2,right:5,bottom:6},basis:'derived'},rules:null}}});
+    }
+    const reply={...answer(),paginationEvidence:'observed'};
+    const confirmed=stage(...sheets);
+    expect(confirmed.mayObservePagination).toBe(true);
+    expect(()=>interpretPaginationResponse(confirmed,reply)).toThrow('Invalid pagination response');
+    reply.fixedHeader=proposal('repeat_on_continuation',['p1:t1','p2:t1']);
+    expect(interpretPaginationResponse(confirmed,reply).paginationEvidence).toBe('observed');
+    for(const page of sheets)page.text.at(-1)!.text='Page 1 of 1';
+    const independent=stage(...sheets);
+    expect(independent.mayObservePagination).toBe(false);
+    expect(()=>interpretPaginationResponse(independent,reply)).toThrow('Invalid pagination response');
+  });
   it('projects normalized spacing and marks OCR inside a foreground image as weaker evidence', () => {
     const page = openPage(2, false);
     Object.assign(page, {sourceType:'mixed', images:[
