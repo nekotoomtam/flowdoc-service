@@ -165,6 +165,7 @@ class EvidenceDocument:
                 add('images', 'i', 'pdf_native', [rect.x0 + offset_x, rect.y0 + offset_y, rect.x1 + offset_x, rect.y1 + offset_y],
                     assetId=key, geometryBasis='exact', paintOrder=order, layer=layer)
         if not scan:
+            self.attach_reading_evidence(page)
             return
         matrix = scan['deskewedToRenderedPt'][:]
         matrix[2] += offset_x
@@ -228,6 +229,13 @@ class EvidenceDocument:
                 add_raster_line(points, width)
         for line in scan['dashed']:
             add_raster_line(line['pointsPt'], line['widthPt'], line['dashPatternPt'])
+        self.attach_reading_evidence(page)
+
+    def attach_reading_evidence(self, page):
+        if page['regions']:
+            from native_reading_v02 import attach_reading_evidence
+
+            attach_reading_evidence(page, self.styles.values())
 
     def as_dict(self):
         return {'version': '0.2', 'documentId': self.document_id,
