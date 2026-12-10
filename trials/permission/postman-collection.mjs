@@ -28,8 +28,10 @@ export async function postmanCollection(spec) {
       if(['q','categoryId','status','sort','cursor'].includes(query.key))query.disabled=true;
     }
     for(const header of request?.header??[]) {
-      // Preserve the published FlowDoc environment variable for this header.
-      if(header.key.toLowerCase()==='x-flowdoc-tag') header.value='{{tagId}}';
+      if(header.key.toLowerCase()==='x-flowdoc-tag') {
+        header.value='{{tagId}}';
+        header.disabled=true;
+      }
     }
   }
   function flatten(items) {

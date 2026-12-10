@@ -94,20 +94,20 @@ export const catalogItemProperties={
   category:{type:'object',nullable:true,required:['id','name'],properties:{id:{type:'string'},name:{type:'string'}}},
   status:{type:'string',enum:statuses},
   updatedAt:{type:'string',format:'date-time'},
-  apiVersion:{type:'integer',nullable:true,minimum:1,description:'คืนเมื่อแท็กมีสิทธิ์ดูรุ่น'}
+  apiVersion:{type:'integer',nullable:true,minimum:1,description:'คืนเมื่อการเชื่อมต่อมีสิทธิ์ดูรุ่น'}
 };
 export const summaryQueryProperties={
   include:{type:'string',description:'ชุดสรุปคั่นด้วยจุลภาค statusCounts และ categoryCounts'}
 };
 export const catalogErrorResponse={
-  description:'พารามิเตอร์ กุญแจสำหรับแบ่งหน้า หรือ UUID ของแท็กไม่ถูกต้อง',
+  description:'พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง',
   type:'object',required:['code'],additionalProperties:false,
   properties:{code:{type:'string',enum:['INVALID_QUERY','INVALID_CURSOR','INVALID_TAG_HEADER']},fields:{type:'array',items:{type:'string'}}}
 };
 const countSchema={type:'integer',minimum:0};
 const countKeys=['total',...statuses];
 export const summaryResponse={
-  description:'ชุดสรุปที่ขอ นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ',
+  description:'ชุดสรุปที่ขอ นับทุกโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ',
     example:{asOf:'2026-11-30T09:00:00.000Z',
       statusCounts:{total:8,published:4,changed:1,needsFix:1,draft:2,unknown:0},
       categoryCounts:[{categoryId:'billing',name:'Billing',count:5},{categoryId:null,name:null,count:3}]},

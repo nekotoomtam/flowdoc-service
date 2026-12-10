@@ -20,9 +20,9 @@ function catalogWalkthrough(){
       +'<pre id="'+id+'">'+escape('GET '+path)+'</pre></div>').join('');
   return '<section id="catalog" data-topic tabindex="-1"><h2>อ่านคลังโครง</h2>'
     +'<p>ตอนเปิดคลังให้เรียก <a href="#api-summarizeTemplateCatalog">Summary</a> และ <a href="#api-listTemplates">List</a> พร้อมกัน '
-    +'ใช้กุญแจบริษัทกับ UUID ของแท็กชุดเดียวกันในทั้งสองคำขอ</p>'
+    +'ใช้กุญแจ API จากการเชื่อมต่อเดียวกันในทั้งสองคำขอ</p>'
     +'<ul><li><strong>Summary</strong> ขอหลายชุดใน <code>include</code> ได้ในครั้งเดียว '
-    +'ตัวเลขนับทั้งคลังที่แท็กมีสิทธิ์เห็นและคงเดิมเมื่อค้นหาหรือกดตัวกรอง</li>'
+    +'ตัวเลขนับตามขอบเขตสิทธิ์ของการเชื่อมต่อและคงเดิมเมื่อค้นหาหรือกดตัวกรอง</li>'
     +'<li><strong>List</strong> ใช้ <code>q</code>, <code>categoryId</code> และ <code>status</code> กรองรายการ '
     +'ส่ง <code>limit</code> เพื่อเปิดโหมดโหลดทีละหน้า</li>'
     +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมตัวกรองและลำดับเดิม '
@@ -75,10 +75,12 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
     if(denied)body='<h1>คุณไม่มีสิทธิ์ดูคู่มือ API ในพื้นที่นี้</h1><p>ขอสิทธิ์จากผู้ดูแลบริษัท หรือเลือกพื้นที่อื่นด้านบน</p>';
     if(doc){
       const download='<details class="exports"><summary>ส่งออกคู่มือ</summary><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">Postman Collection</a> · <a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">OpenAPI JSON</a></details>';
-      body='<section id="intro" data-topic><h1>เชื่อมระบบกับ FlowDoc</h1><p>เก็บกุญแจบริษัทไว้ที่ระบบหลังบ้าน และส่ง UUID ของแท็กที่ได้รับอนุญาตพร้อมคำขอ</p>'
+      body='<section id="intro" data-topic><h1>การเชื่อมต่อ API กับ FlowDoc</h1>'
+        +'<p>เก็บกุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ไว้ในระบบหลังบ้าน และส่งใน <code>Authorization: Bearer &lt;API_KEY&gt;</code> ทุกคำขอ</p>'
+        +'<p>กุญแจแบบเดิมต้องส่งรหัสแท็กสิทธิ์ API (API Permission Tag ID) ใน <code>X-FlowDoc-Tag</code> เพิ่ม หากใช้ Postman ให้เปิดใช้งาน header นี้และกำหนดค่า <code>tagId</code></p>'
         +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
         +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
-        +'<h2>ตรวจการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจแท็ก</a> เมื่อเริ่มตั้งค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
+        +'<h2>ตรวจสอบการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจสอบการเชื่อมต่อ API</a> เมื่อกำหนดค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
       if(hasCatalog)body+=catalogWalkthrough();
       for(const [category,entries] of groups){
         if(!entries.length)continue;
@@ -88,7 +90,7 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
         const id=escape(anchor(entry)), prefix='sample-'+operations.indexOf(entry)+'-';
         const params=[...(doc.paths[path].parameters??[]),...(op.parameters??[])];
         const security=(op.security??doc.security??[]).flatMap(rule=>Object.keys(rule)).map(key=>doc.components?.securitySchemes?.[key]).filter(Boolean);
-        const authHeaders=security.filter(s=>s.scheme==='bearer').map(()=>'Authorization: Bearer <token>');
+        const authHeaders=security.filter(s=>s.scheme==='bearer').map(()=>'Authorization: Bearer <API_KEY>');
         const fields=params.map(p=>'<div class="row"><code>'+escape(p.name)+'</code>'+escape(p.description??p.in)+'</div>').join('');
         const answers=Object.entries(op.responses).map(([status,r])=>{
           if(r.content?.['application/pdf']){
@@ -107,7 +109,7 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
         }
         if(op.operationId==='listTemplates')url.searchParams.set('limit','25');
         const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');
-        const headers=[...authHeaders,...params.filter(p=>p.in==='header').map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
+        const headers=[...authHeaders,...params.filter(p=>p.in==='header' && p.required).map(p=>p.name+': '+(p.example??p.schema?.example??'<'+(p.schema?.format??p.schema?.type??'value')+'>'))];
         const content=Object.entries(op.requestBody?.content??{})[0];
         if(content)headers.push('Content-Type: '+content[0]);
         const example=content?.[1]?.example??content?.[1]?.schema?.example??content?.[1]?.schema?.examples?.[0]??Object.values(content?.[1]?.examples??{})[0]?.value;

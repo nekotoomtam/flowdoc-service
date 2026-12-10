@@ -71,7 +71,11 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 
 ## คลังโครง EzySuite
 
-ส่ง Workspace API Key ใน `Authorization: Bearer <key>` พร้อม UUID ของแท็กของกุญแจใน `X-FlowDoc-Tag` หากระบุ `workspaceId` ต้องตรงกับพื้นที่ที่ออกกุญแจ
+ส่ง **กุญแจ API ของพื้นที่ทำงาน (Workspace API Key)** ใน `Authorization: Bearer <API_KEY>` ทุกคำขอ Service ใช้กุญแจระบุพื้นที่ทำงานและขอบเขตสิทธิ์
+
+กุญแจแบบเดิมต้องส่ง **รหัสแท็กสิทธิ์ API (API Permission Tag ID)** ที่ได้รับอนุญาตเป็น UUID ใน `X-FlowDoc-Tag` สำหรับกุญแจ API ของพื้นที่ทำงาน ระบบใช้รหัสที่ผูกกับกุญแจโดยอัตโนมัติ หากส่ง `X-FlowDoc-Tag` มาด้วย ระบบจะตรวจว่าตรงกับรหัสที่ผูกไว้
+
+ใช้ `GET /flowdoc/v1/context?workspaceId=<WORKSPACE_UUID>` เมื่อตั้งค่าการเชื่อมต่อเพื่อยืนยันพื้นที่ทำงานที่คาดไว้ เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
 
 - `GET /flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts`
   นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ โครงที่ยังไม่จัดหมวดคืน `categoryId: null`

@@ -17,7 +17,7 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
  const tag='a2232575-84a4-43a6-8b1f-e354f410981f';
  vi.mocked(loadTemplate).mockResolvedValue({ok:true,value:{template:template.value,versionId:'version-one'},warnings:[]});
  const query=vi.fn(async sql=>{
-  if(sql.includes('WITH key_context'))return {rows:[{company:'test-company',workspace_id:workspace,tag_id:tag,render_allowed:true}]};
+  if(sql.includes('WITH key_context'))return {rows:[{company:'test-company',workspace_id:workspace,tag_id:tag,managed_key_id:workspace,render_allowed:true}]};
   if(sql.includes('FROM template_versions v LEFT JOIN document_baselines'))return {rows:[{version:1,pinned:true}]};
   if(sql.includes('SELECT tpl_doc_key AS doc_key'))return {rows:[{doc_key:definition.docKey}]};
   if(sql.includes("to_regclass('font_reference_sets')"))return {rows:[{present:null}]};
@@ -45,7 +45,7 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
  try{
   await app.register(registerEzySuiteApi,{pool,pdf:{render,preflight},offlineExport:true});
   const request={method:'POST',url:'/flowdoc/v1/templates/'+definition.templateId+'/render',
-   headers:{authorization:'Bearer '+'local-test-credential'.repeat(2),'x-flowdoc-tag':tag},payload:{data,sections}};
+   headers:{authorization:'Bearer '+'local-test-credential'.repeat(2)},payload:{data,sections}};
   const output=await app.inject(request);
   expect(output.statusCode,output.statusCode===200?undefined:output.payload).toBe(200);
   expect(output.headers).toMatchObject({
@@ -92,7 +92,16 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
 
   const spec=await app.inject('/flowdoc/v1/docs/json');
   expect(spec.statusCode).toBe(200);
-  const contract=spec.json().paths['/flowdoc/v1/templates/{templateId}/render'].post.responses['200'];
+  const document=spec.json();
+  const operations=Object.values(document.paths).flatMap(path=>Object.values(path));
+  expect(operations).toHaveLength(7);
+  for(const operation of operations){
+   expect(operation.security).toEqual([{serviceToken:[]}]);
+   expect(operation.parameters.find(p=>p.name==='x-flowdoc-tag')).toMatchObject({
+    in:'header',required:false,schema:{type:'string',format:'uuid'}
+   });
+  }
+  const contract=document.paths['/flowdoc/v1/templates/{templateId}/render'].post.responses['200'];
   expect(contract.content['application/pdf'].schema).toEqual({type:'string',format:'binary'});
   expect(contract.headers).toMatchObject({
    'X-FlowDoc-Version':{schema:{type:'integer'}},

@@ -24,20 +24,22 @@ function errorResponse(description: string, code: string) {
 
 const contextSchema = {
   operationId: 'getIntegrationContext',
-  'x-overview': 'ใช้ตอนตั้งค่าการเชื่อมต่อ เพื่อยืนยันว่ากุญแจกับแท็กที่เลือกใช้ร่วมกันได้ ก่อนเริ่มค้นหาโครง',
+  'x-overview': 'ใช้ตรวจสอบกุญแจและพื้นที่ทำงานเมื่อกำหนดค่าการเชื่อมต่อ',
   tags: ['สิทธิ์การเชื่อมต่อ'],
-  summary: 'ตรวจสิทธิ์ใช้แท็กของบริษัท',
-  description: 'ตรวจว่ากุญแจบริษัทใช้แท็กนี้ได้ ณ เวลาที่เรียก การทำงานกับโครงเอกสารต้องตรวจสิทธิ์รายโครงอีกครั้ง',
-  querystring: {type:'object', properties:{workspaceId:{type:'string',format:'uuid',description:'Company workspace identifier. When supplied it must match the workspace of the key.'}}},
+  summary: 'ตรวจสอบการเชื่อมต่อ API',
+  description: 'ตรวจสอบกุญแจ API และคืนข้อมูลพื้นที่ทำงานของการเชื่อมต่อ การเรียกใช้โครงเอกสารแต่ละรายการมีการตรวจสิทธิ์เพิ่มเติม',
+  querystring: {type:'object', properties:{workspaceId:{type:'string',format:'uuid',description:'รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API'}}},
   security: [{serviceToken: []}],
-  headers: {type: 'object', required: ['x-flowdoc-tag'],
-    properties: {'x-flowdoc-tag': {type: 'string', format: 'uuid', description: 'UUID ของแท็กที่มอบให้กุญแจนี้'}}},
+  headers: {type: 'object',
+    properties: {'x-flowdoc-tag': {type: 'string', format: 'uuid',
+      description: 'รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ'}}},
   response: {
-    200: {description: 'กุญแจใช้แท็กนี้ได้', type: 'object', additionalProperties: false,
-      required: ['company', 'workspaceId', 'tagId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'}, tagId: {type: 'string', format: 'uuid'}}},
-    400: errorResponse('ต้องส่ง UUID ของแท็กหนึ่งรายการ', 'INVALID_TAG_HEADER'),
-    401: errorResponse('ไม่พบกุญแจที่ใช้ยืนยันระบบลูกค้า', 'INVALID_CREDENTIAL'),
-    403: errorResponse('กุญแจนี้ใช้แท็กที่ระบุไม่ได้', 'TAG_NOT_ALLOWED')
+    200: {description: 'ยืนยันการเชื่อมต่อสำเร็จ', type: 'object', additionalProperties: false,
+      required: ['company', 'workspaceId', 'tagId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'},
+        tagId: {type: 'string', format: 'uuid', description: 'รหัสแท็กสิทธิ์ API ที่ใช้ในการตรวจสอบการเชื่อมต่อ'}}},
+    400: errorResponse('รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม', 'INVALID_TAG_HEADER'),
+    401: errorResponse('กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน', 'INVALID_CREDENTIAL'),
+    403: errorResponse('รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API', 'TAG_NOT_ALLOWED')
   }
 };
 
@@ -46,13 +48,13 @@ const catalogUnavailable=errorResponse('ไม่สามารถอ่าน�
 const listSchema = {
   ...contextSchema,
   operationId: 'listTemplates',
-  'x-overview': 'ใช้ทำหน้าตัวเลือกโครงในระบบของคุณ ผู้ใช้เห็นเฉพาะรายการที่แท็กนี้เห็นได้ แล้วนำ templateId ของใบที่เลือกไปใช้ต่อ',
+  'x-overview': 'ใช้แสดงรายการโครงเอกสารตามสิทธิ์ของการเชื่อมต่อ แล้วนำ templateId ของโครงที่เลือกไปใช้ต่อ',
   tags: ['โครงเอกสาร'],
   summary: 'ดูรายการโครงเอกสาร',
-  description: 'แสดงเฉพาะโครงในคลังบริษัทที่แท็กมีสิทธิ์ดูรายการ ระบุ limit เพื่อค้นหา กรอง และอ่านทีละหน้า เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ส่ง nextCursor เป็น cursor พร้อมตัวกรองเดิมเมื่อโหลดหน้าต่อไป โหมดแบ่งหน้าอ่านข้อมูลปัจจุบัน ให้เริ่มใหม่เมื่อรายการเปลี่ยนหรือ cursor หมดอายุ',
+  description: 'แสดงเฉพาะโครงในคลังที่การเชื่อมต่อมีสิทธิ์ดูรายการ ระบุ limit เพื่อค้นหา กรอง และอ่านทีละหน้า เมื่อเปลี่ยนตัวกรองให้เริ่มหน้าแรก ส่ง nextCursor เป็น cursor พร้อมตัวกรองเดิมเมื่อโหลดหน้าต่อไป โหมดแบ่งหน้าอ่านข้อมูลปัจจุบัน ให้เริ่มใหม่เมื่อรายการเปลี่ยนหรือ cursor หมดอายุ',
   querystring:{...contextSchema.querystring,properties:{...contextSchema.querystring.properties,...catalogQueryProperties}},
   response: {...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable, 200: {
-    description: 'รายการโครงที่แท็กเห็นได้', type: 'object', required: ['items'],
+    description: 'รายการโครงตามขอบเขตสิทธิ์ของการเชื่อมต่อ', type: 'object', required: ['items'],
     example: {items: [{
       templateId:'3918cf27-f39a-4988-94d8-813300214abe',docKey:'invoice-standard',name:'ใบแจ้งหนี้',
       canRead:true,canViewVersions:true,category:{id:'billing',name:'Billing'},
@@ -71,8 +73,8 @@ const listSchema = {
 const summarySchema={
   ...contextSchema,operationId:'summarizeTemplateCatalog',tags:listSchema.tags,
   summary:'สรุปคลังโครงเอกสาร',
-  'x-overview':'ใช้โหลดตัวเลขการ์ดและหมวดของทั้งคลังที่แท็กมีสิทธิ์ดูรายการ ในคำขอเดียว',
-  description:'ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากทั้งคลังที่แท็กเห็นโดยไม่ใช้คำค้น หมวด หรือสถานะที่กรองใน API รายการ โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown',
+  'x-overview':'ใช้ขอสรุปจำนวนและหมวดของโครงในคลังตามสิทธิ์ของการเชื่อมต่อในคำขอเดียว',
+  description:'ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากขอบเขตสิทธิ์ของการเชื่อมต่อ ตัวกรองของ API รายการไม่มีผลต่อยอดสรุป โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown',
   querystring:{...contextSchema.querystring,required:['include'],
     properties:{...contextSchema.querystring.properties,...summaryQueryProperties}},
   response:{...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
@@ -92,9 +94,9 @@ const detailSchema = {
       required: ['templateId','docKey','name','draftRevision'],
       properties: {templateId: {type:'string'}, docKey: {type:'string'}, name: {type:'string'}, draftRevision: {type:'integer', minimum:0}},
       example: {templateId:'3918cf27-f39a-4988-94d8-813300214abe', docKey:'delivery-note', name:'ใบส่งของ', draftRevision:1}},
-    403: {description:'แท็กใช้กับกุญแจนี้ไม่ได้ หรือเห็นรายการแต่เปิดอ่านใบนี้ไม่ได้', type:'object', required:['code'],
+    403: {description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์อ่านรายละเอียดโครง', type:'object', required:['code'],
       properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_READ_DENIED']}}},
-    404: errorResponse('ไม่พบโครงในขอบเขตของแท็ก', 'TEMPLATE_NOT_FOUND')
+    404: errorResponse('ไม่พบโครงในขอบเขตสิทธิ์ของการเชื่อมต่อ', 'TEMPLATE_NOT_FOUND')
   }
 };
 
@@ -111,7 +113,7 @@ const versionsSchema = {
       properties:{templateId:{type:'string'}, versions:{type:'array',items:{type:'integer',minimum:1}},
         latestPublishedVersion:versionNumber, pinnedVersion:{...versionNumber,description:'รุ่นที่บริษัทปักไว้ หรือ null'}, apiVersion:versionNumber},
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',versions:[2,1],latestPublishedVersion:2,pinnedVersion:1,apiVersion:1}},
-    403:{description:'กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กเห็นโครงแต่ไม่มีสิทธิ์ดูรุ่น',type:'object',required:['code'],
+    403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ดูรุ่นของโครง',type:'object',required:['code'],
       properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_VERSIONS_DENIED']}}}
   }
 };
@@ -131,7 +133,7 @@ const schemaOperation = {
           sectionKey:{type:'string'},data:inputFieldList,header:inputFieldList,footer:inputFieldList}}}},
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',apiVersion:1,
         data:[{key:'customerName',type:'string',required:true}],sections:[{sectionKey:'main',data:[]}]}},
-    403:{description:'กุญแจใช้แท็กนี้ไม่ได้ หรือแท็กไม่มีสิทธิ์ดูรูปแบบข้อมูลของใบนี้',type:'object',required:['code'],
+    403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ดูรูปแบบข้อมูลของโครง',type:'object',required:['code'],
       properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_SCHEMA_DENIED']}}},
     409:errorResponse('โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้', 'NO_PUBLISHED_VERSION')
   }
@@ -150,7 +152,7 @@ const renderSchema={
       'X-FlowDoc-Warning-Codes':{type:'string',maxLength:1024,example:'FORMAT_CONTENT_OMITTED',
         description:'รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส'}},
       content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
-    403:{description:'แท็กใช้กับกุญแจไม่ได้ หรือไม่มีสิทธิ์ออกเอกสารใบนี้',type:'object',required:['code'],properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_RENDER_DENIED']}}},
+    403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง',type:'object',required:['code'],properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_RENDER_DENIED']}}},
     409:errorResponse('ยังไม่มีรุ่นเผยแพร่','NO_PUBLISHED_VERSION'),
     422:{description:'ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด',type:'object',required:['code'],properties:{code:{type:'string',enum:['INVALID_DOCUMENT_DATA','IMAGE_UPLOAD_REQUIRED']}}},
     429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
@@ -212,6 +214,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
       const tags = headers['x-flowdoc-tag'];
       const tag = tags?.length === 1 ? tags[0] : undefined;
       const validTag = tag !== undefined && uuid.test(tag);
+      const managedTagCheck = tags === undefined ? 'TRUE' : 'k.wak_tag_uuid=$2';
 
       const query=new URL(request.url,'http://localhost').searchParams;
       const paged=operation==='list'&&usesPagedCatalog(query);
@@ -228,7 +231,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           WHERE k.ek_digest=$1
           UNION ALL
           SELECT w.ws_legacy_workspace_key,k.wak_workspace_id,
-            CASE WHEN k.wak_tag_uuid=$2 THEN k.wak_tag_uuid END,k.wak_id
+            CASE WHEN ${managedTagCheck} THEN k.wak_tag_uuid END,k.wak_id
           FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
           WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL
         )
@@ -245,7 +248,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
         if (!context) return fail(401,'INVALID_CREDENTIAL');
         const requestedWorkspace=(request.query as {workspaceId?:string}).workspaceId;
         if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'TAG_NOT_ALLOWED');
-        if (!validTag) return fail(400,'INVALID_TAG_HEADER');
+        if (!validTag && (tags !== undefined || context.managed_key_id === null)) return fail(400,'INVALID_TAG_HEADER');
         if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
         const catalogScope={company:context.company,workspace:context.workspace_id,tag:context.tag_id,credentialDigest:digest,managedKeyId:context.managed_key_id};
         if(operation==='summary'||paged){

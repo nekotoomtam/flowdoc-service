@@ -12,7 +12,7 @@ export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: 
       info: {title: 'FlowDoc API', version: '0.1.0-trial',
         description: 'คู่มือ API สำหรับเรียกจากระบบหลังบ้านขององค์กร ในชุดทดลอง'},
       components: {securitySchemes: {serviceToken: {type: 'http', scheme: 'bearer',
-        description: 'กุญแจของระบบลูกค้า ส่งผ่าน Authorization header'}}}
+        description: 'กุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ส่งผ่าน Authorization ในรูปแบบ Bearer <API_KEY> กุญแจแบบเดิมต้องส่ง X-FlowDoc-Tag เพิ่ม'}}}
     }
   });
   if (options.offlineExport) await app.register(swaggerUi, {
