@@ -10,7 +10,7 @@
       "serviceToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "กุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ส่งผ่าน Authorization ในรูปแบบ Bearer <API_KEY> กุญแจแบบเดิมต้องส่ง X-FlowDoc-Tag เพิ่ม"
+        "description": "กุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ส่งผ่าน Authorization ในรูปแบบ Bearer <API_KEY>"
       }
     },
     "schemas": {}
@@ -34,16 +34,6 @@
             "name": "workspaceId",
             "required": false,
             "description": "รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -64,7 +54,7 @@
                   "required": [
                     "company",
                     "workspaceId",
-                    "tagId"
+                    "keyId"
                   ],
                   "properties": {
                     "workspaceId": {
@@ -74,33 +64,10 @@
                     "company": {
                       "type": "string"
                     },
-                    "tagId": {
+                    "keyId": {
                       "type": "string",
                       "format": "uuid",
-                      "description": "รหัสแท็กสิทธิ์ API ที่ใช้ในการตรวจสอบการเชื่อมต่อ"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_TAG_HEADER"
-                      ]
+                      "description": "รหัสรายการกุญแจ API ของการเชื่อมต่อ"
                     }
                   }
                 }
@@ -131,11 +98,11 @@
             }
           },
           "403": {
-            "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -145,7 +112,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED"
+                        "WORKSPACE_MISMATCH"
                       ]
                     }
                   }
@@ -243,16 +210,6 @@
             "name": "cursor",
             "required": false,
             "description": "ค่าจาก nextCursor ส่งพร้อมตัวกรองและ limit เดิม"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -369,11 +326,11 @@
             }
           },
           "400": {
-            "description": "พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง",
+            "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง",
+                  "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
                   "type": "object",
                   "required": [
                     "code"
@@ -384,8 +341,7 @@
                       "type": "string",
                       "enum": [
                         "INVALID_QUERY",
-                        "INVALID_CURSOR",
-                        "INVALID_TAG_HEADER"
+                        "INVALID_CURSOR"
                       ]
                     },
                     "fields": {
@@ -423,11 +379,11 @@
             }
           },
           "403": {
-            "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -437,7 +393,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED"
+                        "WORKSPACE_MISMATCH"
                       ]
                     }
                   }
@@ -489,16 +445,6 @@
             "name": "workspaceId",
             "required": false,
             "description": "รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -555,11 +501,11 @@
             }
           },
           "400": {
-            "description": "พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง",
+            "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง",
+                  "description": "พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง",
                   "type": "object",
                   "required": [
                     "code"
@@ -570,8 +516,7 @@
                       "type": "string",
                       "enum": [
                         "INVALID_QUERY",
-                        "INVALID_CURSOR",
-                        "INVALID_TAG_HEADER"
+                        "INVALID_CURSOR"
                       ]
                     },
                     "fields": {
@@ -609,11 +554,11 @@
             }
           },
           "403": {
-            "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API",
+                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -623,7 +568,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED"
+                        "WORKSPACE_MISMATCH"
                       ]
                     }
                   }
@@ -684,16 +629,6 @@
             "name": "templateId",
             "required": true,
             "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -741,29 +676,6 @@
               }
             }
           },
-          "400": {
-            "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_TAG_HEADER"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
             "content": {
@@ -801,7 +713,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED",
+                        "WORKSPACE_MISMATCH",
                         "TEMPLATE_READ_DENIED"
                       ]
                     }
@@ -863,16 +775,6 @@
             "name": "templateId",
             "required": true,
             "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -938,29 +840,6 @@
               }
             }
           },
-          "400": {
-            "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_TAG_HEADER"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
             "content": {
@@ -998,7 +877,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED",
+                        "WORKSPACE_MISMATCH",
                         "TEMPLATE_VERSIONS_DENIED"
                       ]
                     }
@@ -1060,16 +939,6 @@
             "name": "templateId",
             "required": true,
             "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -1164,29 +1033,6 @@
               }
             }
           },
-          "400": {
-            "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_TAG_HEADER"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
             "content": {
@@ -1224,7 +1070,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED",
+                        "WORKSPACE_MISMATCH",
                         "TEMPLATE_SCHEMA_DENIED"
                       ]
                     }
@@ -1337,16 +1183,6 @@
             "name": "templateId",
             "required": true,
             "description": "รหัสจาก items[].templateId ของ API ดูรายการโครงเอกสาร"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "header",
-            "name": "x-flowdoc-tag",
-            "required": false,
-            "description": "รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ"
           }
         ],
         "security": [
@@ -1391,29 +1227,6 @@
               }
             }
           },
-          "400": {
-            "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม",
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "code"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "INVALID_TAG_HEADER"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน",
             "content": {
@@ -1438,11 +1251,11 @@
             }
           },
           "403": {
-            "description": "ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
+            "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
+                  "description": "พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง",
                   "type": "object",
                   "required": [
                     "code"
@@ -1451,7 +1264,7 @@
                     "code": {
                       "type": "string",
                       "enum": [
-                        "TAG_NOT_ALLOWED",
+                        "WORKSPACE_MISMATCH",
                         "TEMPLATE_RENDER_DENIED"
                       ]
                     }

@@ -14,25 +14,39 @@ const digest = key => createHash('sha256').update(key).digest('hex');
 const root = '/flowdoc/v1';
 const summaryPath = root+'/template-catalog/summary';
 const listPath = root+'/templates';
+
+async function grant(workspace,name,ids,actions){
+  const token='fwk_'+randomBytes(32).toString('base64url');
+  const {rows:[key]}=await pool.query(
+    `INSERT INTO workspace_api_keys(wak_workspace_id,wak_name,wak_digest,wak_key_prefix)
+     VALUES ($1,$2,$3,$4) RETURNING wak_id AS id`,[workspace,name,digest(token),token.slice(0,12)]);
+  await pool.query(
+    `INSERT INTO workspace_api_key_grants(wakg_key_id,wakg_template_id,wakg_action)
+     SELECT $1,doc.id,permission.action
+     FROM unnest($2::text[]) AS doc(id) CROSS JOIN unnest($3::text[]) AS permission(action)`,[key.id,ids,actions]);
+  return {id:key.id,headers:{authorization:'Bearer '+token}};
+}
+
+async function revoke(key){
+  await pool.query('UPDATE workspace_api_keys SET wak_revoked_at=now() WHERE wak_id=$1',[key.id]);
+}
+
 try {
   const {rows:[database]} = await pool.query('SELECT current_database() AS name');
   assert.match(database.name,/^permission_catalog_api_[0-9]+$/);
   assert.equal((await migrate(pool)).ok,true);
-  const key = randomBytes(32).toString('base64url');
   const {rows:[fixture]} = await pool.query(`
-    SELECT p.pt_public_id AS tag, p.pt_workspace_id AS workspace, d.sad_template_id AS id
+    SELECT p.pt_workspace_id AS workspace, d.sad_template_id AS id
     FROM perm_tags p
     JOIN scope_bindings s ON (s.sb_company,s.sb_issuer,s.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
     JOIN scope_allowed_docs d ON (d.sad_company,d.sad_id)=(s.sb_company,s.sb_scope_id)
     WHERE p.pt_provider='A' AND s.sb_action='render' AND p.pt_tag LIKE 'API%'
     LIMIT 1`);
   assert(fixture,'Expected a copy of the A company permission trial');
-  await pool.query("INSERT INTO ezysuite_keys(ek_digest,ek_company) VALUES ($1,'A')",[digest(key)]);
-  await pool.query("INSERT INTO ezysuite_key_tags(ekt_company,ekt_digest,ekt_tag_id) VALUES ('A',$1,$2)",[digest(key),fixture.tag]);
+  const initialKey=await grant(fixture.workspace,'Catalog initial fixture',[fixture.id],['list','versions','render']);
   registerEzySuiteContext(app,pool);
   const origin=await app.listen({host:'127.0.0.1',port:0});
-  const headers={authorization:'Bearer '+key,'x-flowdoc-tag':fixture.tag};
-  async function get(url,status=200,head=headers){
+  async function get(url,status=200,head=initialKey.headers){
     const result=await fetch(origin+url,{headers:head});
     assert.equal(result.status,status,url+' → '+result.status);
     return result.json();
@@ -50,10 +64,10 @@ try {
   assert.deepEqual(await get(listPath+'?limit=1&q=nonexistent-'+randomUUID()),{items:[],nextCursor:null});
   assert.equal((await get(listPath+'?limit=0',400)).code,'INVALID_QUERY');
   assert.equal((await get(listPath+'?limit=1&status=bogus',400)).code,'INVALID_QUERY');
-  assert.equal((await get(summaryPath+'?workspaceId='+randomUUID(),403)).code,'TAG_NOT_ALLOWED');
-  await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(key)]);
-  assert.equal((await get(summaryPath,403)).code,'TAG_NOT_ALLOWED');
-  console.log('Catalog Summary, filters, pagination contract and revoked tag passed.');
+  assert.equal((await get(summaryPath+'?workspaceId='+randomUUID(),403)).code,'WORKSPACE_MISMATCH');
+  await revoke(initialKey);
+  assert.equal((await get(summaryPath,401)).code,'INVALID_CREDENTIAL');
+  console.log('Catalog Summary, filters, pagination contract and revoked key passed.');
 
   const runId=randomUUID().slice(0,8);
   const source=JSON.parse(await readFile('examples/area-template.json','utf8'));
@@ -92,40 +106,26 @@ try {
 
   const syntheticIds=[draft,published,changed,blocked].map(r=>r.templateId);
   await pool.query("UPDATE templates SET tpl_updated_at='2026-11-29T00:00:00.123456Z' WHERE tpl_id=ANY($1::text[])",[syntheticIds]);
-  async function grant(company,ids,actions){
-    const label='catalog-check-'+runId+'-'+randomUUID().slice(0,8);
-    const {rows:[tag]}=await pool.query('INSERT INTO perm_tags(pt_provider,pt_tag) VALUES ($1,$2) RETURNING pt_public_id AS id',[company,label]);
-    const {rows:[scope]}=await pool.query('INSERT INTO scope_sets(ss_company,ss_all_docs) VALUES ($1,false) RETURNING ss_id AS id',[company]);
-    for(const id of ids)await pool.query('INSERT INTO scope_documents(sd_scope_id,sd_company,sd_template_id) VALUES ($1,$2,$3)',[scope.id,company,id]);
-    for(const action of actions){
-      await pool.query(`INSERT INTO perm_tag_actions(pta_provider,pta_tag,pta_action)
-        SELECT $1,$2,sa_legacy_action FROM scope_actions WHERE sa_action=$3 ON CONFLICT DO NOTHING`,[company,label,action]);
-      await pool.query('INSERT INTO scope_bindings(sb_company,sb_issuer,sb_tag,sb_action,sb_scope_id) VALUES ($1,$1,$2,$3,$4)',[company,label,action,scope.id]);
-    }
-    const token=randomBytes(32).toString('base64url');
-    await pool.query('INSERT INTO ezysuite_keys(ek_digest,ek_company) VALUES ($1,$2)',[digest(token),company]);
-    await pool.query('INSERT INTO ezysuite_key_tags(ekt_company,ekt_digest,ekt_tag_id) VALUES ($1,$2,$3)',[company,digest(token),tag.id]);
-    return {token,scope:scope.id,headers:{authorization:'Bearer '+token,'x-flowdoc-tag':tag.id}};
-  }
-
-  const full=await grant('A',syntheticIds,['list','read','versions','render']);
-  const listOnly=await grant('A',syntheticIds,['list']);
-  const renderOnly=await grant('A',[published.templateId],['render']);
+  // Seed grants directly in the trial for the unpublished-template count regression.
+  const full=await grant(fixture.workspace,'Catalog full fixture',syntheticIds,['list','read','versions','render']);
+  const listOnly=await grant(fixture.workspace,'Catalog list fixture',syntheticIds,['list']);
+  const renderOnly=await grant(fixture.workspace,'Catalog render fixture',[published.templateId],['render']);
   await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
-  const other=await grant('B',[],['list']);
-  const foreign=(await get(root+'/context',200,other.headers)).workspaceId;
+  const {rows:[{id:foreign}]}=await pool.query("SELECT ws_id AS id FROM workspaces WHERE ws_legacy_workspace_key='B'");
+  const other=await grant(foreign,'Catalog empty fixture',[],['list']);
+  assert.equal((await get(root+'/context',200,other.headers)).workspaceId,foreign);
   assert.notEqual(foreign,fixture.workspace);
   const empty={total:0,published:0,unpublished:0,withRenderAccess:0};
   assert.deepEqual(await get(summaryPath,200,other.headers),empty);
   assert.deepEqual(await get(summaryPath,200,renderOnly.headers),empty);
   assert.deepEqual(await get(listPath+'?limit=3',200,other.headers),{items:[],nextCursor:null});
-  assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'TAG_NOT_ALLOWED');
+  assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'WORKSPACE_MISMATCH');
 
   const fullSummary=async()=>get(summaryPath,200,full.headers);
   const initial=await fullSummary();
   assert.deepEqual(initial,{total:4,published:3,unpublished:1,withRenderAccess:3});
   assert.deepEqual(await get(summaryPath,200,listOnly.headers),{...initial,withRenderAccess:0});
-  assert.equal((await get(summaryPath+'?workspaceId='+fixture.workspace+'&workspaceId='+fixture.workspace,403,full.headers)).code,'TAG_NOT_ALLOWED');
+  assert.equal((await get(summaryPath+'?workspaceId='+fixture.workspace+'&workspaceId='+fixture.workspace,403,full.headers)).code,'WORKSPACE_MISMATCH');
 
   const typePage=await get(listPath+'?q=Catalog%20QA&categoryId='+billing+'&status=published&limit=25',200,full.headers);
   assert.deepEqual(typePage.items.map(row=>[row.templateId,row.apiVersion]),[[published.templateId,1]]);
@@ -153,14 +153,14 @@ try {
   const base=listPath+'?limit=1';
   const beforeRevoke=await get(base,200,full.headers);
   const all=await get(listPath+'?limit=25',200,full.headers);
-  await pool.query('DELETE FROM scope_documents WHERE sd_scope_id=$1 AND sd_template_id=$2',[full.scope,all.items[1].templateId]);
+  await pool.query('DELETE FROM workspace_api_key_grants WHERE wakg_key_id=$1 AND wakg_template_id=$2',[full.id,all.items[1].templateId]);
   const remaining=await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),200,full.headers);
   assert.equal(remaining.items[0].templateId,all.items[2].templateId);
   const removedDraft=all.items[1].templateId===draft.templateId;
   const publishedRemaining=removedDraft?3:2;
   assert.deepEqual(await fullSummary(),{total:3,published:publishedRemaining,unpublished:3-publishedRemaining,withRenderAccess:publishedRemaining});
-  await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(full.token)]);
-  assert.equal((await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),403,full.headers)).code,'TAG_NOT_ALLOWED');
+  await revoke(full);
+  assert.equal((await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),401,full.headers)).code,'INVALID_CREDENTIAL');
   console.log('Two workspaces, summary aggregation, draft-publish provenance, list-only visibility, tied pagination and revocation passed.');
 } finally {
   await app.close();

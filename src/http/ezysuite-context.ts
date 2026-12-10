@@ -15,8 +15,6 @@ import {withRequestSignal} from './request-signal.js';
 import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,apiScopeRows,listCatalog,readCatalogFilters,
   summarizeCatalog,summaryResponse,usesPagedCatalog,validateSummaryQuery} from './ezysuite-catalog.js';
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function errorResponse(description: string, code: string) {
   return {description, type: 'object', additionalProperties: false, required: ['code'],
     properties: {code: {type: 'string', enum: [code]}}};
@@ -30,16 +28,12 @@ const contextSchema = {
   description: 'ตรวจสอบกุญแจ API และคืนข้อมูลพื้นที่ทำงานของการเชื่อมต่อ การเรียกใช้โครงเอกสารแต่ละรายการมีการตรวจสิทธิ์เพิ่มเติม',
   querystring: {type:'object', properties:{workspaceId:{type:'string',format:'uuid',description:'รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API'}}},
   security: [{serviceToken: []}],
-  headers: {type: 'object',
-    properties: {'x-flowdoc-tag': {type: 'string', format: 'uuid',
-      description: 'รหัสแท็กสิทธิ์ API (API Permission Tag ID) บังคับสำหรับกุญแจแบบเดิม หากส่งพร้อมกุญแจ API ของพื้นที่ทำงาน ค่าต้องตรงกับรหัสที่ผูกไว้กับกุญแจ'}}},
   response: {
     200: {description: 'ยืนยันการเชื่อมต่อสำเร็จ', type: 'object', additionalProperties: false,
-      required: ['company', 'workspaceId', 'tagId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'},
-        tagId: {type: 'string', format: 'uuid', description: 'รหัสแท็กสิทธิ์ API ที่ใช้ในการตรวจสอบการเชื่อมต่อ'}}},
-    400: errorResponse('รหัสแท็กสิทธิ์ API ต้องเป็น UUID หนึ่งค่าเมื่อส่งมา และต้องระบุสำหรับกุญแจแบบเดิม', 'INVALID_TAG_HEADER'),
+      required: ['company', 'workspaceId', 'keyId'], properties: {workspaceId:{type:'string',format:'uuid'}, company: {type: 'string'},
+        keyId: {type: 'string', format: 'uuid', description: 'รหัสรายการกุญแจ API ของการเชื่อมต่อ'}}},
     401: errorResponse('กุญแจ API ไม่ถูกต้องหรือถูกเพิกถอน', 'INVALID_CREDENTIAL'),
-    403: errorResponse('รหัสแท็กสิทธิ์ API หรือพื้นที่ทำงานไม่ตรงกับกุญแจ API', 'TAG_NOT_ALLOWED')
+    403: errorResponse('พื้นที่ทำงานไม่ตรงกับกุญแจ API', 'WORKSPACE_MISMATCH')
   }
 };
 
@@ -93,7 +87,7 @@ const detailSchema = {
       properties: {templateId: {type:'string'}, docKey: {type:'string'}, name: {type:'string'}, draftRevision: {type:'integer', minimum:0}},
       example: {templateId:'3918cf27-f39a-4988-94d8-813300214abe', docKey:'delivery-note', name:'ใบส่งของ', draftRevision:1}},
     403: {description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์อ่านรายละเอียดโครง', type:'object', required:['code'],
-      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_READ_DENIED']}}},
+      properties:{code:{type:'string',enum:['WORKSPACE_MISMATCH','TEMPLATE_READ_DENIED']}}},
     404: errorResponse('ไม่พบโครงในขอบเขตสิทธิ์ของการเชื่อมต่อ', 'TEMPLATE_NOT_FOUND')
   }
 };
@@ -112,7 +106,7 @@ const versionsSchema = {
         latestPublishedVersion:versionNumber, pinnedVersion:{...versionNumber,description:'รุ่นที่บริษัทปักไว้ หรือ null'}, apiVersion:versionNumber},
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',versions:[2,1],latestPublishedVersion:2,pinnedVersion:1,apiVersion:1}},
     403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ดูรุ่นของโครง',type:'object',required:['code'],
-      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_VERSIONS_DENIED']}}}
+      properties:{code:{type:'string',enum:['WORKSPACE_MISMATCH','TEMPLATE_VERSIONS_DENIED']}}}
   }
 };
 
@@ -132,7 +126,7 @@ const schemaOperation = {
       example:{templateId:'3918cf27-f39a-4988-94d8-813300214abe',apiVersion:1,
         data:[{key:'customerName',type:'string',required:true}],sections:[{sectionKey:'main',data:[]}]}},
     403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ดูรูปแบบข้อมูลของโครง',type:'object',required:['code'],
-      properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_SCHEMA_DENIED']}}},
+      properties:{code:{type:'string',enum:['WORKSPACE_MISMATCH','TEMPLATE_SCHEMA_DENIED']}}},
     409:errorResponse('โครงที่อนุญาตยังไม่มีรุ่นเผยแพร่ให้ใช้', 'NO_PUBLISHED_VERSION')
   }
 };
@@ -150,7 +144,7 @@ const renderSchema={
       'X-FlowDoc-Warning-Codes':{type:'string',maxLength:1024,example:'FORMAT_CONTENT_OMITTED',
         description:'รหัสคำเตือนแบบไม่ซ้ำ คั่นด้วยจุลภาค แสดงเมื่อมีคำเตือน เช่น FORMAT_CONTENT_OMITTED หมายถึงมีเนื้อหาที่จัดลงไฟล์ไม่ได้ และ OTHER_WARNING หมายถึงยังมีคำเตือนที่ไม่ได้แจกแจงรหัส'}},
       content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
-    403:{description:'ข้อมูลการเชื่อมต่อไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง',type:'object',required:['code'],properties:{code:{type:'string',enum:['TAG_NOT_ALLOWED','TEMPLATE_RENDER_DENIED']}}},
+    403:{description:'พื้นที่ทำงานไม่ตรงกับกุญแจ API หรือขาดสิทธิ์ออกเอกสารจากโครง',type:'object',required:['code'],properties:{code:{type:'string',enum:['WORKSPACE_MISMATCH','TEMPLATE_RENDER_DENIED']}}},
     409:errorResponse('ยังไม่มีรุ่นเผยแพร่','NO_PUBLISHED_VERSION'),
     422:{description:'ข้อมูลไม่ตรงกับโครง หรือมีภาพที่ต้องอัปโหลด',type:'object',required:['code'],properties:{code:{type:'string',enum:['INVALID_DOCUMENT_DATA','IMAGE_UPLOAD_REQUIRED']}}},
     429:errorResponse('กำลังออกเอกสารเต็มจำนวนที่รองรับ','RENDER_BUSY'),503:errorResponse('ไม่สามารถสร้าง PDF ได้','RENDER_UNAVAILABLE')}
@@ -169,13 +163,13 @@ function pdfWarningCodes(warnings:readonly {code:string}[]):string {
   return [...codes].sort().join(',');
 }
 
-const scopedDocuments = `FROM (${apiScopeRows('k.company','k.tag_id','k.workspace_id','k.managed_key_id')}) granted
+const scopedDocuments = `FROM (${apiScopeRows('k.company','k.workspace_id','k.key_id')}) granted
   JOIN templates t ON t.tpl_id=granted.id`;
 
 // The grant and its current per-document bindings must be read in the same snapshot.
 const listProjection = `, ARRAY(
   SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
-    'canRead',bool_or(granted.action IN ('read','edit')), 'canViewVersions',bool_or(granted.action='versions'))
+    'canRead',bool_or(granted.action='read'), 'canViewVersions',bool_or(granted.action='versions'))
   ${scopedDocuments}
   GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name HAVING bool_or(granted.action='list')
   ORDER BY t.tpl_name,t.tpl_id
@@ -184,18 +178,18 @@ const listProjection = `, ARRAY(
 const detailProjection = `, (
   SELECT json_build_object('templateId',t.tpl_id,'docKey',t.tpl_doc_key,'name',t.tpl_name,
     'draftRevision',COALESCE((SELECT tc_revision FROM template_current WHERE tc_template_id=t.tpl_id),0),
-    'readable',bool_or(granted.action IN ('read','edit')))
+    'readable',bool_or(granted.action='read'))
   ${scopedDocuments}
-    WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit')
+    WHERE t.tpl_id=$2 AND granted.action IN ('list','read')
   GROUP BY t.tpl_id,t.tpl_doc_key,t.tpl_name
 ) AS detail`;
 
 const versionsProjection = `, (SELECT bool_or(granted.action='versions')
-  ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions')
+  ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions')
 ) AS versions_allowed`;
 
 const schemaProjection = `, (SELECT bool_or(granted.action='schema')
-  ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions','schema')
+  ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema')
 ) AS schema_allowed`;
 
 export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:DocumentJobRenderer|PublishedPdfDependencies) {
@@ -209,32 +203,22 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
       const token = auth?.length === 1 && /^Bearer ([A-Za-z0-9_-]{32,200})$/i.exec(auth[0] ?? '');
       if (!token) return reply.code(401).send({code: 'INVALID_CREDENTIAL'});
       const digest = createHash('sha256').update(token[1]!).digest('hex');
-      const tags = headers['x-flowdoc-tag'];
-      const tag = tags?.length === 1 ? tags[0] : undefined;
-      const validTag = tag !== undefined && uuid.test(tag);
-      const managedTagCheck = tags === undefined ? 'TRUE' : 'k.wak_tag_uuid=$2';
 
       const query=new URL(request.url,'http://localhost').searchParams;
       const paged=operation==='list'&&usesPagedCatalog(query);
       // Resolve the key and its current allowlist in the same database snapshot.
-      const values = [digest, validTag ? tag : null];
+      const values = [digest];
       if (operation !== 'context' && operation !== 'list' && operation !== 'summary') values.push((request.params as {templateId:string}).templateId);
-      const projection = paged?'':{context: '', summary:'', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$3 AND granted.action IN ('list','read','edit','versions','schema','render')) AS render_allowed`}[operation];
-      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; tag_id: string | null; managed_key_id:string|null; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
+      const projection = paged?'':{context: '', summary:'', list: listProjection, detail: detailProjection, versions: versionsProjection, schema:schemaProjection,render:`, (SELECT bool_or(granted.action='render') ${scopedDocuments} WHERE t.tpl_id=$2 AND granted.action IN ('list','read','versions','schema','render')) AS render_allowed`}[operation];
+      const resolve = (db: Pool | PoolClient) => db.query<{company: string; workspace_id:string; display_name:string; key_id:string; render_allowed?: boolean | null; schema_allowed?: boolean | null; versions_allowed?: boolean | null; items?: unknown[]; detail?: {readable:boolean; templateId:string; docKey:string; name:string; draftRevision:number}}>(`
         WITH key_context AS (
-          SELECT k.ek_company AS company,k.ek_workspace_id AS workspace_id,g.ekt_tag_id AS tag_id,NULL::uuid AS managed_key_id
-          FROM ezysuite_keys k
-          LEFT JOIN ezysuite_key_tags g
-            ON g.ekt_company=k.ek_company AND g.ekt_digest=k.ek_digest AND g.ekt_tag_id=$2
-          WHERE k.ek_digest=$1
-          UNION ALL
-          SELECT w.ws_legacy_workspace_key,k.wak_workspace_id,
-            CASE WHEN ${managedTagCheck} THEN k.wak_tag_uuid END,k.wak_id
+          SELECT w.ws_legacy_workspace_key AS company,k.wak_workspace_id AS workspace_id,
+            w.ws_display_name AS display_name,k.wak_id AS key_id
           FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
-          WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL
+          WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL AND w.ws_kind='company'
         )
-        SELECT k.company,k.workspace_id,w.ws_display_name AS display_name,k.tag_id,k.managed_key_id ${projection}
-        FROM key_context k JOIN workspaces w ON w.ws_id=k.workspace_id
+        SELECT k.company,k.workspace_id,k.display_name,k.key_id ${projection}
+        FROM key_context k
       `, values);
       // Keep permissions, published versions and the company's pin in one read snapshot.
       function fail(status:number, code:string) {
@@ -245,10 +229,8 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
         const context = (await resolve(db)).rows[0];
         if (!context) return fail(401,'INVALID_CREDENTIAL');
         const requestedWorkspace=(request.query as {workspaceId?:string}).workspaceId;
-        if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'TAG_NOT_ALLOWED');
-        if (!validTag && (tags !== undefined || context.managed_key_id === null)) return fail(400,'INVALID_TAG_HEADER');
-        if (!context.tag_id) return fail(403,'TAG_NOT_ALLOWED');
-        const catalogScope={company:context.company,workspace:context.workspace_id,tag:context.tag_id,credentialDigest:digest,managedKeyId:context.managed_key_id};
+        if (requestedWorkspace !== undefined && (typeof requestedWorkspace!=='string'||requestedWorkspace.toLowerCase() !== context.workspace_id)) return fail(403,'WORKSPACE_MISMATCH');
+        const catalogScope={company:context.company,workspace:context.workspace_id,keyId:context.key_id};
         if(operation==='summary'||paged){
           const client=db as PoolClient; // Catalog operations use the read transaction below.
           if(operation==='summary'){
@@ -299,7 +281,7 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
           if (!readable) return fail(403,'TEMPLATE_READ_DENIED');
           return document;
         }
-        return operation === 'list' ? {items: context.items} : {company: context.display_name, workspaceId:context.workspace_id, tagId: context.tag_id};
+        return operation === 'list' ? {items: context.items} : {company: context.display_name, workspaceId:context.workspace_id, keyId: context.key_id};
       };
       if(operation==='render'){
         const grant=await transaction(pool,async client=>{

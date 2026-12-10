@@ -14,7 +14,7 @@ const cursorKey=cursorSecret??randomBytes(32);
 
 type CatalogStatus=(typeof statuses)[number];
 type CatalogSort=(typeof sorts)[number];
-type Scope={company:string;workspace:string;tag:string;credentialDigest:string;managedKeyId:string|null};
+type Scope={company:string;workspace:string;keyId:string};
 type CatalogFilters={q:string;categoryId:string;status:CatalogStatus|'';sort:CatalogSort;limit:number};
 type CursorPosition={key:string;id:string;expires:number};
 type CatalogRow={
@@ -23,43 +23,24 @@ type CatalogRow={
 };
 type SummaryCounts={total:number;published:number;unpublished:number;withRenderAccess:number};
 
-const companyScopeJoins=`FROM perm_tags p
-  JOIN scope_bindings b ON (b.sb_company,b.sb_issuer,b.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
-  JOIN scope_actions a ON a.sa_action=b.sb_action
-  JOIN perm_tag_actions granted ON (granted.pta_provider,granted.pta_tag,granted.pta_action)=(p.pt_provider,p.pt_tag,a.sa_legacy_action)
-  JOIN scope_allowed_docs d ON (d.sad_id,d.sad_company)=(b.sb_scope_id,b.sb_company)
-  JOIN perm_owners o ON (o.po_customer,o.po_template_id)=(d.sad_company,d.sad_template_id) AND o.po_trashed_at IS NULL
-  JOIN templates t ON t.tpl_id=o.po_template_id`;
-
-// A workspace-issued tag belongs to one key and is never a member tag.
-export function apiScopeRows(company:string,tag:string,workspace:string,managedKeyId:string){
-  return `SELECT t.tpl_id AS id,b.sb_action AS action
-    ${companyScopeJoins}
-    WHERE ${managedKeyId}::uuid IS NULL AND (p.pt_provider,p.pt_public_id)=(${company},${tag})
-      AND t.tpl_workspace_id=${workspace}
-      AND (NOT o.po_api_regrant_required OR EXISTS (
-        SELECT FROM scope_documents picked
-        WHERE picked.sd_scope_id=b.sb_scope_id AND picked.sd_company=d.sad_company
-          AND picked.sd_template_id=t.tpl_id
-      ))
-    UNION ALL
-    SELECT t.tpl_id,g.wakg_action
+export function apiScopeRows(company:string,workspace:string,keyId:string){
+  return `SELECT t.tpl_id AS id,g.wakg_action AS action
     FROM workspace_api_key_grants g
     JOIN templates t ON t.tpl_id=g.wakg_template_id
     JOIN perm_owners o ON o.po_template_id=t.tpl_id
-    WHERE g.wakg_key_id=${managedKeyId} AND ${tag}::uuid IS NOT NULL
+    WHERE g.wakg_key_id=${keyId}
       AND t.tpl_workspace_id=${workspace} AND o.po_customer=${company} AND o.po_trashed_at IS NULL`;
 }
 
-function visibleTemplates(managedKeyParam:string){
-  return `SELECT id,bool_or(action IN ('read','edit')) AS can_read,
+function visibleTemplates(keyParam:string){
+  return `SELECT id,bool_or(action='read') AS can_read,
       bool_or(action='versions') AS can_view_versions,bool_or(action='render') AS can_render
-    FROM (${apiScopeRows('$1','$2','$3',managedKeyParam)}) granted
+    FROM (${apiScopeRows('$1','$2',keyParam)}) granted
     GROUP BY id HAVING bool_or(action='list')`;
 }
 
 function catalogQuery(){
-  return `WITH visible AS (${visibleTemplates('$11')}), catalog AS (
+  return `WITH visible AS (${visibleTemplates('$10')}), catalog AS (
     SELECT t.tpl_id AS "templateId",t.tpl_doc_key AS "docKey",t.tpl_name AS name,
       v.can_read AS "canRead",v.can_view_versions AS "canViewVersions",
       t.tpl_updated_at AS updated_at,cat.tcc_id AS category_id,cat.tcc_name AS category_name,
@@ -80,7 +61,7 @@ function catalogQuery(){
       WHERE tv_template_id=t.tpl_id ORDER BY tv_version DESC LIMIT 1
     ) latest ON true
     LEFT JOIN document_baselines pin ON pin.db_template_id=t.tpl_id
-      AND pin.db_owner_key=$4 AND pin.db_principal_id='document-api' AND v.can_view_versions
+      AND pin.db_owner_key=$3 AND pin.db_principal_id='document-api' AND v.can_view_versions
   )`;
 }
 
@@ -99,9 +80,9 @@ export const catalogItemProperties={
   apiVersion:{type:'integer',nullable:true,minimum:1,description:'คืนเมื่อการเชื่อมต่อมีสิทธิ์ดูรุ่น'}
 };
 export const catalogErrorResponse={
-  description:'พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง',
+  description:'พารามิเตอร์หรือตัวชี้หน้าถัดไปไม่ถูกต้อง',
   type:'object',required:['code'],additionalProperties:false,
-  properties:{code:{type:'string',enum:['INVALID_QUERY','INVALID_CURSOR','INVALID_TAG_HEADER']},fields:{type:'array',items:{type:'string'}}}
+  properties:{code:{type:'string',enum:['INVALID_QUERY','INVALID_CURSOR']},fields:{type:'array',items:{type:'string'}}}
 };
 export const summaryResponse={
   description:'จำนวนโครงเอกสารตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ',
@@ -147,7 +128,7 @@ export function readCatalogFilters(query:URLSearchParams):{filters:CatalogFilter
 }
 
 function cursorSignature(encoded:string,scope:Scope,filters:CatalogFilters){
-  return createHmac('sha256',cursorKey).update(JSON.stringify([scope.workspace,scope.tag,scope.credentialDigest,filters,encoded])).digest();
+  return createHmac('sha256',cursorKey).update(JSON.stringify([scope.workspace,scope.keyId,filters,encoded])).digest();
 }
 
 function readCursor(cursor:string,scope:Scope,filters:CatalogFilters):CursorPosition|null{
@@ -164,7 +145,7 @@ function readCursor(cursor:string,scope:Scope,filters:CatalogFilters):CursorPosi
 }
 
 export async function summarizeCatalog(db:PoolClient,scope:Scope){
-  const {rows}=await db.query<{counts:SummaryCounts}>(`WITH visible AS (${visibleTemplates('$4')}), publication AS (
+  const {rows}=await db.query<{counts:SummaryCounts}>(`WITH visible AS (${visibleTemplates('$3')}), publication AS (
     SELECT can_render,EXISTS (SELECT FROM template_versions WHERE tv_template_id=visible.id) AS published
     FROM visible
   )
@@ -173,7 +154,7 @@ export async function summarizeCatalog(db:PoolClient,scope:Scope){
     'published',count(*) FILTER (WHERE published),
     'unpublished',count(*) FILTER (WHERE NOT published),
     'withRenderAccess',count(*) FILTER (WHERE published AND can_render)
-  ) AS counts FROM publication`,[scope.company,scope.tag,scope.workspace,scope.managedKeyId]);
+  ) AS counts FROM publication`,[scope.company,scope.workspace,scope.keyId]);
   return rows[0]!.counts;
 }
 
@@ -184,22 +165,22 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
 
   // These SQL fragments are tied to the validated sort enum. Values stay parameters.
   const order=filters.sort==='name:asc'
-    ? {seek:'(name COLLATE "C","templateId" COLLATE "C") > ($8::text COLLATE "C",$9::text COLLATE "C")',
+    ? {seek:'(name COLLATE "C","templateId" COLLATE "C") > ($7::text COLLATE "C",$8::text COLLATE "C")',
        sql:'name COLLATE "C","templateId" COLLATE "C"'}
-    : {seek:'(updated_at,"templateId" COLLATE "C") < ($8::timestamptz,$9::text COLLATE "C")',
+    : {seek:'(updated_at,"templateId" COLLATE "C") < ($7::timestamptz,$8::text COLLATE "C")',
        sql:'updated_at DESC,"templateId" COLLATE "C" DESC'};
   const result=await db.query<CatalogRow>(`${catalogQuery()}
     SELECT "templateId","docKey",name,"canRead","canViewVersions",status,"apiVersion",
       CASE WHEN category_id IS NOT NULL THEN json_build_object('id',category_id,'name',category_name) END AS category,
       to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt"
     FROM catalog
-    WHERE ($5::text='' OR strpos(lower(normalize(name)),lower($5))>0 OR strpos(lower(normalize("docKey")),lower($5))>0)
-      AND ($6::text='' OR COALESCE(category_id,'unassigned')=$6)
-      AND ($7::text='' OR status=$7)
-      AND ($8::text IS NULL OR ${order.seek})
+    WHERE ($4::text='' OR strpos(lower(normalize(name)),lower($4))>0 OR strpos(lower(normalize("docKey")),lower($4))>0)
+      AND ($5::text='' OR COALESCE(category_id,'unassigned')=$5)
+      AND ($6::text='' OR status=$6)
+      AND ($7::text IS NULL OR ${order.seek})
     ORDER BY ${order.sql}
-    LIMIT $10`,[scope.company,scope.tag,scope.workspace,companyConsumer(scope.company).ownerKey,
-    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1,scope.managedKeyId]);
+    LIMIT $9`,[scope.company,scope.workspace,companyConsumer(scope.company).ownerKey,
+    filters.q,filters.categoryId,filters.status,position?.key??null,position?.id??null,filters.limit+1,scope.keyId]);
   const shown=result.rows.slice(0,filters.limit);
   const last=shown.at(-1);
   let nextCursor=null;

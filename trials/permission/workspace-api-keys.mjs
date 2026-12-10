@@ -20,7 +20,7 @@ const documentsQuery=String.raw`
   WHERE t.tpl_workspace_id=$1 AND o.po_customer=$2 AND o.po_trashed_at IS NULL
   ORDER BY t.tpl_name,t.tpl_id`;
 const keysQuery=String.raw`
-  SELECT k.wak_id AS id,k.wak_name AS name,k.wak_tag_uuid AS "tagUuid",k.wak_key_prefix AS "keyPrefix",
+  SELECT k.wak_id AS id,k.wak_name AS name,k.wak_key_prefix AS "keyPrefix",
          k.wak_created_at AS "createdAt",k.wak_revoked_at AS "revokedAt",
          ARRAY(SELECT DISTINCT g.wakg_template_id FROM workspace_api_key_grants g
            WHERE g.wakg_key_id=k.wak_id ORDER BY g.wakg_template_id) AS "templateIds",

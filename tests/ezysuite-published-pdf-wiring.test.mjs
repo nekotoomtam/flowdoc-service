@@ -14,10 +14,10 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
  const definition=template.value.definition;
  const {data,sections}=JSON.parse(await readFile(new URL('../examples/area-document-request.json',import.meta.url),'utf8'));
  const workspace='98f62389-a2c6-40d5-8902-5c9e33ea2eab';
- const tag='a2232575-84a4-43a6-8b1f-e354f410981f';
+ const keyId='a2232575-84a4-43a6-8b1f-e354f410981f';
  vi.mocked(loadTemplate).mockResolvedValue({ok:true,value:{template:template.value,versionId:'version-one'},warnings:[]});
  const query=vi.fn(async sql=>{
-  if(sql.includes('WITH key_context'))return {rows:[{company:'test-company',workspace_id:workspace,tag_id:tag,managed_key_id:workspace,render_allowed:true}]};
+  if(sql.includes('WITH key_context'))return {rows:[{company:'test-company',workspace_id:workspace,key_id:keyId,render_allowed:true}]};
   if(sql.includes('FROM template_versions v LEFT JOIN document_baselines'))return {rows:[{version:1,pinned:true}]};
   if(sql.includes('SELECT tpl_doc_key AS doc_key'))return {rows:[{doc_key:definition.docKey}]};
   if(sql.includes("to_regclass('font_reference_sets')"))return {rows:[{present:null}]};
@@ -97,9 +97,7 @@ it('uses the supplied font gate and PDF renderer when worker isolation is requir
   expect(operations).toHaveLength(7);
   for(const operation of operations){
    expect(operation.security).toEqual([{serviceToken:[]}]);
-   expect(operation.parameters.find(p=>p.name==='x-flowdoc-tag')).toMatchObject({
-    in:'header',required:false,schema:{type:'string',format:'uuid'}
-   });
+   expect(operation.parameters?.find(p=>p.name==='x-flowdoc-tag')).toBeUndefined();
   }
   const contract=document.paths['/flowdoc/v1/templates/{templateId}/render'].post.responses['200'];
   expect(contract.content['application/pdf'].schema).toEqual({type:'string',format:'binary'});

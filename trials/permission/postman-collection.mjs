@@ -26,12 +26,6 @@ export async function postmanCollection(spec) {
       }
       if(['q','categoryId','status','sort','cursor'].includes(query.key))query.disabled=true;
     }
-    for(const header of request?.header??[]) {
-      if(header.key.toLowerCase()==='x-flowdoc-tag') {
-        header.value='{{tagId}}';
-        header.disabled=true;
-      }
-    }
   }
   function flatten(items) {
     return items.flatMap(item=>{

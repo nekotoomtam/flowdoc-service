@@ -77,7 +77,6 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
       const download='<details class="exports"><summary>ส่งออกคู่มือ</summary><a class="link" href="'+escape(urlFor('/guide/postman.json',company))+'">Postman Collection</a> · <a class="link" download="openapi.json" href="'+escape(urlFor('/guide/openapi.json',company))+'">OpenAPI JSON</a></details>';
       body='<section id="intro" data-topic><h1>การเชื่อมต่อ API กับ FlowDoc</h1>'
         +'<p>เก็บกุญแจ API ของพื้นที่ทำงาน (Workspace API Key) ไว้ในระบบหลังบ้าน และส่งใน <code>Authorization: Bearer &lt;API_KEY&gt;</code> ทุกคำขอ</p>'
-        +'<p>กุญแจแบบเดิมต้องส่งรหัสแท็กสิทธิ์ API (API Permission Tag ID) ใน <code>X-FlowDoc-Tag</code> เพิ่ม หากใช้ Postman ให้เปิดใช้งาน header นี้และกำหนดค่า <code>tagId</code></p>'
         +'<h2>ออกเอกสารจากโครงที่รู้รหัสแล้ว</h2><p>เลือกเอกสารและตรวจรุ่นในเว็บ FlowDoc เมื่อมี templateId และข้อมูลของใบนั้น ให้เรียก <a href="#api-renderTemplatePdf">ออก PDF</a> ได้โดยตรง</p>'
         +'<h2>เมื่อระบบของคุณต้องแสดงข้อมูลเพิ่ม</h2><p>ใช้ <a href="#api-listTemplates">รายการโครง</a> สำหรับหน้าที่ให้เลือกเอกสาร หรือ <a href="#api-getTemplateInputSchema">Schema</a> เมื่อต้องอ่านชนิดตัวแปรไปสร้างช่องกรอกเอง หากใช้หน้าของ FlowDoc ผ่าน iframe การแสดงช่องกรอกเป็นหน้าที่ของหน้าที่ฝัง</p>'
         +'<h2>ตรวจสอบการเชื่อมต่อ</h2><p>ใช้ <a href="#api-getIntegrationContext">ตรวจสอบการเชื่อมต่อ API</a> เมื่อกำหนดค่ากุญแจ และ <a href="#api-listTemplateVersions">ดูรุ่น</a> เมื่อผลที่ได้ต่างจากรุ่นที่คาดไว้</p></section>';
