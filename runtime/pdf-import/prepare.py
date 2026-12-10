@@ -180,7 +180,7 @@ def scan_runtime():
     return (read_scan, tesseract, language), None
 
 
-def evidence_for(selected, original_pages, assets, scratch):
+def evidence_for(selected, original_pages, assets, scratch, common=None):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
     poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
@@ -193,17 +193,31 @@ def evidence_for(selected, original_pages, assets, scratch):
         for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
             text = text_observations(page)
             native_page = native[page.page_number - 1]
-            if scan_image_page(page, text, native_page):
+            scan_only = scan_image_page(page, text, native_page)
+            mixed = common is not None and not scan_only and any(
+                (image['x1'] - image['x0']) * (image['bottom'] - image['top']) >= .15 * page.width * page.height
+                for image in page.images
+            )
+            scan = None
+            if scan_only or mixed:
                 runtime = runtime if runtime is not None else scan_runtime()
                 config, unavailable = runtime
                 if unavailable:
-                    unread.append({"originalPage": original, "reason": unavailable})
+                    if scan_only:
+                        unread.append({"originalPage": original, "reason": unavailable})
+                    if common is not None:
+                        common.warnings.append({"pageNumber": original, "reason": unavailable})
                 else:
                     read_scan, tesseract, language = config
                     try:
-                        scans.append(read_scan(native_page, original, scratch, tesseract, language))
+                        scan = read_scan(native_page, original, scratch, tesseract, language)
+                        if scan_only:
+                            scans.append(scan)
                     except (OSError, ValueError, subprocess.SubprocessError):
-                        unread.append({"originalPage": original, "reason": "scan-read-failed"})
+                        if scan_only:
+                            unread.append({"originalPage": original, "reason": "scan-read-failed"})
+                        if common is not None:
+                            common.warnings.append({"pageNumber": original, "reason": "scan-read-failed"})
             with Image.open(raster) as bitmap:
                 rules = writing_rules(page, bitmap, assets)
             result.append({
@@ -219,6 +233,8 @@ def evidence_for(selected, original_pages, assets, scratch):
                 "source_writing_rules": rules,
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
+            if common is not None:
+                common.append_page(page, native_page, result[-1], scan, scan_only, mixed)
     evidence = {"coordinates": "PDF points from the top left", "pages": result}
     if scans or unread:
         from scan_layout import group_scanned_pages
@@ -267,6 +283,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--pages", type=lambda value: [int(page) for page in value.split(",")])
+    parser.add_argument("--evidence-v02", action="store_true")
     args = parser.parse_args()
     if args.source.stat().st_size > MAX_BYTES:
         raise ValueError("Source PDF exceeds the import size limit")
@@ -280,8 +297,16 @@ def main():
             selected = args.output / "selected.pdf"
             pages, count = selected_pdf(args.source.resolve(), args.pages, selected, Path(temp))
             assets = Assets(args.output)
-            evidence = evidence_for(selected, pages, assets, Path(temp))
+            common = None
+            if args.evidence_v02:
+                from evidence_v02 import EvidenceDocument
+                common = EvidenceDocument(hashlib.sha256(args.source.read_bytes()).hexdigest())
+            evidence = evidence_for(selected, pages, assets, Path(temp), common)
+            if common is not None:
+                (args.output / "evidence-v02.json").write_text(json.dumps(common.as_dict(), ensure_ascii=False), encoding="utf8")
         metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values()), "evidence": evidence}
+        if common is not None:
+            metadata["evidenceV02"] = {"version": "0.2", "file": "evidence-v02.json", "warnings": common.warnings}
         (args.output / "prepared.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf8")
     except Exception:
         for staged in args.output.iterdir():

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
 
 const usage = `PDF Import operator tool
-  node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4]
+  node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02]
   node runtime/pdf-import/run.mjs generate WORK_DIR
   node runtime/pdf-import/run.mjs submit WORK_DIR
 
@@ -45,15 +45,25 @@ async function main(){
   }
   if(!path)throw new Error(usage);
   if(command==='prepare'){
-    const [out,pagesFlag,pages]=args;
-    if(!out||(args.length!==1&&(args.length!==3||pagesFlag!=='--pages'||!pages)))throw new Error(usage);
+    const [out,...flags]=args;
+    const options=flags.filter(flag=>flag!=='--evidence-v02');
+    const common=options.length!==flags.length;
+    const [pagesFlag,pages]=options;
+    if(!out||flags.length-options.length>1||(options.length!==0&&(options.length!==2||pagesFlag!=='--pages'||!pages)))throw new Error(usage);
     const file=fileURLToPath(new URL('prepare.py',import.meta.url));
-    const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(path),resolve(out),...(pages?['--pages',pages]:[])],{
+    const result=spawnSync(process.env.PDF_IMPORT_PYTHON??'python',[file,resolve(path),resolve(out),...(pages?['--pages',pages]:[]),...(common?['--evidence-v02']:[])],{
       stdio:'inherit',windowsHide:true,timeout:600_000,
     });
     if(result.error||result.status!==0)throw new Error('PDF preparation failed');
     const metadata=await json(join(out,'prepared.json'));
     const summary={sourcePageCount:metadata.sourcePageCount,selectedPages:metadata.selectedPages,assets:metadata.assets.length};
+    if(common){
+      const evidence=await json(join(out,'evidence-v02.json'));
+      if(evidence.version!=='0.2'||JSON.stringify(evidence.pages.map(page=>page.pageNumber))!==JSON.stringify(metadata.selectedPages)){
+        throw new Error('Invalid preparation evidence');
+      }
+      summary.evidenceV02=metadata.evidenceV02;
+    }
     const scans=metadata.evidence.scanLayouts;
     if(scans)summary.scans={layouts:scans.groups.length,pagesRead:scans.occurrences.length,unreadPages:scans.unreadPages};
     console.log(JSON.stringify(summary));
