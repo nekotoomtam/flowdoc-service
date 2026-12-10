@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import {test} from 'vitest';
+import {projectMeasuredStrokes} from '../runtime/pdf-import/layout-strokes.mjs';
+
+const makeStroke = (id,bboxPt,sourceType = 'pdf_native') => ({id,bboxPt,sourceType,
+  style:{basis:'exact',pattern:'solid',widthPt:0.5,inkRgb:[0,0,0],dashPatternPt:null}});
+const page = (options = {}) => ({widthPt:200,heightPt:250,lines:[],borders:[],...options});
+const nativeTop = yPt => ({nodeId:'section-example~cargo',x1Pt:20,y1Pt:yPt,x2Pt:179.75,y2Pt:yPt,
+  widthPt:0.5,color:'000000',style:'single'});
+const proof = {pageSize:[200,250],tableBoxPt:[20,75,179.75,175],tableNodeId:'cargo',headingNodeId:'heading',
+  anchors:{sourceEndPt:220,topHeadingTextPt:79},strokes:[
+    makeStroke('upper',[20,10,179.75,10]),makeStroke('left',[20,10,20,225]),
+    makeStroke('cargo-top',[19.75,75,180,75]),makeStroke('cargo-bottom',[20,175,179.75,175]),
+    makeStroke('closing',[20,225,179.75,225]),makeStroke('guide',[80,75,80,175],'inferred'),
+  ]};
+
+test('a first-page preview uses exact source endpoints and excludes inferred lines', () => {
+  const result = projectMeasuredStrokes(proof, [page()]);
+  assert.deepEqual(result.strokeProof[0].strokes.map(stroke => [stroke.sourceId, stroke.bboxPt]),
+    proof.strokes.filter(stroke => stroke.sourceType === 'pdf_native').map(stroke => [stroke.id, stroke.bboxPt]));
+  assert.equal(result.pages[0].borders.length, 5);
+  assert.deepEqual(result.warnings, [{code:'stroke-is-not-native-exact',sourceId:'guide'}]);
+});
+
+test('multipage borders retain upper and closing regions, cover overflow and strip the native anchor',() => {
+  const original = [page({borders:[nativeTop(75.7)],lines:[{xPt:30,yPt:204,widthPt:20,heightPt:5}]}),
+    page({borders:[nativeTop(17)],lines:[{xPt:30,yPt:205,widthPt:20,heightPt:6}]}),page({borders:[nativeTop(17)]})];
+  const result = projectMeasuredStrokes(proof,original);
+  assert.deepEqual(result.strokeProof.map(item => item.strokes.map(stroke => stroke.sourceId)),
+    [['upper','left','cargo-top'],['left','cargo-top'],['left','cargo-top','cargo-bottom','closing']]);
+  assert.deepEqual(result.strokeProof.map(item => item.strokes.find(stroke => stroke.sourceId === 'left').bboxPt),
+    [[20,10,20,209],[20,17,20,211],[20,17,20,225]]);
+  assert.deepEqual(result.strokeProof.map(item => item.tableTop.basis),
+    ['source-table-box','native-table-border','native-table-border']);
+  assert.deepEqual(result.strokeProof.map(item => item.tableBottomPt),[209,211,175]);
+  assert.deepEqual(result.pages.map(item => item.borders.length),[3,2,4]);
+  assert.ok(result.strokeProof.every(item => item.strokes.find(stroke => stroke.sourceId === 'cargo-top').replacedNativeTop));
+  assert.deepEqual(result.warnings,[{code:'stroke-is-not-native-exact',sourceId:'guide'}]);
+  assert.deepEqual(original.map(item => item.borders.length),[1,1,1]);
+});
+
+test('raw heading geometry can anchor a continuation and missing evidence does not invent paint',() => {
+  const withoutGuide = {...proof,strokes:proof.strokes.filter(stroke => stroke.id !== 'guide')};
+  const result = projectMeasuredStrokes(withoutGuide,[page(),page({commands:[{nodeId:'section-example~heading',bounds:{yPt:19}}]}),page()]);
+  assert.deepEqual(result.strokeProof[1].tableTop,{yPt:15,basis:'observed-heading'});
+  assert.deepEqual(result.strokeProof[2].strokes.map(stroke => stroke.sourceId),['cargo-bottom','closing']);
+  assert.deepEqual(result.warnings,[{code:'continuation-table-top-unresolved',page:3}]);
+});

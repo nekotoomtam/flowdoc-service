@@ -5,10 +5,12 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
 import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
+import {assembleLayoutDraft} from './layout-assembly.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02 | --layout-evidence-only]
   node runtime/pdf-import/run.mjs pagination WORK_DIR [--stage]
+  node runtime/pdf-import/run.mjs compose WORK_DIR DRAFT_DIR [DECISION.json]
   node runtime/pdf-import/run.mjs generate WORK_DIR
   node runtime/pdf-import/run.mjs submit WORK_DIR
 
@@ -20,6 +22,7 @@ to select installed languages. The default is tha+eng when both are installed, o
 Set PDF_IMPORT_FONT_CATALOG to a host JSON file containing an array of renderable catalog releases for schema 2.
 Use --layout-evidence-only for pagination when the legacy draft output is unnecessary.
 Pagination uses Evidence 0.2 and sends geometry only, or writes the request with --stage.
+Compose uses the staged request and its saved pagination decision. It writes a local draft and measured stroke plan without calling OpenAI.
 Generate sends only the selected pages to OpenAI. Configure OPENAI_API_KEY and PDF_IMPORT_MODEL.
 Submit uses AUTHORING_URL and AUTHORING_TOKEN for FlowDoc Service and queues a draft preview.
 Reuse the same work directory to resume submission. Use a new preparation for another paid call.
@@ -72,7 +75,8 @@ async function pagination(dir, stageOnly){
   if(answer.status!=='completed'||parts.some(item=>item.type==='refusal'))throw new Error('Pagination API did not complete');
   const text=parts.filter(item=>item.type==='output_text').map(item=>item.text).join('\n');
   const decision=interpretPaginationResponse(context,JSON.parse(text));
-  await save(output,{...decision,requestSha256,requestBytes:context.requestBytes,usage:answer.usage,requestId:response.headers.get('x-request-id')});
+  await save(output,{...decision,model:context.request.model,sourceDocumentId:evidence.documentId,requestSha256,
+    requestBytes:context.requestBytes,usage:answer.usage,requestId:response.headers.get('x-request-id')});
   console.log(JSON.stringify({status:decision.status,requestBytes:context.requestBytes}));
 }
 
@@ -112,6 +116,13 @@ async function main(){
   if(command==='pagination'){
     if(args.length>1||(args.length===1&&args[0]!=='--stage'))throw new Error(usage);
     await pagination(resolve(path),args.length===1);
+    return;
+  }
+  if(command==='compose'){
+    const [out,decision,...extra]=args;
+    if(!out||extra.length)throw new Error(usage);
+    const candidate=await assembleLayoutDraft({dir:resolve(path),out:resolve(out),...(decision?{decisionPath:resolve(decision)}:{})});
+    console.log(JSON.stringify(candidate));
     return;
   }
   if(args.length||!['generate','submit'].includes(command))throw new Error(usage);

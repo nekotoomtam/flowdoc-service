@@ -1,0 +1,58 @@
+import {createHash} from 'node:crypto';
+import {mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {planFromEvidence} from './layout-plan.mjs';
+import {composePlannedPage} from './layout-compose.mjs';
+import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
+
+async function json(path){return JSON.parse(await readFile(path,'utf8'));}
+
+function checkDecision(context,result){
+  const key=item=>JSON.stringify([item.pageNumber,item.sourceId,item.type,item.kind??null]);
+  const aliases=new Map([...context.references].map(([alias,item])=>[key(item),alias]));
+  const resolve=items=>items.map(item=>{
+    const alias=aliases.get(key(item));
+    if(!alias)throw new Error('Decision cites evidence outside this preparation');
+    return alias;
+  });
+  const decisions=Object.fromEntries(Object.entries(result.decisions).map(([section,value])=>[section,
+    {policy:value.policy,basis:value.basis,reason:value.reason,targetIds:resolve(value.targets),evidenceIds:resolve(value.evidence)}]));
+  const unknowns=result.unknowns.map(item=>({reason:item.reason,evidenceIds:resolve(item.evidence)}));
+  return interpretPaginationResponse(context,{formType:result.formType,paginationEvidence:result.paginationEvidence,...decisions,unknowns});
+}
+
+export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagination-decision.json')}){
+  const {evidence,sourcePageCount}=await readPreparedPagination(dir);
+  const result=await json(decisionPath);
+  const model=result.model??(await json(join(dir,'pagination-request.json'))).model;
+  const context=stagePaginationRequest(evidence,{model,sourcePageCount});
+  if(context.status==='review')return context;
+  const requestSha256=createHash('sha256').update(JSON.stringify(context.request)).digest('hex');
+  if(requestSha256!==result.requestSha256 || context.requestBytes!==result.requestBytes ||
+    (result.sourceDocumentId!==undefined && result.sourceDocumentId!==evidence.documentId)){
+    throw new Error('Pagination decision does not match this preparation');
+  }
+  const decision=checkDecision(context,result);
+  const plan=planFromEvidence(evidence,decision);
+  const candidate=composePlannedPage(plan,await import('@flowdoc/core'));
+  if(candidate.status!=='preview')return candidate;
+  const {default:sharp}=await import('sharp');
+  const staging=await mkdtemp(join(dirname(out),'.layout-draft-'));
+  try{
+    for(const asset of candidate.assetCopies){
+      const input=await readFile(join(dir,asset.sourceFile));
+      const scale=Math.min(4,2400/Math.max(asset.paintedWidthPt,asset.paintedHeightPt));
+      const width=Math.max(1,Math.round(asset.paintedWidthPt*scale));
+      const height=Math.max(1,Math.round(asset.paintedHeightPt*scale));
+      await sharp(input).resize(width,height,{fit:'fill'}).png().toFile(join(staging,`${asset.key}.png`));
+    }
+    await writeFile(join(staging,'compile-report.json'),JSON.stringify({...candidate.proof,requestSha256,model,assetCopies:candidate.assetCopies},null,2)+'\n');
+    await writeFile(join(staging,'draft.json'),JSON.stringify(candidate.draft,null,2)+'\n');
+    await rename(staging,out);
+  }catch(error){
+    await rm(staging,{recursive:true,force:true});
+    throw new Error('Unable to store the draft package', {cause:error});
+  }
+  return {status:'preview',sourcePages:evidence.pages.map(page=>page.pageNumber),templateId:candidate.draft.definition.templateId,
+    sourceStrokeCount:candidate.proof.strokes.length};
+}
