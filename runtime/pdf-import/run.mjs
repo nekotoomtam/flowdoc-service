@@ -57,7 +57,8 @@ async function pagination(dir, stageOnly){
   const request=JSON.stringify(context.request);
   if(stageOnly){
     await save(join(dir,'pagination-request.json'),context.request);
-    console.log(JSON.stringify({status:'staged',requestBytes:context.requestBytes}));
+    const reviewPages=[...new Set(context.reviewTables.map(table=>table.pageNumber))];
+    console.log(JSON.stringify({status:'staged',requestBytes:context.requestBytes,...(reviewPages.length?{reviewPages}:{})}));
     return;
   }
   const key=needed('OPENAI_API_KEY');

@@ -1,0 +1,93 @@
+import {describe, expect, it} from 'vitest';
+import {interpretPaginationResponse, stagePaginationRequest} from '../runtime/pdf-import/pagination-evidence.mjs';
+
+const options = {model: 'offline-fixture', sourcePageCount: 5};
+const word = (id: string, x: number, y: number) => ({id, text: 'PRIVATE-PDF-TEXT', bboxPt: [x, y, x + 8, y + 6]});
+
+function openPage(pageNumber = 2, needsReview = true) {
+  const columns = Array.from({length: 3}, (_, index) => ({id: `col${index}`, leftPt: index * 50,
+    rightPt: (index + 1) * 50, heading: 'PRIVATE-HEADING', headingTextIds: [[`h${index}`]]}));
+  return {id: 'source-page', pageNumber, pageSizePt: [150, 200], regions: [], sourceType: 'pdf_native',
+    text: [word('h0', 10, 12), word('h1', 65, 12), word('h2', 110, 12), word('value', 10, 30), word('ambiguous', 10, 70)],
+    lines: [{id: 'ruleTop', bboxPt: [0, 10, 150, 10]}, {id: 'ruleUnder', bboxPt: [0, 22, 150, 22]},
+      {id: 'ruleBottom', bboxPt: [0, 90, 150, 90]}],
+    editableTables: [{id: 'SOURCE-TABLE', regionId: null, basis: 'ruled_heading', bboxPt: [0, 10, 150, needsReview ? 22 : 90],
+      observedBodyBoxPt: [0, 22, 150, needsReview ? 36 : 90], columns,
+      records: [{id: 'SOURCE-RECORD', cells: [
+        {columnId: 'col0', status: 'value', lineTextIds: [['value']]},
+        {columnId: 'col1', status: needsReview ? 'unresolved' : 'blank', lineTextIds: []},
+        {columnId: 'col2', status: needsReview ? 'unresolved' : 'blank', lineTextIds: []},
+      ]}], columnGuides: [{xPt: 50, observedStrokeId: null}, {xPt: 100, observedStrokeId: null}],
+      supportStrokeIds: ['ruleTop', 'ruleUnder'],
+      bodyEnd: needsReview ? {status: 'unresolved', lineId: null, yPt: null} : {status: 'observed_rule', lineId: 'ruleBottom', yPt: 90},
+      reviewTextIds: needsReview ? ['ambiguous'] : [], reviewReasons: needsReview ? ['PRIVATE-RAW-REASON'] : [],
+    }]};
+}
+
+const stage = (...pages: ReturnType<typeof openPage>[]) => stagePaginationRequest({version: '0.2', documentId: 'PRIVATE-FILE-NAME', pages}, options);
+const proposal = (policy: string, targetIds: string[] = [], evidenceIds = targetIds) =>
+  ({policy, targetIds, evidenceIds, basis: policy === 'review' ? 'insufficient' : 'inferred', reason: 'Fixture explanation'});
+const answer = () => ({formType: 'structured_form', fixedHeader: proposal('repeat_on_continuation', ['p1:t1']),
+  flowingRows: proposal('flow_across_pages', ['p1:t1:d1']), bottomContent: proposal('review'), paginationEvidence: 'not_observed',
+  unknowns: [{reason: 'Next-page layout has not been tested.', evidenceIds: ['p1:t1']}]});
+
+describe('Pagination staging for editable PDF tables', () => {
+  it('projects table geometry without sending source text, source IDs, or unsupported lower bounds', () => {
+    const context = stage(openPage());
+    expect(context.status).toBe('staged');
+    const input = context.request.input;
+    expect(input).not.toMatch(/PRIVATE|SOURCE-|ambiguous|ruleBottom/);
+    const [page] = JSON.parse(input).pages;
+    expect(page.tables[0]).toMatchObject({id: 'p1:t1', regionId: null, bodyEnd: {status: 'unresolved', yPt: null}, reviewItemCount: 1});
+    expect(page.tables[0].columns.map((column: {unresolvedCells: number}) => column.unresolvedCells)).toEqual([0, 1, 1]);
+    expect(page.blocks).toContainEqual(expect.objectContaining({id: 'p1:t1:d1', kind: 'table_record', tableId: 'p1:t1'}));
+  });
+
+  it('resolves matching source IDs on different pages independently and retains each record', () => {
+    const first = openPage(2, false);
+    first.text.push(word('second', 10, 60));
+    const next = structuredClone(first.editableTables[0].records[0]);
+    next.id = 'SECOND-RECORD';
+    next.cells[0].lineTextIds = [['second']];
+    first.editableTables[0].records.push(next);
+    const context = stage(first, openPage(5, false));
+    const candidate = answer();
+    candidate.flowingRows = proposal('flow_across_pages', ['p1:t1:d1', 'p1:t1:d2', 'p2:t1:d1']);
+    const result = interpretPaginationResponse(context, candidate);
+    expect(result.decisions.flowingRows.targets).toMatchObject([
+      {pageNumber: 2, sourceId: 'SOURCE-RECORD'}, {pageNumber: 2, sourceId: 'SECOND-RECORD'}, {pageNumber: 5, sourceId: 'SOURCE-RECORD'},
+    ]);
+    expect(() => interpretPaginationResponse(context, {...candidate, paginationEvidence: 'observed'})).toThrow('Invalid pagination response');
+  });
+
+  it('keeps local record uncertainty in review even when a reply suggests flowing the record', () => {
+    const context = stage(openPage());
+    const result = interpretPaginationResponse(context, answer());
+    expect(result.status).toBe('review');
+    expect(result.decisions.fixedHeader.policy).toBe('repeat_on_continuation');
+    expect(result.decisions.flowingRows).toMatchObject({policy: 'review', targets: [], evidence: [{pageNumber: 2, sourceId: 'SOURCE-TABLE'}]});
+    expect(() => interpretPaginationResponse(context, {...answer(), fixedHeader: proposal('repeat_on_continuation', ['not-present'])})).toThrow('Invalid pagination response');
+  });
+
+  it('preserves a verified lower rule without using overlapping text as a record or footer', () => {
+    const page = openPage(3, false);
+    page.editableTables[0].reviewTextIds = ['ambiguous'];
+    page.editableTables[0].reviewReasons = ['overlapping-source-text'];
+    Object.assign(page, {readingOrder: [{id: 'prior-block', regionId: null, kind: 'unframed_text', textIds: ['ambiguous']}]});
+    const context = stage(page);
+    const [projected] = JSON.parse(context.request.input).pages;
+    expect(projected.tables[0].bodyEnd).toEqual({status: 'observed_rule', yPt: 90});
+    expect(projected.blocks).toHaveLength(2);
+    expect(context.references.has('p1:b1')).toBe(false);
+    expect(interpretPaginationResponse(context, answer()).decisions.bottomContent.policy).toBe('review');
+  });
+
+  it('rejects missing lower rule references and review text already assigned to a record', () => {
+    const wrongRule = openPage(2, false);
+    wrongRule.editableTables[0].bodyEnd.lineId = 'ruleTop';
+    expect(() => stage(wrongRule)).toThrow('Invalid Import Evidence 0.2');
+    const overlap = openPage();
+    overlap.editableTables[0].reviewTextIds = ['value'];
+    expect(() => stage(overlap)).toThrow('Invalid Import Evidence 0.2');
+  });
+});
