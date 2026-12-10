@@ -4,7 +4,7 @@ import {open,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateDraft,importResult,submitDraft} from './import.mjs';
-import {interpretPaginationResponse,stagePaginationRequest} from './pagination-evidence.mjs';
+import {interpretPaginationResponse,readPreparedPagination,stagePaginationRequest} from './pagination-evidence.mjs';
 
 const usage = `PDF Import operator tool
   node runtime/pdf-import/run.mjs prepare SOURCE.pdf WORK_DIR [--pages 1,3,4] [--evidence-v02]
@@ -41,13 +41,8 @@ async function save(path,data){
 const assetKey=/^asset[1-9][0-9]*$/;
 
 async function pagination(dir, stageOnly){
-  const metadata=await json(join(dir,'prepared.json'));
-  if(metadata.evidenceV02?.version!=='0.2')throw new Error('Run prepare --evidence-v02 before pagination');
-  const evidence=await json(join(dir,'evidence-v02.json'));
-  if(!Array.isArray(evidence.pages) || JSON.stringify(evidence.pages.map(page=>page.pageNumber))!==JSON.stringify(metadata.selectedPages)){
-    throw new Error('Pagination evidence does not match the selected pages');
-  }
-  const context=stagePaginationRequest(evidence,{model:needed('PDF_IMPORT_MODEL'),sourcePageCount:metadata.sourcePageCount});
+  const {evidence,sourcePageCount}=await readPreparedPagination(dir);
+  const context=stagePaginationRequest(evidence,{model:needed('PDF_IMPORT_MODEL'),sourcePageCount});
   const output=join(dir,'pagination-decision.json');
   if(context.status==='review'){
     await save(output,context);

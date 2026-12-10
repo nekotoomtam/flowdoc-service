@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const policies = {
   fixedHeader: ['repeat_on_continuation', 'first_page_only', 'review'],
@@ -15,6 +17,20 @@ const id = x => typeof x === 'string' && x.length > 0;
 
 function requireEvidence(condition) {
   if (!condition) throw new Error('Invalid Import Evidence 0.2');
+}
+
+export async function readPreparedPagination(dir, {documentId, selectedPages} = {}) {
+  const read = async file => JSON.parse(await readFile(join(dir, file), 'utf8'));
+  const metadata = await read('prepared.json');
+  if (metadata.evidenceV02?.version !== '0.2') throw new Error('Run prepare --evidence-v02 before pagination');
+  const evidence = await read('evidence-v02.json');
+  const selection = JSON.stringify(metadata.selectedPages);
+  if (!Array.isArray(evidence?.pages) || JSON.stringify(evidence.pages.map(page => page?.pageNumber)) !== selection ||
+      (selectedPages !== undefined && JSON.stringify(selectedPages) !== selection)) {
+    throw new Error('Pagination evidence does not match the selected pages');
+  }
+  requireEvidence(documentId === undefined || evidence.documentId === documentId);
+  return {evidence, sourcePageCount: metadata.sourcePageCount};
 }
 
 function requireAnswer(condition) {
@@ -202,8 +218,9 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
     seenPages.add(page.pageNumber);
     return readPage(page, `p${index + 1}`, references);
   });
-  if (!pages.some(page => page.tables.some(table => page.blocks.some(block => block.kind === 'table_record' &&
-    (table.id ? block.tableId === table.id : block.regionId === table.regionId))))) {
+  const sourcePagesWithRecords = pages.filter(page => page.tables.some(table => page.blocks.some(block => block.kind === 'table_record' &&
+    (table.id ? block.tableId === table.id : block.regionId === table.regionId)))).map(page => page.pageNumber);
+  if (!sourcePagesWithRecords.length) {
     return review('no-reviewed-table-candidate');
   }
   const openTables = pages.flatMap(page => page.tables.filter(table => table.id));
@@ -222,7 +239,8 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
     max_output_tokens: 1400, text: {format: {type: 'json_schema', name: 'flowdoc_pagination_evidence', strict: true, schema}}};
   const requestBytes = Buffer.byteLength(JSON.stringify(request));
   if (requestBytes > maxInputBytes) return review('layout-evidence-exceeds-request-budget');
-  return {status: 'staged', request, requestBytes, references, selectedPageCount: pages.length, mayObservePagination, reviewTables};
+  return {status: 'staged', request, requestBytes, references, selectedPageCount: pages.length, sourcePagesWithRecords,
+    mayObservePagination, reviewTables};
 }
 
 function checkReferences(ids, context) {

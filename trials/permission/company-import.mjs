@@ -8,6 +8,7 @@ import {promisify} from 'node:util';
 import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
 import {transaction} from '../../dist/db/connection.js';
 import {importResult} from '../../runtime/pdf-import/import.mjs';
+import {readPreparedPagination,stagePaginationRequest} from '../../runtime/pdf-import/pagination-evidence.mjs';
 import {ownerQuery} from './scope-editor.mjs';
 
 const exec=promisify(execFile);
@@ -17,26 +18,29 @@ const ttl=30*60*1000;
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const readJson=async path=>JSON.parse(await readFile(path,'utf8'));
 const owns=async(pool,company,digest)=>(await pool.query(ownerQuery,[company,digest])).rowCount>0;
-let probe,probeExpires=0;
+const probes=new Map();
+const layoutReviewEnabled=()=>process.env.PDF_IMPORT_LAYOUT_REVIEW==='1';
 
-async function runtimeReady(){
-  if(!process.env.PDF_IMPORT_MODEL?.trim()||!process.env.OPENAI_API_KEY?.trim())return false;
-  if(Date.now()>=probeExpires){
-    probeExpires=Date.now()+30000;
-    probe=(async()=>{
-      const python=process.env.PDF_IMPORT_PYTHON||'python';
-      await exec(python,['-B','-c',"import pdfplumber,pymupdf,PIL,shutil; assert all(shutil.which(p) for p in ('pdftohtml','pdftoppm','pdfunite','pdfseparate'))"],{timeout:15000,windowsHide:true});
-      if(process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
-      return true;
-    })().catch(()=>false);
-  }
-  return probe;
+async function runtimeReady(evidenceV02=layoutReviewEnabled()){
+  if(!evidenceV02&&(!process.env.PDF_IMPORT_MODEL?.trim()||!process.env.OPENAI_API_KEY?.trim()))return false;
+  const cached=probes.get(evidenceV02);
+  if(cached&&Date.now()<cached.expires)return cached.result;
+  const result=(async()=>{
+    const python=process.env.PDF_IMPORT_PYTHON||'python';
+    const extra=evidenceV02?',shapely':'';
+    await exec(python,['-B','-c',`import pdfplumber,pymupdf,PIL,shutil${extra}; assert all(shutil.which(p) for p in ('pdftohtml','pdftoppm','pdfunite','pdfseparate'))`],{timeout:15000,windowsHide:true});
+    if(!evidenceV02&&process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
+    return true;
+  })().catch(()=>false);
+  probes.set(evidenceV02,{expires:Date.now()+30000,result});
+  return result;
 }
 export async function companyImportAvailable(pool,company,digest){
   return await owns(pool,company,digest)&&await runtimeReady();
 }
-async function prepare(directory,pages,signal){
-  await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),'--pages',pages],{signal,timeout:600000,windowsHide:true});
+async function prepare(directory,pages,signal,evidenceV02){
+  await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),
+    '--pages',pages,...(evidenceV02?['--evidence-v02']:[])],{signal,timeout:600000,windowsHide:true});
 }
 async function generate(prepared,signal){
   await exec(process.execPath,[join(runtime,'run.mjs'),'generate',prepared],{signal,timeout:330000,windowsHide:true});
@@ -50,7 +54,8 @@ async function temporarySample(prepared,identity,sampleRequest){
   }
   return {importSample:sampleRequest,importImages};
 }
-export function registerCompanyImport(app,pool,{generateDraft=generate,workerReady=runtimeReady}={}){
+export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(),prepareDocument=prepare,
+  generateDraft=generate,composeDraft,workerReady=()=>runtimeReady(evidenceV02)}={}){
   const jobs=new Map(),samples=new Map();
   let active=false;
   const base='/api/companies/:company/pdf-import/:jobId';
@@ -73,11 +78,28 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
       dir=await mkdtemp(join(tmpdir(),'flowdoc-company-import-'));
       await writeFile(join(dir,'upload.pdf'),file,{mode:0o600});
       const prepared=join(dir,'prepared');
-      await prepare(dir,pages,signal);
+      await prepareDocument(dir,pages,signal,evidenceV02);
       signal.throwIfAborted();
       if(!await owns(pool,job.company,job.digest))throw Error('access');
-      update(job,'generate','waiting');
-      await generateDraft(prepared,signal);
+      if(evidenceV02){
+        const selectedPages=pages.split(',').map(Number);
+        const documentId=createHash('sha256').update(file).digest('hex');
+        const {evidence,sourcePageCount}=await readPreparedPagination(prepared,{documentId,selectedPages});
+        signal.throwIfAborted();
+        const context=stagePaginationRequest(evidence,{model:'layout-review',sourcePageCount});
+        const sendReview=(code,pageNumbers)=>{job.status={stage:'review',code,pageNumbers};};
+        if(context.status==='review')return sendReview('layout-evidence-insufficient',selectedPages);
+        const covered=new Set(context.sourcePagesWithRecords);
+        const flagged=new Set(context.reviewTables.map(table=>table.pageNumber));
+        const reviewPages=selectedPages.filter(page=>!covered.has(page)||flagged.has(page));
+        if(reviewPages.length)return sendReview('layout-needs-review',reviewPages);
+        if(!composeDraft)return sendReview('draft-composition-unavailable',selectedPages);
+        update(job,'generate','local-compose');
+        await composeDraft({prepared,evidence,signal});
+      }else{
+        update(job,'generate','waiting');
+        await generateDraft(prepared,signal);
+      }
       signal.throwIfAborted();
       update(job,'validate','schema');
       const identity=await readJson(join(prepared,'identity.json'));
@@ -154,5 +176,5 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
     const live=await pool.query('SELECT FROM perm_owners WHERE po_customer=$1 AND po_template_id=$2 AND po_trashed_at IS NULL',[company,id]);
     return live.rowCount?sample:{};
   }
-  return {available,readSample,clearSample};
+  return {available,readSample,clearSample,mode:evidenceV02?'layout-review':undefined};
 }
