@@ -20,7 +20,6 @@ export async function postmanCollection(spec) {
         query.value='{{workspaceId}}';
         query.disabled=true;
       }
-      if(query.key==='include')query.value='statusCounts,categoryCounts';
       if(query.key==='limit'){
         query.value='25';
         query.disabled=false;

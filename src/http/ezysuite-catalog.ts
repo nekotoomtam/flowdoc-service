@@ -2,7 +2,6 @@ import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {companyConsumer} from '../templates/baseline.js';
 
-const summaries=['statusCounts','categoryCounts'] as const;
 const statuses=['published','changed','needsFix','draft','unknown'] as const;
 const sorts=['updatedAt:desc','name:asc'] as const;
 const listFields=['q','categoryId','status','sort','limit','cursor'];
@@ -13,7 +12,6 @@ const cursorSecret=process.env.FLOWDOC_CATALOG_CURSOR_SECRET;
 if(cursorSecret!==undefined&&Buffer.byteLength(cursorSecret)<32)throw Error('Catalog cursor secret must have at least 32 bytes');
 const cursorKey=cursorSecret??randomBytes(32);
 
-type SummaryGroup=(typeof summaries)[number];
 type CatalogStatus=(typeof statuses)[number];
 type CatalogSort=(typeof sorts)[number];
 type Scope={company:string;workspace:string;tag:string;credentialDigest:string;managedKeyId:string|null};
@@ -23,6 +21,7 @@ type CatalogRow={
   templateId:string;docKey:string;name:string;canRead:boolean;canViewVersions:boolean;status:CatalogStatus;
   category:{id:string;name:string}|null;updatedAt:string;apiVersion:number|null;
 };
+type SummaryCounts={total:number;published:number;unpublished:number;withRenderAccess:number};
 
 const companyScopeJoins=`FROM perm_tags p
   JOIN scope_bindings b ON (b.sb_company,b.sb_issuer,b.sb_tag)=(p.pt_provider,p.pt_provider,p.pt_tag)
@@ -52,33 +51,36 @@ export function apiScopeRows(company:string,tag:string,workspace:string,managedK
       AND t.tpl_workspace_id=${workspace} AND o.po_customer=${company} AND o.po_trashed_at IS NULL`;
 }
 
-function catalogQuery(status:boolean,version:boolean,managedKeyParam:string){
-  return `WITH visible AS (
-    SELECT id,bool_or(action IN ('read','edit')) AS can_read,bool_or(action='versions') AS can_view_versions
+function visibleTemplates(managedKeyParam:string){
+  return `SELECT id,bool_or(action IN ('read','edit')) AS can_read,
+      bool_or(action='versions') AS can_view_versions,bool_or(action='render') AS can_render
     FROM (${apiScopeRows('$1','$2','$3',managedKeyParam)}) granted
-    GROUP BY id HAVING bool_or(action='list')
-  ), catalog AS (
+    GROUP BY id HAVING bool_or(action='list')`;
+}
+
+function catalogQuery(){
+  return `WITH visible AS (${visibleTemplates('$11')}), catalog AS (
     SELECT t.tpl_id AS "templateId",t.tpl_doc_key AS "docKey",t.tpl_name AS name,
       v.can_read AS "canRead",v.can_view_versions AS "canViewVersions",
-      t.tpl_updated_at AS updated_at,cat.tcc_id AS category_id,cat.tcc_name AS category_name
-      ${status?`, CASE
+      t.tpl_updated_at AS updated_at,cat.tcc_id AS category_id,cat.tcc_name AS category_name,
+      CASE
         WHEN c.tc_catalog_checked_revision=c.tc_revision AND c.tc_catalog_check='blocked' THEN 'needsFix'
         WHEN latest.tv_version IS NULL THEN 'draft'
         WHEN c.tc_revision IS NULL THEN 'published'
         WHEN latest.tv_source_draft_revision IS NULL OR latest.tv_source_draft_revision>c.tc_revision THEN 'unknown'
         WHEN latest.tv_source_draft_revision=c.tc_revision THEN 'published'
         ELSE 'changed'
-      END AS status`:''}
-      ${version?', CASE WHEN v.can_view_versions THEN COALESCE(pin.db_version,latest.tv_version) END AS "apiVersion"':''}
+      END AS status,
+      CASE WHEN v.can_view_versions THEN COALESCE(pin.db_version,latest.tv_version) END AS "apiVersion"
     FROM visible v JOIN templates t ON t.tpl_id=v.id
     LEFT JOIN template_catalog_categories cat ON (cat.tcc_workspace_id,cat.tcc_id)=(t.tpl_workspace_id,t.tpl_catalog_category_id)
-    ${status?`LEFT JOIN template_current c ON c.tc_template_id=t.tpl_id
+    LEFT JOIN template_current c ON c.tc_template_id=t.tpl_id
     LEFT JOIN LATERAL (
       SELECT tv_version,tv_source_draft_revision FROM template_versions
       WHERE tv_template_id=t.tpl_id ORDER BY tv_version DESC LIMIT 1
-    ) latest ON true`:''}
-    ${version?`LEFT JOIN document_baselines pin ON pin.db_template_id=t.tpl_id
-      AND pin.db_owner_key=$4 AND pin.db_principal_id='document-api' AND v.can_view_versions`:''}
+    ) latest ON true
+    LEFT JOIN document_baselines pin ON pin.db_template_id=t.tpl_id
+      AND pin.db_owner_key=$4 AND pin.db_principal_id='document-api' AND v.can_view_versions
   )`;
 }
 
@@ -96,26 +98,19 @@ export const catalogItemProperties={
   updatedAt:{type:'string',format:'date-time'},
   apiVersion:{type:'integer',nullable:true,minimum:1,description:'คืนเมื่อการเชื่อมต่อมีสิทธิ์ดูรุ่น'}
 };
-export const summaryQueryProperties={
-  include:{type:'string',description:'ชุดสรุปคั่นด้วยจุลภาค statusCounts และ categoryCounts'}
-};
 export const catalogErrorResponse={
   description:'พารามิเตอร์ ตัวชี้หน้าถัดไป หรือรหัสแท็กสิทธิ์ API ไม่ถูกต้อง',
   type:'object',required:['code'],additionalProperties:false,
   properties:{code:{type:'string',enum:['INVALID_QUERY','INVALID_CURSOR','INVALID_TAG_HEADER']},fields:{type:'array',items:{type:'string'}}}
 };
-const countSchema={type:'integer',minimum:0};
-const countKeys=['total',...statuses];
 export const summaryResponse={
-  description:'ชุดสรุปที่ขอ นับทุกโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ',
-    example:{asOf:'2026-11-30T09:00:00.000Z',
-      statusCounts:{total:8,published:4,changed:1,needsFix:1,draft:2,unknown:0},
-      categoryCounts:[{categoryId:'billing',name:'Billing',count:5},{categoryId:null,name:null,count:3}]},
-  type:'object',required:['asOf'],additionalProperties:false,properties:{
-    asOf:{type:'string',format:'date-time'},
-    statusCounts:{type:'object',required:countKeys,properties:Object.fromEntries(countKeys.map(key=>[key,countSchema]))},
-    categoryCounts:{type:'array',items:{type:'object',required:['categoryId','name','count'],properties:{
-      categoryId:{type:'string',nullable:true},name:{type:'string',nullable:true},count:countSchema}}}
+  description:'จำนวนโครงเอกสารตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ',
+  example:{total:12,published:10,unpublished:2,withRenderAccess:5},
+  type:'object',required:['total','published','unpublished','withRenderAccess'],additionalProperties:false,properties:{
+    total:{type:'integer',minimum:0,description:'จำนวนโครงที่มีสิทธิ์ดูรายการ'},
+    published:{type:'integer',minimum:0,description:'จำนวนโครงที่มีรุ่นเผยแพร่แล้ว'},
+    unpublished:{type:'integer',minimum:0,description:'จำนวนโครงที่ยังไม่มีรุ่นเผยแพร่'},
+    withRenderAccess:{type:'integer',minimum:0,description:'จำนวนโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF'}
   }
 };
 
@@ -128,11 +123,9 @@ function invalidQueryFields(query:URLSearchParams,allowed:string[]){
   return [...new Set(query.keys())].filter(field=>!allowed.includes(field)||query.getAll(field).length!==1);
 }
 
-export function readSummaryQuery(query:URLSearchParams):SummaryGroup[]|CatalogError{
-  const invalid=invalidQueryFields(query,['workspaceId','include']);
-  const requested=query.get('include')?.split(',').map(group=>group.trim())??[];
-  if(!requested.length||requested.some(group=>!summaries.includes(group as SummaryGroup)))invalid.push('include');
-  return invalid.length?{code:'INVALID_QUERY',fields:[...new Set(invalid)]}:[...new Set(requested)] as SummaryGroup[];
+export function validateSummaryQuery(query:URLSearchParams):CatalogError|undefined{
+  const fields=invalidQueryFields(query,['workspaceId']);
+  if(fields.length)return {code:'INVALID_QUERY',fields};
 }
 
 export function readCatalogFilters(query:URLSearchParams):{filters:CatalogFilters;cursor:string|null}|CatalogError{
@@ -170,18 +163,18 @@ function readCursor(cursor:string,scope:Scope,filters:CatalogFilters):CursorPosi
   }catch{return null;}
 }
 
-const summaryExpressions:Record<SummaryGroup,string>={
-  statusCounts:`(SELECT json_build_object('total',count(*),
-    ${statuses.map(status=>`'${status}',count(*) FILTER (WHERE status='${status}')`).join(',')}) FROM catalog) AS "statusCounts"`,
-  categoryCounts:`(SELECT COALESCE(json_agg(json_build_object('categoryId',category_id,'name',category_name,'count',total)
-      ORDER BY category_name NULLS LAST,category_id),'[]'::json)
-    FROM (SELECT category_id,category_name,count(*) AS total FROM catalog GROUP BY category_id,category_name) categories) AS "categoryCounts"`
-};
-
-export async function summarizeCatalog(db:PoolClient,scope:Scope,groups:SummaryGroup[]){
-  return (await db.query(`${catalogQuery(groups.includes('statusCounts'),false,'$4')}
-    SELECT transaction_timestamp() AS "asOf",${groups.map(group=>summaryExpressions[group]).join(',')}`,
-    [scope.company,scope.tag,scope.workspace,scope.managedKeyId])).rows[0];
+export async function summarizeCatalog(db:PoolClient,scope:Scope){
+  const {rows}=await db.query<{counts:SummaryCounts}>(`WITH visible AS (${visibleTemplates('$4')}), publication AS (
+    SELECT can_render,EXISTS (SELECT FROM template_versions WHERE tv_template_id=visible.id) AS published
+    FROM visible
+  )
+  SELECT json_build_object(
+    'total',count(*),
+    'published',count(*) FILTER (WHERE published),
+    'unpublished',count(*) FILTER (WHERE NOT published),
+    'withRenderAccess',count(*) FILTER (WHERE published AND can_render)
+  ) AS counts FROM publication`,[scope.company,scope.tag,scope.workspace,scope.managedKeyId]);
+  return rows[0]!.counts;
 }
 
 export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:CatalogFilters;cursor:string|null}){
@@ -195,7 +188,7 @@ export async function listCatalog(db:PoolClient,scope:Scope,request:{filters:Cat
        sql:'name COLLATE "C","templateId" COLLATE "C"'}
     : {seek:'(updated_at,"templateId" COLLATE "C") < ($8::timestamptz,$9::text COLLATE "C")',
        sql:'updated_at DESC,"templateId" COLLATE "C" DESC'};
-  const result=await db.query<CatalogRow>(`${catalogQuery(true,true,'$11')}
+  const result=await db.query<CatalogRow>(`${catalogQuery()}
     SELECT "templateId","docKey",name,"canRead","canViewVersions",status,"apiVersion",
       CASE WHEN category_id IS NOT NULL THEN json_build_object('id',category_id,'name',category_name) END AS category,
       to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt"

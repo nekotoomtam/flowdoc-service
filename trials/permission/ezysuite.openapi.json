@@ -474,11 +474,11 @@
     "/flowdoc/v1/template-catalog/summary": {
       "get": {
         "operationId": "summarizeTemplateCatalog",
-        "summary": "สรุปคลังโครงเอกสาร",
+        "summary": "ดูภาพรวมคลังโครงเอกสาร",
         "tags": [
           "โครงเอกสาร"
         ],
-        "description": "ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากขอบเขตสิทธิ์ของการเชื่อมต่อ ตัวกรองของ API รายการไม่มีผลต่อยอดสรุป โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown",
+        "description": "คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF",
         "parameters": [
           {
             "schema": {
@@ -489,15 +489,6 @@
             "name": "workspaceId",
             "required": false,
             "description": "รหัสพื้นที่ทำงานที่คาดไว้ เมื่อส่งมาต้องตรงกับพื้นที่ทำงานของกุญแจ API"
-          },
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "query",
-            "name": "include",
-            "required": true,
-            "description": "ชุดสรุปคั่นด้วยจุลภาค statusCounts และ categoryCounts"
           },
           {
             "schema": {
@@ -515,108 +506,48 @@
             "serviceToken": []
           }
         ],
-        "x-overview": "ใช้ขอสรุปจำนวนและหมวดของโครงในคลังตามสิทธิ์ของการเชื่อมต่อในคำขอเดียว",
+        "x-overview": "ใช้แสดงจำนวนโครงเอกสารตามขอบเขตสิทธิ์ของการเชื่อมต่อ",
         "responses": {
           "200": {
-            "description": "ชุดสรุปที่ขอ นับทุกโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ",
+            "description": "จำนวนโครงเอกสารตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "ชุดสรุปที่ขอ นับทุกโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ",
+                  "description": "จำนวนโครงเอกสารตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ",
                   "example": {
-                    "asOf": "2026-11-30T09:00:00.000Z",
-                    "statusCounts": {
-                      "total": 8,
-                      "published": 4,
-                      "changed": 1,
-                      "needsFix": 1,
-                      "draft": 2,
-                      "unknown": 0
-                    },
-                    "categoryCounts": [
-                      {
-                        "categoryId": "billing",
-                        "name": "Billing",
-                        "count": 5
-                      },
-                      {
-                        "categoryId": null,
-                        "name": null,
-                        "count": 3
-                      }
-                    ]
+                    "total": 12,
+                    "published": 10,
+                    "unpublished": 2,
+                    "withRenderAccess": 5
                   },
                   "type": "object",
                   "required": [
-                    "asOf"
+                    "total",
+                    "published",
+                    "unpublished",
+                    "withRenderAccess"
                   ],
                   "additionalProperties": false,
                   "properties": {
-                    "asOf": {
-                      "type": "string",
-                      "format": "date-time"
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "จำนวนโครงที่มีสิทธิ์ดูรายการ"
                     },
-                    "statusCounts": {
-                      "type": "object",
-                      "required": [
-                        "total",
-                        "published",
-                        "changed",
-                        "needsFix",
-                        "draft",
-                        "unknown"
-                      ],
-                      "properties": {
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "published": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "changed": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "needsFix": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "draft": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "unknown": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
+                    "published": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "จำนวนโครงที่มีรุ่นเผยแพร่แล้ว"
                     },
-                    "categoryCounts": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "required": [
-                          "categoryId",
-                          "name",
-                          "count"
-                        ],
-                        "properties": {
-                          "categoryId": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "name": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "count": {
-                            "type": "integer",
-                            "minimum": 0
-                          }
-                        }
-                      }
+                    "unpublished": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "จำนวนโครงที่ยังไม่มีรุ่นเผยแพร่"
+                    },
+                    "withRenderAccess": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "จำนวนโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF"
                     }
                   }
                 }

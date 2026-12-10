@@ -13,7 +13,7 @@ import type {DocumentJobRenderer} from '../jobs/render.js';
 import {createPublishedPdfRenderer,type PublishedPdfDependencies} from './render-published-pdf.js';
 import {withRequestSignal} from './request-signal.js';
 import {catalogErrorResponse,catalogItemProperties,catalogQueryProperties,apiScopeRows,listCatalog,readCatalogFilters,
-  readSummaryQuery,summarizeCatalog,summaryQueryProperties,summaryResponse,usesPagedCatalog} from './ezysuite-catalog.js';
+  summarizeCatalog,summaryResponse,usesPagedCatalog,validateSummaryQuery} from './ezysuite-catalog.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -72,11 +72,9 @@ const listSchema = {
 
 const summarySchema={
   ...contextSchema,operationId:'summarizeTemplateCatalog',tags:listSchema.tags,
-  summary:'สรุปคลังโครงเอกสาร',
-  'x-overview':'ใช้ขอสรุปจำนวนและหมวดของโครงในคลังตามสิทธิ์ของการเชื่อมต่อในคำขอเดียว',
-  description:'ส่ง include เพื่อเลือกชุดสรุป ตัวเลขนับจากขอบเขตสิทธิ์ของการเชื่อมต่อ ตัวกรองของ API รายการไม่มีผลต่อยอดสรุป โครงที่ยังตรวจย้อนสถานะไม่ได้อยู่ใน unknown',
-  querystring:{...contextSchema.querystring,required:['include'],
-    properties:{...contextSchema.querystring.properties,...summaryQueryProperties}},
+  summary:'ดูภาพรวมคลังโครงเอกสาร',
+  'x-overview':'ใช้แสดงจำนวนโครงเอกสารตามขอบเขตสิทธิ์ของการเชื่อมต่อ',
+  description:'คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF',
   response:{...contextSchema.response,400:catalogErrorResponse,503:catalogUnavailable,200:summaryResponse}
 };
 
@@ -254,9 +252,9 @@ export function registerEzySuiteContext(app: FastifyInstance, pool: Pool, pdf?:D
         if(operation==='summary'||paged){
           const client=db as PoolClient; // Catalog operations use the read transaction below.
           if(operation==='summary'){
-            const groups=readSummaryQuery(query);
-            if('code' in groups){reply.code(400);return groups;}
-            return summarizeCatalog(client,catalogScope,groups);
+            const invalid=validateSummaryQuery(query);
+            if(invalid){reply.code(400);return invalid;}
+            return summarizeCatalog(client,catalogScope);
           }
           const catalogRequest=readCatalogFilters(query);
           if('code' in catalogRequest){reply.code(400);return catalogRequest;}

@@ -10,7 +10,7 @@ const urlFor = (path,company) => path+(company?'?'+new URLSearchParams({company}
 
 function catalogWalkthrough(){
   const examples=[
-    ['catalog-summary-request','ขอสรุปหลายชุด','/flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts'],
+    ['catalog-summary-request','ดูภาพรวมคลังโครงเอกสาร','/flowdoc/v1/template-catalog/summary'],
     ['catalog-list-request','ค้นหาและกรองหน้าแรก','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed'],
     ['catalog-next-request','โหลดหน้าถัดไป','/flowdoc/v1/templates?limit=25&q=invoice&categoryId=billing&status=changed&cursor=<nextCursor>']
   ];
@@ -21,8 +21,8 @@ function catalogWalkthrough(){
   return '<section id="catalog" data-topic tabindex="-1"><h2>อ่านคลังโครง</h2>'
     +'<p>ตอนเปิดคลังให้เรียก <a href="#api-summarizeTemplateCatalog">Summary</a> และ <a href="#api-listTemplates">List</a> พร้อมกัน '
     +'ใช้กุญแจ API จากการเชื่อมต่อเดียวกันในทั้งสองคำขอ</p>'
-    +'<ul><li><strong>Summary</strong> ขอหลายชุดใน <code>include</code> ได้ในครั้งเดียว '
-    +'ตัวเลขนับตามขอบเขตสิทธิ์ของการเชื่อมต่อและคงเดิมเมื่อค้นหาหรือกดตัวกรอง</li>'
+    +'<ul><li><strong>Summary</strong> คืนจำนวนโครงทั้งหมด โครงที่มีรุ่นเผยแพร่ โครงที่ยังไม่มีรุ่นเผยแพร่ '
+    +'และโครงที่มีรุ่นเผยแพร่พร้อมสิทธิ์สั่งสร้าง PDF ตัวเลขนับตามขอบเขตสิทธิ์ดูรายการของการเชื่อมต่อ</li>'
     +'<li><strong>List</strong> ใช้ <code>q</code>, <code>categoryId</code> และ <code>status</code> กรองรายการ '
     +'ส่ง <code>limit</code> เพื่อเปิดโหมดโหลดทีละหน้า</li>'
     +'<li>ส่งค่า <code>nextCursor</code> เป็น <code>cursor</code> พร้อมตัวกรองและลำดับเดิม '
@@ -105,7 +105,7 @@ export function registerGuide(app,pool,origin,{sharedTheme=false}={}) {
         }).join('');
         const url = new URL(path, origin);
         for(const p of params.filter(p=>p.in==='query' && p.required)){
-          url.searchParams.set(p.name,p.name==='include'?'statusCounts,categoryCounts':p.example??p.schema?.example??'<value>');
+          url.searchParams.set(p.name,p.example??p.schema?.example??'<value>');
         }
         if(op.operationId==='listTemplates')url.searchParams.set('limit','25');
         const requestUrl=url.href.replace(/%7B([^/]+?)%7D/gi,(_,name)=>'<'+name+'>');

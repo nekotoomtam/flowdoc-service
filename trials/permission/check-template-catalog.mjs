@@ -37,13 +37,9 @@ try {
     assert.equal(result.status,status,url+' → '+result.status);
     return result.json();
   }
-  const summary=await get(summaryPath+'?include=statusCounts,categoryCounts');
-  assert.equal(summary.statusCounts.total,1);
-  assert.equal(summary.categoryCounts.reduce((sum,item)=>sum+item.count,0),1);
-  assert.deepEqual(Object.keys(await get(summaryPath+'?include=statusCounts')).sort(),['asOf','statusCounts']);
-  assert.equal((await get(summaryPath+'?include=missing',400)).code,'INVALID_QUERY');
-  assert.equal((await get(summaryPath,400)).code,'INVALID_QUERY');
-  assert.equal((await get(summaryPath+'?include=statusCounts&q=anything',400)).code,'INVALID_QUERY');
+  assert.deepEqual(await get(summaryPath),{total:1,published:1,unpublished:0,withRenderAccess:1});
+  assert.equal((await get(summaryPath+'?include=statusCounts',400)).code,'INVALID_QUERY');
+  assert.equal((await get(summaryPath+'?q=anything',400)).code,'INVALID_QUERY');
   const old=await get(listPath);
   assert.deepEqual(Object.keys(old),['items']);
   assert.equal(old.items[0].templateId,fixture.id);
@@ -54,9 +50,9 @@ try {
   assert.deepEqual(await get(listPath+'?limit=1&q=nonexistent-'+randomUUID()),{items:[],nextCursor:null});
   assert.equal((await get(listPath+'?limit=0',400)).code,'INVALID_QUERY');
   assert.equal((await get(listPath+'?limit=1&status=bogus',400)).code,'INVALID_QUERY');
-  assert.equal((await get(summaryPath+'?include=statusCounts&workspaceId='+randomUUID(),403)).code,'TAG_NOT_ALLOWED');
+  assert.equal((await get(summaryPath+'?workspaceId='+randomUUID(),403)).code,'TAG_NOT_ALLOWED');
   await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(key)]);
-  assert.equal((await get(summaryPath+'?include=statusCounts',403)).code,'TAG_NOT_ALLOWED');
+  assert.equal((await get(summaryPath,403)).code,'TAG_NOT_ALLOWED');
   console.log('Catalog Summary, filters, pagination contract and revoked tag passed.');
 
   const runId=randomUUID().slice(0,8);
@@ -112,25 +108,24 @@ try {
     return {token,scope:scope.id,headers:{authorization:'Bearer '+token,'x-flowdoc-tag':tag.id}};
   }
 
-  const full=await grant('A',syntheticIds,['list','read','versions']);
+  const full=await grant('A',syntheticIds,['list','read','versions','render']);
   const listOnly=await grant('A',syntheticIds,['list']);
+  const renderOnly=await grant('A',[published.templateId],['render']);
   await pool.query("INSERT INTO perm_company_spaces(pcs_company) VALUES ('B') ON CONFLICT DO NOTHING");
   const other=await grant('B',[],['list']);
   const foreign=(await get(root+'/context',200,other.headers)).workspaceId;
   assert.notEqual(foreign,fixture.workspace);
-  const empty=await get(summaryPath+'?include=statusCounts,categoryCounts',200,other.headers);
-  assert.deepEqual(empty.statusCounts,{total:0,published:0,changed:0,needsFix:0,draft:0,unknown:0});
-  assert.deepEqual(empty.categoryCounts,[]);
+  const empty={total:0,published:0,unpublished:0,withRenderAccess:0};
+  assert.deepEqual(await get(summaryPath,200,other.headers),empty);
+  assert.deepEqual(await get(summaryPath,200,renderOnly.headers),empty);
   assert.deepEqual(await get(listPath+'?limit=3',200,other.headers),{items:[],nextCursor:null});
-  assert.equal((await get(summaryPath+'?include=statusCounts&workspaceId='+foreign,403,full.headers)).code,'TAG_NOT_ALLOWED');
+  assert.equal((await get(summaryPath+'?workspaceId='+foreign,403,full.headers)).code,'TAG_NOT_ALLOWED');
 
-  const fullSummary=async()=>get(summaryPath+'?include=statusCounts,categoryCounts',200,full.headers);
+  const fullSummary=async()=>get(summaryPath,200,full.headers);
   const initial=await fullSummary();
-  assert.deepEqual(initial.statusCounts,{total:4,published:1,changed:1,needsFix:1,draft:1,unknown:0});
-  assert.deepEqual(initial.categoryCounts,[{categoryId:billing,name:'Billing',count:2},{categoryId:null,name:null,count:2}]);
-  assert.equal(new Date(initial.asOf).toISOString(),initial.asOf);
-  assert.deepEqual((await get(summaryPath+'?include=categoryCounts',200,listOnly.headers)).categoryCounts,initial.categoryCounts);
-  assert.equal((await get(summaryPath+'?include=statusCounts&include=categoryCounts',400,full.headers)).code,'INVALID_QUERY');
+  assert.deepEqual(initial,{total:4,published:3,unpublished:1,withRenderAccess:3});
+  assert.deepEqual(await get(summaryPath,200,listOnly.headers),{...initial,withRenderAccess:0});
+  assert.equal((await get(summaryPath+'?workspaceId='+fixture.workspace+'&workspaceId='+fixture.workspace,403,full.headers)).code,'TAG_NOT_ALLOWED');
 
   const typePage=await get(listPath+'?q=Catalog%20QA&categoryId='+billing+'&status=published&limit=25',200,full.headers);
   assert.deepEqual(typePage.items.map(row=>[row.templateId,row.apiVersion]),[[published.templateId,1]]);
@@ -139,7 +134,7 @@ try {
   assert.equal(hiddenVersion.items[0].canViewVersions,false);
   assert.equal(Object.hasOwn(hiddenVersion.items[0],'apiVersion'),false);
   assert.equal((await get(listPath+'?categoryId=unassigned&limit=25',200,full.headers)).items.length,2);
-  assert.deepEqual((await fullSummary()).statusCounts,initial.statusCounts);
+  assert.deepEqual(await fullSummary(),initial);
 
   const legacyPage=await get(listPath,200,listOnly.headers);
   assert.deepEqual(legacyPage.items.map(x=>x.name),[...legacyPage.items.map(x=>x.name)].sort());
@@ -161,7 +156,9 @@ try {
   await pool.query('DELETE FROM scope_documents WHERE sd_scope_id=$1 AND sd_template_id=$2',[full.scope,all.items[1].templateId]);
   const remaining=await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),200,full.headers);
   assert.equal(remaining.items[0].templateId,all.items[2].templateId);
-  assert.equal((await fullSummary()).statusCounts.total,3);
+  const removedDraft=all.items[1].templateId===draft.templateId;
+  const publishedRemaining=removedDraft?3:2;
+  assert.deepEqual(await fullSummary(),{total:3,published:publishedRemaining,unpublished:3-publishedRemaining,withRenderAccess:publishedRemaining});
   await pool.query('DELETE FROM ezysuite_key_tags WHERE ekt_digest=$1',[digest(full.token)]);
   assert.equal((await get(base+'&cursor='+encodeURIComponent(beforeRevoke.nextCursor),403,full.headers)).code,'TAG_NOT_ALLOWED');
   console.log('Two workspaces, summary aggregation, draft-publish provenance, list-only visibility, tied pagination and revocation passed.');

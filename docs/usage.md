@@ -77,9 +77,10 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 
 ใช้ `GET /flowdoc/v1/context?workspaceId=<WORKSPACE_UUID>` เมื่อตั้งค่าการเชื่อมต่อเพื่อยืนยันพื้นที่ทำงานที่คาดไว้ เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
 
-- `GET /flowdoc/v1/template-catalog/summary?include=statusCounts,categoryCounts`
-  นับทุกโครงที่แท็กมีสิทธิ์ดูรายการ โครงที่ยังไม่จัดหมวดคืน `categoryId: null`
-  และโครงที่ตรวจย้อนสถานะไม่ได้อยู่ใน `unknown`
+- `GET /flowdoc/v1/template-catalog/summary` คืนจำนวนโครงที่การเชื่อมต่อมีสิทธิ์ดูรายการ
+  เป็นตัวเลขสี่ค่า `total`, `published`, `unpublished` และ `withRenderAccess`
+  โครงที่มีรุ่นเผยแพร่แล้วนับใน `published` แม้มีการแก้ร่างรุ่นถัดไป
+  `withRenderAccess` นับโครงที่มีรุ่นเผยแพร่และมีสิทธิ์สั่งสร้าง PDF
 - `GET /flowdoc/v1/templates?limit=25` เปิดโหมดแบ่งหน้า รองรับ `q`,
   `categoryId`, `status`, `sort` และ `cursor` ใช้ `categoryId=unassigned`
   สำหรับโครงที่ยังไม่มีหมวด การเรียงเริ่มจาก `updatedAt:desc` และเลือก `name:asc` ได้
