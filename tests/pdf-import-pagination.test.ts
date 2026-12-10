@@ -33,6 +33,42 @@ const answer = () => ({formType: 'structured_form', fixedHeader: proposal('repea
   unknowns: [{reason: 'Next-page layout has not been tested.', evidenceIds: ['p1:t1']}]});
 
 describe('Pagination staging for editable PDF tables', () => {
+  it('projects normalized spacing and marks OCR inside a foreground image as weaker evidence', () => {
+    const page = openPage(2, false);
+    Object.assign(page, {sourceType:'mixed', images:[
+      {id:'PRIVATE-BACKGROUND', bboxPt:[0,0,150,200], layer:'background'},
+      {id:'PRIVATE-SIGNATURE', bboxPt:[8,68,23,80], layer:'unknown'},
+    ], readingOrder:[{id:'PRIVATE-OCR-BLOCK',regionId:null,kind:'unframed_text',textIds:['ambiguous']}],
+      spacing:{lineMetrics:[{textIds:['value'],sourceType:'pdf_native',lineHeightPt:6,lineHeightBasis:'pdf_text_box',
+        nextTextIds:null,nextBaselineDistancePt:null,nextBaselineDistanceBasis:null},
+      {textIds:['ambiguous'],sourceType:'ocr',lineHeightPt:65,lineHeightBasis:'ocr_line_size',
+        nextTextIds:null,nextBaselineDistancePt:null,nextBaselineDistanceBasis:null}],
+      pageInsets:{content:{insetsPt:{left:8,top:10,right:11,bottom:null},basis:'estimated'},rules:null},cellInsets:[]}});
+    Object.assign(page.text[3],{sourceType:'pdf_native'});
+    Object.assign(page.text[4],{sourceType:'ocr'});
+    const context=stage(page);
+    const parsed=JSON.parse(context.request.input);
+    expect(context.request.input).not.toMatch(/PRIVATE|ambiguous|assetId/);
+    expect(parsed.evidenceVersion).toBe('0.2');
+    expect(parsed.pages[0]).toMatchObject({sourceType:'mixed',
+      graphics:[{id:'p1:i1',layer:'background'},{id:'p1:i2',layer:'unknown'}],
+      spacing:{pageInsets:{content:{insetsPt:{left:8,bottom:null}}},lineMetrics:[
+        {sourceType:'pdf_native',lineHeight:{medianPt:6,count:1}}]}});
+    expect(parsed.pages[0].blocks[0]).toMatchObject({id:'p1:b1',textSource:'ocr',imageOverlapIds:['p1:i2']});
+    expect(context.references.get('p1:i2')).toMatchObject({sourceId:'PRIVATE-SIGNATURE',type:'image'});
+  });
+
+  it('keeps known review references as evidence while refusing unknown references', () => {
+    const context=stage(openPage(2,false));
+    const candidate=answer();
+    candidate.flowingRows=proposal('review',['p1:t1:d1'],['p1:t1']);
+    const result=interpretPaginationResponse(context,candidate);
+    expect(result.decisions.flowingRows).toMatchObject({policy:'review',targets:[],evidence:[
+      {sourceId:'SOURCE-TABLE'},{sourceId:'SOURCE-RECORD'}]});
+    candidate.flowingRows.targetIds=['not-present'];
+    expect(()=>interpretPaginationResponse(context,candidate)).toThrow('Invalid pagination response');
+  });
+
   it('projects table geometry without sending source text, source IDs, or unsupported lower bounds', () => {
     const context = stage(openPage());
     expect(context.status).toBe('staged');

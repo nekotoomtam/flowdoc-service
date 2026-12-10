@@ -34,13 +34,19 @@ export async function assembleLayoutDraft({dir,out,decisionPath=join(dir,'pagina
   const {evidence,sourcePageCount}=await readPreparedPagination(dir);
   const result=receipt??await json(decisionPath);
   const model=result.model??(await json(join(dir,'pagination-request.json'))).model;
-  const context=stagePaginationRequest(evidence,{model,sourcePageCount});
-  if(context.status==='review')return context;
-  const requestSha256=createHash('sha256').update(JSON.stringify(context.request)).digest('hex');
-  if(requestSha256!==result.requestSha256 || context.requestBytes!==result.requestBytes ||
-    (result.sourceDocumentId!==undefined && result.sourceDocumentId!==evidence.documentId)){
+  if(result.sourceDocumentId!==undefined && result.sourceDocumentId!==evidence.documentId){
     throw new Error('Pagination decision does not match this preparation');
   }
+  const current=stagePaginationRequest(evidence,{model,sourcePageCount});
+  const matches=ctx=>ctx.status==='staged' && ctx.requestBytes===result.requestBytes &&
+    createHash('sha256').update(JSON.stringify(ctx.request)).digest('hex')===result.requestSha256;
+  // Decisions already saved must still match the exact request that produced them.
+  const context=matches(current)?current:stagePaginationRequest(evidence,{model,sourcePageCount,legacy:true});
+  if(!matches(context)){
+    if(current.status==='review')return current;
+    throw new Error('Pagination decision does not match this preparation');
+  }
+  const requestSha256=result.requestSha256;
   const decision=checkDecision(context,result);
   const core=await import('@flowdoc/core');
   const candidates=[];

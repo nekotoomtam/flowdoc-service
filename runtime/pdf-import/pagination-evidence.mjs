@@ -143,7 +143,60 @@ function readOpenTable(table, ref, words, strokes, pageSize, register) {
   };
 }
 
-function readPage(source, alias, references) {
+const insetSides = ['left', 'top', 'right', 'bottom'];
+const textSources = ['pdf_native', 'ocr'];
+const measurementBases = ['derived', 'estimated'];
+
+function insetsOnly(insets) {
+  requireEvidence(insets && insetSides.every(side => insets[side] === null ||
+    Number.isFinite(insets[side]) && insets[side] >= 0));
+  return Object.fromEntries(insetSides.map(side => [side, insets[side]]));
+}
+
+function measureRange(values) {
+  if (!values.length) return null;
+  requireEvidence(values.every(value => Number.isFinite(value) && value >= 0));
+  values.sort((a,b) => a-b);
+  const middle = Math.floor(values.length/2);
+  const median = values.length % 2 ? values[middle] : (values[middle-1]+values[middle])/2;
+  return {count:values.length,minPt:values[0],medianPt:Math.round(median*1000)/1000,maxPt:values.at(-1)};
+}
+
+function summarizeSpacing(spacing, imageOverlaps, words, size) {
+  requireEvidence(Array.isArray(spacing.lineMetrics) && Array.isArray(spacing.cellInsets) && spacing.pageInsets);
+  const pageInsets = Object.fromEntries(['content','rules'].map(kind => {
+    const measure = spacing.pageInsets[kind];
+    if (measure === null) return [kind,null];
+    requireEvidence(measure && measurementBases.includes(measure.basis));
+    return [kind,{basis:measure.basis,insetsPt:insetsOnly(measure.insetsPt)}];
+  }));
+  const lines = spacing.lineMetrics.filter(line => {
+    requireEvidence(textSources.includes(line.sourceType) && Array.isArray(line.textIds) && line.textIds.length > 0 &&
+      line.textIds.every(key=>words.has(key)) && (line.nextTextIds === null ||
+      Array.isArray(line.nextTextIds) && line.nextTextIds.every(key=>words.has(key))));
+    return !line.textIds.every(key=>imageOverlaps.has(key));
+  });
+  const lineMetrics = textSources.flatMap(sourceType => {
+    const observed = lines.filter(line=>line.sourceType===sourceType);
+    const pitches = observed.filter(line=>line.nextBaselineDistancePt!==null &&
+      line.nextTextIds?.length && !line.nextTextIds.every(key=>imageOverlaps.has(key)));
+    const heightBases = ['pdf_text_box','ocr_line_size','ocr_ink_box'];
+    requireEvidence(observed.every(line=>heightBases.includes(line.lineHeightBasis)) &&
+      pitches.every(line=>measurementBases.includes(line.nextBaselineDistanceBasis)));
+    return observed.length ? [{sourceType,lineHeight:measureRange(observed.map(line=>line.lineHeightPt)),
+      lineHeightBases:[...new Set(observed.map(line=>line.lineHeightBasis))],
+      baselineDistance:measureRange(pitches.map(line=>line.nextBaselineDistancePt)),
+      baselineDistanceBases:[...new Set(pitches.map(line=>line.nextBaselineDistanceBasis))]}] : [];
+  });
+  const cellInsets = spacing.cellInsets.map(cell => {
+    assertBox(cell.boundsPt,...size);
+    requireEvidence(measurementBases.includes(cell.basis));
+    return {bboxPt:cell.boundsPt,basis:cell.basis,insetsPt:insetsOnly(cell.insetsPt)};
+  });
+  return {pageInsets,lineMetrics,cellInsets};
+}
+
+function readPage(source, alias, references, {legacy,includeCellInsets}) {
   const {pageNumber, pageSizePt, regions, text: words, readingOrder, tableCandidates, editableTables} = source;
   requireEvidence(Array.isArray(pageSizePt) && pageSizePt.length === 2 && pageSizePt.every(n => Number.isFinite(n) && n > 0));
   requireEvidence(Array.isArray(regions) && Array.isArray(words));
@@ -163,6 +216,25 @@ function readPage(source, alias, references) {
     assertBox(word.bboxPt, ...pageSizePt);
     wordsById.set(word.id, word.bboxPt);
   }
+  const graphics = legacy ? [] : (source.images ?? []).map((image,index) => {
+    const ref = `${alias}:i${index+1}`;
+    register(image,'image',ref);
+    assertBox(image.bboxPt,...pageSizePt);
+    const layer = ['background','foreground'].includes(image.layer) ? image.layer : 'unknown';
+    return {id:ref,bboxPt:image.bboxPt,layer};
+  });
+  const [width,height] = pageSizePt;
+  const area = ([l,t,r,b])=>(r-l)*(b-t);
+  const foreground = graphics.filter(image=>image.layer!=='background' && area(image.bboxPt)<.75*width*height);
+  const imageOverlaps = new Map();
+  for (const word of words) {
+    if (word.sourceType!=='ocr' || !foreground.length || area(word.bboxPt)===0) continue;
+    const [l,t,r,b] = word.bboxPt;
+    const matches = foreground.filter(({bboxPt:[x,y,right,bottom]})=>
+      Math.max(0,Math.min(r,right)-Math.max(l,x))*Math.max(0,Math.min(b,bottom)-Math.max(t,y)) >= .75*area(word.bboxPt));
+    if (matches.length) imageOverlaps.set(word.id,matches.map(image=>image.id));
+  }
+  const sourceByWord = new Map(words.map(word=>[word.id,word.sourceType]));
   const regionRefs = new Map();
   const safeRegions = regions.map((region, index) => {
     const ref = `${alias}:r${index + 1}`;
@@ -199,8 +271,13 @@ function readPage(source, alias, references) {
     requireEvidence(Array.isArray(block.textIds) && block.textIds.length > 0 && block.textIds.every(key => wordsById.has(key)));
     const overlaps = block.textIds.some(key => openWords.has(key));
     register(block, 'block', overlaps ? null : ref, block.kind);
-    return overlaps ? [] : [{id: ref, kind: block.kind, regionId: regionRefs.get(block.regionId) ?? null,
-      bboxPt: union(block.textIds.map(key => wordsById.get(key))), textItemCount: block.textIds.length}];
+    if (overlaps) return [];
+    const ocrOnly = !legacy && block.textIds.every(key=>sourceByWord.get(key)==='ocr');
+    const imageOverlapIds = ocrOnly && block.textIds.every(key=>imageOverlaps.has(key))
+      ? [...new Set(block.textIds.flatMap(key=>imageOverlaps.get(key)))] : [];
+    return [{id: ref, kind: block.kind, regionId: regionRefs.get(block.regionId) ?? null,
+      bboxPt: union(block.textIds.map(key => wordsById.get(key))), textItemCount: block.textIds.length,
+      ...(ocrOnly ? {textSource:'ocr'} : {}), ...(imageOverlapIds.length ? {imageOverlapIds} : {})}];
   });
   const seenTables = new Set();
   const safeTables = (tableCandidates ?? []).map(table => {
@@ -216,14 +293,19 @@ function readPage(source, alias, references) {
         headingItems: column.headingTextIds.length, bodyItems: column.bodyTextIds.length};
     })};
   });
+  const spacing = !legacy && source.spacing ? summarizeSpacing(source.spacing,imageOverlaps,wordsById,pageSizePt) : null;
+  if (spacing && !includeCellInsets) delete spacing.cellInsets;
   return {id: alias, pageNumber, sizePt: pageSizePt, regions: safeRegions, blocks: [...safeBlocks, ...open.flatMap(item => item.blocks)],
-    tables: [...safeTables, ...open.map(item => item.table)]};
+    tables: [...safeTables, ...open.map(item => item.table)],
+    ...(!legacy && ['pdf_native','image_pdf','mixed'].includes(source.sourceType) ? {sourceType:source.sourceType} : {}),
+    ...(graphics.length ? {graphics} : {}), ...(spacing ? {spacing} : {})};
 }
 
 const instructions = `Recommend how FlowDoc should paginate records from the supplied layout. For each decision cite target and supporting IDs from the summary. Use geometry and reading blocks. Return review with insufficient evidence when an action cannot be supported. A single selected page cannot demonstrate observed pagination even when the source is longer. A recommendation for an unseen continuation is inferred. State concrete uncertainties, using supporting IDs. The summary contains layout evidence only. Never invent IDs or document content.`;
 const openInstructions = ` A table with a null regionId has a measured heading and separate record candidates. An unresolved bodyEnd does not establish where the table ends. If a table needs review, keep flowingRows and bottomContent in review. Separate source pages containing records do not establish observed continuation.`;
+const spacingInstructions = ` The page geometry and spacing come from Import Evidence 0.2 in PDF points. Consider page insets, line heights and baseline distances separately. Estimated OCR measurements can support, but cannot establish, missing boundaries. Blocks with imageOverlapIds are OCR inside graphics; do not use them as structural evidence for header, record, or bottom policies. For review use targetIds:[] and put supporting IDs in evidenceIds.`;
 
-export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInputBytes = 48 * 1024} = {}) {
+export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInputBytes = 48 * 1024, legacy = false, includeCellInsets = true} = {}) {
   requireEvidence(evidence?.version === '0.2' && Array.isArray(evidence.pages) && evidence.pages.length > 0);
   requireEvidence(Number.isInteger(sourcePageCount) && sourcePageCount > 0 && id(model) && Number.isInteger(maxInputBytes) && maxInputBytes > 0);
   const seenPages = new Set();
@@ -231,7 +313,7 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
   const pages = evidence.pages.map((page, index) => {
     requireEvidence(page && Number.isInteger(page.pageNumber) && page.pageNumber > 0 && page.pageNumber <= sourcePageCount && !seenPages.has(page.pageNumber));
     seenPages.add(page.pageNumber);
-    return readPage(page, `p${index + 1}`, references);
+    return readPage(page, `p${index + 1}`, references,{legacy,includeCellInsets});
   });
   const sourcePagesWithRecords = pages.filter(page => page.tables.some(table => page.blocks.some(block => block.kind === 'table_record' &&
     (table.id ? block.tableId === table.id : block.regionId === table.regionId)))).map(page => page.pageNumber);
@@ -252,10 +334,13 @@ export function stagePaginationRequest(evidence, {model, sourcePageCount, maxInp
   const hasOpenSummaries = pages.some(page => page.blocks.some(block => block.kind === 'table_non_record' && block.tableId));
   const detached = ' A table_non_record block below the final measured record is separate from the flowing records. Consider it for bottomContent. For multiple independent complete forms, apply supported policies to each source page and cite its own table header, records, and detached blocks as targets.';
   const request = {model, store: false, instructions: instructions +
-    (openTables.length ? openInstructions : '') + (hasOpenSummaries ? detached : ''),
-    input: JSON.stringify({sourcePageCount, pages}),
+     (openTables.length ? openInstructions : '') + (hasOpenSummaries ? detached : '') + (legacy ? '' : spacingInstructions),
+     input: JSON.stringify({...(legacy ? {} : {evidenceVersion:evidence.version}), sourcePageCount, pages}),
     max_output_tokens: 1400, text: {format: {type: 'json_schema', name: 'flowdoc_pagination_evidence', strict: true, schema}}};
   const requestBytes = Buffer.byteLength(JSON.stringify(request));
+  if (requestBytes > maxInputBytes && !legacy && includeCellInsets && pages.some(page=>page.spacing?.cellInsets.length)) {
+    return stagePaginationRequest(evidence,{model,sourcePageCount,maxInputBytes,includeCellInsets:false});
+  }
   if (requestBytes > maxInputBytes) return review('layout-evidence-exceeds-request-budget');
   return {status: 'staged', request, requestBytes, references, selectedPageCount: pages.length, sourcePagesWithRecords,
     mayObservePagination, reviewTables};
@@ -288,11 +373,12 @@ export function interpretPaginationResponse(context, answer) {
     const isReview = value.policy === 'review';
     requireAnswer(value.basis === (isReview ? 'insufficient' : 'inferred'));
     const targets = checkReferences(value.targetIds, context);
-    const evidence = checkReferences(value.evidenceIds, context);
-    requireAnswer(isReview ? targets.length === 0 : targets.length > 0 && evidence.length > 0 &&
+    const support = checkReferences(value.evidenceIds, context);
+    requireAnswer(isReview || targets.length > 0 && support.length > 0 &&
       targets.every(target => allowedTargets[section].has(target.kind ?? target.type)));
+    const evidence = isReview ? [...new Set([...support,...targets])] : support;
     for (const item of evidence) citedPages.add(item.pageNumber);
-    return [section,{policy: value.policy, basis: value.basis, reason: value.reason, targets, evidence}];
+    return [section,{policy: value.policy, basis: value.basis, reason: value.reason, targets:isReview?[]:targets, evidence}];
   }));
   if (answer.formType === 'review') requireAnswer(sections.every(section => decisions[section].policy === 'review'));
   if (answer.paginationEvidence === 'observed') requireAnswer(citedPages.size >= 2);
@@ -305,7 +391,10 @@ export function interpretPaginationResponse(context, answer) {
     const reason = 'The source table has unresolved record or lower-bound evidence.';
     unknowns.push({reason, evidence: context.reviewTables});
     for (const section of ['flowingRows', 'bottomContent']) {
-      decisions[section] = {policy: 'review', basis: 'insufficient', reason, targets: [], evidence: context.reviewTables};
+      const prior = decisions[section];
+      decisions[section] = prior.policy==='review'
+        ? {...prior,evidence:[...new Set([...prior.evidence,...context.reviewTables])]}
+        : {policy: 'review', basis: 'insufficient', reason, targets: [], evidence: context.reviewTables};
     }
   }
   return {status: sections.some(section => decisions[section].policy === 'review') ? 'review' : 'inferred',
