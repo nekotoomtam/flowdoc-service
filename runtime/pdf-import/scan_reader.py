@@ -40,11 +40,11 @@ class OcrReadError(ValueError):
     pass
 
 
-def rasterize(page):
+def rasterize(page, dpi_limit=MAX_DPI):
     width, height = page.rect.width, page.rect.height
     dimension_bound = int(72 * (MAX_DIMENSION - 1) / max(width, height))
     area_bound = int(72 * math.sqrt((MAX_PIXELS - 2 * MAX_DIMENSION) / (width * height)))
-    dpi = min(MAX_DPI, dimension_bound, area_bound)
+    dpi = min(dpi_limit, dimension_bound, area_bound)
     if dpi < 1:
         raise ValueError("Scanned PDF page is too large to rasterize")
     pixmap = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
@@ -148,7 +148,7 @@ def words_for(gray, path, dpi, executable, language, psm, deadline, whitelist=No
         raise OcrReadError("Local OCR exceeded its per-page deadline") from None
     except (OSError, subprocess.CalledProcessError):
         raise OcrReadError("Tesseract could not run local OCR with the requested language") from None
-    rows = csv.DictReader(io.StringIO(result.stdout), delimiter='\t')
+    rows = csv.DictReader(io.StringIO(result.stdout), delimiter='\t', quoting=csv.QUOTE_NONE)
     if not rows.fieldnames or 'conf' not in rows.fieldnames or 'text' not in rows.fieldnames:
         raise OcrReadError("Tesseract did not return word positions")
     words = []
@@ -392,7 +392,7 @@ def find_counter(gray, lines, horizontal, vertical, sx, sy, read):
             'rowSpan': cell[1] if cell else None, 'rightEdgeInferred': cell[2] if cell else False}
 
 
-def read_scan(page, original_page, scratch, tesseract, language='eng', *, source_transform=False):
+def read_scan(page, original_page, scratch, tesseract, language='eng', *, evidence_assets=None):
     """Read one page; return PDF points on the deskewed input-sized canvas."""
     deadline = monotonic() + PAGE_TIMEOUT_SECONDS
     cv2.setNumThreads(1)
@@ -423,7 +423,20 @@ def read_scan(page, original_page, scratch, tesseract, language='eng', *, source
             'lines': [observed_line(line, sx, sy) for line in lines],
             'pageCounter': counter}
 
-    if source_transform:
+    if evidence_assets is not None:
+        from scan_details import color_graphics, dashed_rules
+
+        detail, detail_dpi = rasterize(page, dpi_limit=300)
+        if detail_dpi == dpi:
+            result['dashed'] = dashed_rules(gray, sx, sy)
+        else:
+            detail_height, detail_width = detail.shape
+            if angle:
+                detail_affine = cv2.getRotationMatrix2D((detail_width / 2, detail_height / 2), angle, 1)
+                detail = cv2.warpAffine(detail, detail_affine, (detail_width, detail_height), borderValue=255)
+            result['dashed'] = dashed_rules(detail, page.rect.width / detail_width, page.rect.height / detail_height)
+        del detail
+        result['graphics'] = color_graphics(page, dpi, affine, sx, sy, evidence_assets)
         # Convert the exact inverse OpenCV matrix from pixels to PDF points.
         inverse = cv2.invertAffineTransform(affine) if affine is not None else np.eye(2, 3)
         (a, b, c), (d, e, f) = inverse.tolist()

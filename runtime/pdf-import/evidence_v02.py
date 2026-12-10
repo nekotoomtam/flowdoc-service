@@ -22,6 +22,19 @@ def overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
+def box_corners(box):
+    left, top, right, bottom = box
+    return [(left, top), (right, top), (right, bottom), (left, bottom)]
+
+
+def box_area(box):
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def point_in_box(point, box):
+    return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
+
+
 def source_offset(native_page):
     # MuPDF renders the rotated CropBox. The evidence canvas is the rotated MediaBox.
     crop, media = native_page.cropbox, native_page.mediabox
@@ -46,12 +59,13 @@ def enclosing_box(points):
 
 
 class EvidenceDocument:
-    def __init__(self, document_id):
+    def __init__(self, document_id, raster_assets):
         self.styles = {}
         self.assets = {}
         self.pages = []
         self.warnings = []
         self.document_id = document_id
+        self.raster_assets = raster_assets
 
     def style_id(self, font=None, size=None, ink=None, *, basis):
         key = (font, size, tuple(ink) if ink is not None else None, basis)
@@ -124,13 +138,25 @@ class EvidenceDocument:
             width, height = size
             return [[round(max(0, min(x, width)), 3), round(max(0, min(y, height)), 3)]
                     for x, y in map_points(matrix, points)]
+        graphic_boxes = []
+        for graphic in scan['graphics']:
+            geometry = source_geometry(box_corners(graphic['boxPt']))
+            box = enclosing_box(geometry)
+            graphic_boxes.append(box)
+            if any(overlap(box, item['bboxPt']) >= .75 * max(box_area(box), box_area(item['bboxPt']))
+                   for item in page['images']):
+                continue
+            key = graphic['assetId']
+            self.assets[key] = {'id': key, 'fileName': key + '.png'}
+            add('images', 'i', 'opencv', box, assetId=key, geometryBasis='estimated')
+
         native_words = list(page['text'])
         for line in scan['lines']:
-            left, top, right, bottom = line['boxPt']
-            geometry = source_geometry([(left, top), (right, top), (right, bottom), (left, bottom)])
+            geometry = source_geometry(box_corners(line['boxPt']))
             box = enclosing_box(geometry)
-            area = (right - left) * (bottom - top)
-            if not line['text'].strip() or area <= 0:
+            area = box_area(box)
+            if (not line['text'].strip() or area <= 0
+                    or any(overlap(box, graphic) >= .75 * area for graphic in graphic_boxes)):
                 continue
             neighbors = []
             for word in native_words:
@@ -144,13 +170,26 @@ class EvidenceDocument:
                 confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(line['boxPt'][3] - line['boxPt'][1], 3),
                 geometryPt=geometry,
                 runs=[{'text': line['text'], 'styleId': self.style_id(basis='estimated')}])
-        if scan_only:
-            for orientation in ('horizontal', 'vertical'):
-                for a, b, c, width in scan[orientation]:
-                    points = [(a, b), (c, b)] if orientation == 'horizontal' else [(a, b), (a, c)]
-                    geometry = source_geometry(points)
-                    add('lines', 'l', 'opencv', enclosing_box(geometry), geometryPt=geometry, style={'basis': 'estimated', 'pattern': 'solid',
-                        'widthPt': width, 'inkRgb': None, 'dashPatternPt': None})
+        native_lines = list(page['lines'])
+
+        def add_raster_line(points, width, dash=None):
+            geometry = source_geometry(points)
+            box = enclosing_box(geometry)
+            if any(all(point_in_box(point, graphic) for point in geometry) for graphic in graphic_boxes):
+                return
+            pattern = 'dashed' if dash else 'solid'
+            if any(line['style']['pattern'] == pattern
+                   and max(abs(a - b) for a, b in zip(box, line['bboxPt'])) <= 1.5 for line in native_lines):
+                return
+            add('lines', 'l', 'opencv', box, geometryPt=geometry, style={'basis': 'estimated', 'pattern': pattern,
+                'widthPt': width, 'inkRgb': None, 'dashPatternPt': dash})
+
+        for orientation in ('horizontal', 'vertical'):
+            for a, b, c, width in scan[orientation]:
+                points = [(a, b), (c, b)] if orientation == 'horizontal' else [(a, b), (a, c)]
+                add_raster_line(points, width)
+        for line in scan['dashed']:
+            add_raster_line(line['pointsPt'], line['widthPt'], line['dashPatternPt'])
 
     def as_dict(self):
         return {'version': '0.2', 'documentId': self.document_id,

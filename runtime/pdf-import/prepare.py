@@ -42,8 +42,9 @@ def selected_pdf(source, selection, output, scratch):
 
 
 class Assets:
-    def __init__(self, folder):
+    def __init__(self, folder, prefix="asset"):
         self.folder = folder
+        self.prefix = prefix
         self.files = {}
 
     def add(self, raster):
@@ -55,7 +56,7 @@ class Assets:
             return self.files[digest]
         if len(self.files) == MAX_ASSETS or len(data) > MAX_BYTES:
             return None
-        key = f"asset{len(self.files) + 1}"
+        key = f"{self.prefix}{len(self.files) + 1}"
         (self.folder / f"{key}.png").write_bytes(data)
         self.files[digest] = key
         return key
@@ -211,9 +212,9 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
                     read_scan, tesseract, language = config
                     try:
                         scan = read_scan(native_page, original, scratch, tesseract, language,
-                                         source_transform=common is not None)
+                                         evidence_assets=common.raster_assets if common is not None else None)
                         if scan_only:
-                            scans.append({key: value for key, value in scan.items() if key != "deskewedToRenderedPt"})
+                            scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics")})
                     except (OSError, ValueError, subprocess.SubprocessError):
                         if scan_only:
                             unread.append({"originalPage": original, "reason": "scan-read-failed"})
@@ -302,7 +303,8 @@ def main():
             common = None
             if args.evidence_v02:
                 from evidence_v02 import EvidenceDocument
-                common = EvidenceDocument(hashlib.sha256(args.source.read_bytes()).hexdigest())
+                common = EvidenceDocument(hashlib.sha256(args.source.read_bytes()).hexdigest(),
+                                          Assets(args.output, prefix="ocr-asset"))
             evidence = evidence_for(selected, pages, assets, Path(temp), common)
             if common is not None:
                 (args.output / "evidence-v02.json").write_text(json.dumps(common.as_dict(), ensure_ascii=False), encoding="utf8")
