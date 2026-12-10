@@ -236,6 +236,10 @@ class EvidenceDocument:
             from native_reading_v02 import attach_reading_evidence
 
             attach_reading_evidence(page, self.styles.values())
+        if page['sourceType'] != 'image_pdf':
+            from editable_table_v02 import attach_editable_tables
+
+            attach_editable_tables(page)
 
     def as_dict(self):
         return {'version': '0.2', 'documentId': self.document_id,
