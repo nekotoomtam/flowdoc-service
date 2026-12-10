@@ -22,6 +22,29 @@ def overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
+def source_offset(native_page):
+    # MuPDF renders the rotated CropBox. The evidence canvas is the rotated MediaBox.
+    crop, media = native_page.cropbox, native_page.mediabox
+    left, right = crop.x0 - media.x0, crop.x1 - media.x0
+    top, bottom = crop.y0, crop.y1
+    return {
+        0: (left, top),
+        90: (media.height - bottom, left),
+        180: (media.width - right, media.height - bottom),
+        270: (top, media.width - right),
+    }[native_page.rotation]
+
+
+def map_points(matrix, points):
+    a, b, c, d, e, f = matrix
+    return [[a*x + b*y + c, d*x + e*y + f] for x, y in points]
+
+
+def enclosing_box(points):
+    xs, ys = zip(*points)
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 class EvidenceDocument:
     def __init__(self, document_id):
         self.styles = {}
@@ -75,10 +98,11 @@ class EvidenceDocument:
                     'inkRgb': pixel_color(edge.get('stroking_color')), 'dashPatternPt': pattern})
             for widget in native_page.widgets():
                 rect = widget.rect * native_page.rotation_matrix
+                dx, dy = source_offset(native_page)
                 value = widget.field_value
                 if value is not None and not isinstance(value, (str, bool, int, float)):
                     continue
-                add('fields', 'f', 'pdf_native', list(rect), observation={
+                add('fields', 'f', 'pdf_native', [rect.x0 + dx, rect.y0 + dy, rect.x1 + dx, rect.y1 + dy], observation={
                     'status': 'blank' if value in (None, '') else 'value',
                     'value': None if value in (None, '') else value})
 
@@ -90,13 +114,22 @@ class EvidenceDocument:
                 add('images', 'i', 'pdf_native', [x, y, x + w, y + h], assetId=key, geometryBasis='exact')
         if not scan:
             return
-        if scan['deskewDegrees']:
-            self.warnings.append({'pageNumber': original, 'reason': 'ocr-coordinates-require-deskew-transform'})
-            return
+        matrix = scan['deskewedToRenderedPt'][:]
+        offset_x, offset_y = source_offset(native_page)
+        matrix[2] += offset_x
+        matrix[5] += offset_y
+        page['ocrToSourcePt'] = matrix
+
+        def source_geometry(points):
+            width, height = size
+            return [[round(max(0, min(x, width)), 3), round(max(0, min(y, height)), 3)]
+                    for x, y in map_points(matrix, points)]
         native_words = list(page['text'])
         for line in scan['lines']:
-            box = line['boxPt']
-            area = (box[2] - box[0]) * (box[3] - box[1])
+            left, top, right, bottom = line['boxPt']
+            geometry = source_geometry([(left, top), (right, top), (right, bottom), (left, bottom)])
+            box = enclosing_box(geometry)
+            area = (right - left) * (bottom - top)
             if not line['text'].strip() or area <= 0:
                 continue
             neighbors = []
@@ -108,13 +141,15 @@ class EvidenceDocument:
             if ''.join(existing_text.casefold().split()) == ''.join(line['text'].casefold().split()):
                 continue
             add('text', 't', 'ocr', box, text=line['text'], granularity='line',
-                confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(box[3] - box[1], 3),
+                confidence=min(1, max(0, line['confidence'] / 100)), observedInkBoxHeightPt=round(line['boxPt'][3] - line['boxPt'][1], 3),
+                geometryPt=geometry,
                 runs=[{'text': line['text'], 'styleId': self.style_id(basis='estimated')}])
         if scan_only:
             for orientation in ('horizontal', 'vertical'):
                 for a, b, c, width in scan[orientation]:
-                    box = [a, b, c, b] if orientation == 'horizontal' else [a, b, a, c]
-                    add('lines', 'l', 'opencv', box, style={'basis': 'estimated', 'pattern': 'solid',
+                    points = [(a, b), (c, b)] if orientation == 'horizontal' else [(a, b), (a, c)]
+                    geometry = source_geometry(points)
+                    add('lines', 'l', 'opencv', enclosing_box(geometry), geometryPt=geometry, style={'basis': 'estimated', 'pattern': 'solid',
                         'widthPt': width, 'inkRgb': None, 'dashPatternPt': None})
 
     def as_dict(self):

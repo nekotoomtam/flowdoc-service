@@ -210,9 +210,10 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
                 else:
                     read_scan, tesseract, language = config
                     try:
-                        scan = read_scan(native_page, original, scratch, tesseract, language)
+                        scan = read_scan(native_page, original, scratch, tesseract, language,
+                                         source_transform=common is not None)
                         if scan_only:
-                            scans.append(scan)
+                            scans.append({key: value for key, value in scan.items() if key != "deskewedToRenderedPt"})
                     except (OSError, ValueError, subprocess.SubprocessError):
                         if scan_only:
                             unread.append({"originalPage": original, "reason": "scan-read-failed"})
@@ -223,7 +224,7 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
             result.append({
                 "file_page": page.page_number, "originalPage": original, "page_size_pt": [page.width, page.height],
                 "typography_observations": text,
-                "table_observations": page_tables(native_page),
+                "table_observations": None,
                 "vector_lines": [drawing(line) for line in page.lines],
                 "vector_rectangles": [
                     {**drawing(rect), "fill": bool(rect.get("fill")), "stroke": bool(rect.get("stroke"))}
@@ -235,6 +236,7 @@ def evidence_for(selected, original_pages, assets, scratch, common=None):
             })
             if common is not None:
                 common.append_page(page, native_page, result[-1], scan, scan_only, mixed)
+            result[-1]["table_observations"] = page_tables(native_page)
     evidence = {"coordinates": "PDF points from the top left", "pages": result}
     if scans or unread:
         from scan_layout import group_scanned_pages
