@@ -46,4 +46,6 @@ export async function mountWorkspaceBrowser(app: FastifyInstance, pool: Pool, co
     registerWorkspaceBrowser: (app: FastifyInstance, options: WorkspaceBrowserConfig & { pool: Pool }) => Promise<void>;
   };
   await registerWorkspaceBrowser(app, { ...config, pool });
+  const {registerWorkspaceEmbedReviews}=await import('./editor-embed-reviews.js');
+  await registerWorkspaceEmbedReviews(app,pool);
 }

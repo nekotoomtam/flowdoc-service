@@ -5,6 +5,7 @@ import type {FastifyInstance, FastifyReply, FastifyRequest} from 'fastify';
 import type {Pool, PoolClient} from 'pg';
 import {z} from 'zod/v4';
 import {copyPublishedDraftInTransaction, createAuthoring} from '../authoring/service.js';
+import {listEmbedSubmissions, submitEmbedDraft} from '../authoring/embed-submissions.js';
 import {transaction} from '../db/connection.js';
 import {OperationError} from '../errors.js';
 import {fontCatalog} from '../fonts/catalog.js';
@@ -27,6 +28,7 @@ const redeemRequest = z.strictObject({
   launchId: z.uuid(),
   ticket: z.string().regex(/^[\w-]{43}$/)
 });
+const submitRequest = z.strictObject({draftRevision:z.number().int().min(1).max(2147483647)});
 const {$schema: openDialect, ...openSchema} = z.toJSONSchema(openRequest, {target:'draft-7',io:'input'});
 type Access = z.infer<typeof openRequest> & {
   keyId: string;
@@ -192,9 +194,9 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     return session?.draftId === request.params.draftId ? session : undefined;
   }
 
-  function draftAuthoring(session: Session) {
+  function authorizeDraft(session: Session) {
     const {access,draftId} = session;
-    return createAuthoring(pool,principal(access),{imagesEnabled:false,maxOutstanding:1},async client => {
+    return async (client:PoolClient) => {
       const published = await source(client,access);
       if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       const {rows:[draft]} = await client.query<{doc_key:string}>(`
@@ -203,7 +205,11 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
         FOR UPDATE OF t`, [draftId, access.workspaceId, access.accountId, access.templateId, session.sourceId]);
       if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       return draft;
-    });
+    };
+  }
+
+  function draftAuthoring(session: Session) {
+    return createAuthoring(pool,principal(session.access),{imagesEnabled:false,maxOutstanding:1},authorizeDraft(session));
   }
 
   app.get('/api/editor/embed/fonts', async (request,reply) => {
@@ -227,6 +233,32 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
       }
     });
   }
+  const submissions='/api/editor/embed/drafts/:draftId/review-submissions';
+  app.get<{Params:{draftId:string}}>(submissions,async (request,reply) => {
+    const session=draftSession(request);
+    if (!session || (await source(pool,session.access))?.id!==session.sourceId)
+      return fail(reply,404,'TEMPLATE_NOT_FOUND');
+    return {items:await listEmbedSubmissions(pool,{draftId:session.draftId})};
+  });
+  app.post<{Params:{draftId:string}}>(submissions,async (request,reply) => {
+    const session=draftSession(request);
+    if (!session) return fail(reply,404,'TEMPLATE_NOT_FOUND');
+    const input=submitRequest.safeParse(request.body);
+    if (!input.success) return fail(reply,400,'INVALID_REQUEST');
+    const current=await draftAuthoring(session).get(session.draftId);
+    if (!current.ok) return fail(reply,current.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503,current.issues[0]?.code??'UNAVAILABLE');
+    try {
+      const submitted=await transaction(pool,async client => {
+        await authorizeDraft(session)(client);
+        return submitEmbedDraft(client,session.draftId,input.data.draftRevision,current.value);
+      });
+      if (!submitted) return fail(reply,409,'STALE_CURRENT');
+      return reply.code(submitted.created?201:200).send(submitted.submission);
+    } catch (error) {
+      if (error instanceof OperationError && error.code==='TEMPLATE_NOT_FOUND') return fail(reply,404,error.code);
+      throw error;
+    }
+  });
   const previewModule = new URL('../../trials/permission/company-preview.mjs', import.meta.url).href;
   const {registerCompanyPreview} = await import(previewModule) as {
     registerCompanyPreview: (app:FastifyInstance,pool:Pool,clearSample:undefined,personalIdentity:undefined,access:{
