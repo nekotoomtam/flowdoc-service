@@ -37,6 +37,7 @@ type Access = z.infer<typeof openRequest> & {
 type Source = {id: string};
 type Launch = {access: Access; ticketDigest: string; until: number};
 type Session = {access: Access; sourceId: string; draftId: string; until: number};
+type DraftRequest = FastifyRequest<{Params:{draftId:string}}>;
 
 export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}: {pool:Pool;workspace:WorkspaceBrowserConfig}) {
   const integrations = new Map(workspace.embed?.map(row => [row.keyId, row]));
@@ -186,6 +187,25 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     return session && session.until > Date.now() ? session : undefined;
   }
 
+  function draftSession(request: DraftRequest) {
+    const session = editorSession(request);
+    return session?.draftId === request.params.draftId ? session : undefined;
+  }
+
+  function draftAuthoring(session: Session) {
+    const {access,draftId} = session;
+    return createAuthoring(pool,principal(access),{imagesEnabled:false,maxOutstanding:1},async client => {
+      const published = await source(client,access);
+      if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+      const {rows:[draft]} = await client.query<{doc_key:string}>(`
+        SELECT t.tpl_doc_key AS doc_key FROM editor_embed_drafts e JOIN templates t ON t.tpl_id=e.draft_id
+        WHERE e.draft_id=$1 AND e.workspace_id=$2 AND e.actor_account_id=$3 AND e.template_id=$4 AND e.source_version_id=$5
+        FOR UPDATE OF t`, [draftId, access.workspaceId, access.accountId, access.templateId, session.sourceId]);
+      if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+      return draft;
+    });
+  }
+
   app.get('/api/editor/embed/fonts', async (request,reply) => {
     const session = editorSession(request);
     if (!session || !await source(pool,session.access)) return fail(reply, 401, 'EDITOR_SESSION_UNAVAILABLE');
@@ -200,21 +220,32 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
         if (!session) return fail(reply, 401, 'EDITOR_SESSION_UNAVAILABLE');
         const {draftId} = request.params;
         if (draftId !== session.draftId) return fail(reply, 404, 'TEMPLATE_NOT_FOUND');
-        const {access} = session;
-        const authoring = createAuthoring(pool,principal(access),{imagesEnabled:false,maxOutstanding:1},async client => {
-          const published = await source(client,access);
-          if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
-          const {rows:[draft]} = await client.query<{doc_key:string}>(`
-            SELECT t.tpl_doc_key AS doc_key FROM editor_embed_drafts e JOIN templates t ON t.tpl_id=e.draft_id
-            WHERE e.draft_id=$1 AND e.workspace_id=$2 AND e.actor_account_id=$3 AND e.template_id=$4 AND e.source_version_id=$5
-            FOR UPDATE OF t`, [draftId, access.workspaceId, access.accountId, access.templateId, session.sourceId]);
-          if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
-          return draft;
-        });
+        const authoring = draftAuthoring(session);
         const result = save ? await authoring.save(draftId,request.body) : await authoring.get(draftId);
         if (!result.ok) return reply.code(({TEMPLATE_NOT_FOUND:404,STALE_CURRENT:409,STORAGE_FAILED:503} as Record<string,number>)[result.issues[0]?.code??'']??422).send(result);
-        return {...result,value:{...result.value,draftId,originalTemplateId:access.templateId,sourceVersion:access.sourceVersion}};
+        return {...result,value:{...result.value,draftId,originalTemplateId:session.access.templateId,sourceVersion:session.access.sourceVersion}};
       }
     });
   }
+  const previewModule = new URL('../../trials/permission/company-preview.mjs', import.meta.url).href;
+  const {registerCompanyPreview} = await import(previewModule) as {
+    registerCompanyPreview: (app:FastifyInstance,pool:Pool,clearSample:undefined,personalIdentity:undefined,access:{
+      scope(request:DraftRequest):string|undefined;
+      canRead(request:DraftRequest):Promise<boolean>;
+      loadDraft(request:DraftRequest):Promise<unknown>;
+    })=>void;
+  };
+  registerCompanyPreview(app,pool,undefined,undefined,{
+    scope(request) {
+      return draftSession(request) ? workspaceApiKeyDigest(request.raw.headersDistinct?.authorization) : undefined;
+    },
+    async canRead(request) {
+      const session=draftSession(request);
+      return !!session && (await source(pool,session.access))?.id===session.sourceId;
+    },
+    async loadDraft(request) {
+      const session=draftSession(request);
+      if (session) return draftAuthoring(session).get(session.draftId);
+    }
+  });
 }

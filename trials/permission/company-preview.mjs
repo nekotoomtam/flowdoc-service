@@ -76,10 +76,12 @@ function runRenderer(command,args,input,env){
     child.stdin.end(JSON.stringify(input));
   });
 }
-export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
+// Both Workspace and embedded previews use the same renderer capacity.
+let active=0;
+export function registerCompanyPreview(app,pool,clearSample,personalIdentity,embedded){
   const companyBase='/api/companies/:company/drafts/:id',runs=new Map();
-  let active=0,cacheBytes=0;
-  const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
+  let cacheBytes=0;
+  const scope=req=>embedded?embedded.scope(req):JSON.stringify([req.webDigest,req.params.company,req.params.id]);
   const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
   app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
   const canStart=async req=>(await pool.query(ownerQuery,[req.params.company,req.webDigest])).rowCount>0;
@@ -91,6 +93,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     return doc;
   };
   async function permitted(req,action){
+    if(embedded)return embedded.canRead(req);
     const {company,id}=req.params;
     if(id==='unsaved')return company!==undefined&&canStart(req);
     if(!uuid.test(req.params.id))return false;
@@ -113,7 +116,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     if(!file||entry.scope!==scope(req)||!await permitted(req,entry.action))return reply.code(404).send();
     return reply.header('Cache-Control','no-store').type(file.type).send(file.bytes);
   }
-  app.delete(companyBase+'/temporary-data',async(req,reply)=>{
+  if(!embedded)app.delete(companyBase+'/temporary-data',async(req,reply)=>{
     if(!await permitted(req,'read'))return reply.code(404).send();
     for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
     await clearSample?.(req.params.company,req.webDigest,req.params.id);
@@ -122,9 +125,15 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   function renderRequest(operation){
     const working=operation==='working-preview',action=working?'edit':'read';
     return async function handlePreview(req,reply){
-      const {company,id}=req.params,body=req.body??{};
+      const {company}=req.params,id=embedded?req.params.draftId:req.params.id,body=req.body??{};
       let draft;
-      if(id==='unsaved'){
+      if(embedded){
+        const result=await embedded.loadDraft(req);
+        if(!result)return reply.code(404).send({error:'draft_unavailable'});
+        if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
+        draft=result.value;
+        if(Object.hasOwn(body,'definition')||Object.hasOwn(body,'trialPatch'))return reply.code(422).send({error:'saved_draft_required'});
+      }else if(id==='unsaved'){
         if(!working||!await canStart(req))return reply.code(404).send();
         if(!uuid.test(body.definition?.templateId)||typeof body.definition?.docKey!=='string')return reply.code(422).send({error:'invalid_definition'});
         draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
@@ -173,6 +182,10 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
         retain(req,output.body.previewId,action,output.assets);
+        if(embedded){
+          const {workerFonts,...preview}=output.body;
+          return preview;
+        }
         if(operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length){
           const faces=new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
             [faceId,{releaseId,weight,style,faceId,sha256}]));
@@ -187,6 +200,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     app.get(base+'/preview-runs/:run/assets/:asset',serveAsset);
     for(const operation of operations)app.post(base+'/'+operation,{bodyLimit:8*1024*1024},renderRequest(operation));
   }
-  registerPreviewRoutes(companyBase,['preview','working-preview','export']);
-  if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
+  if(embedded)registerPreviewRoutes('/api/editor/embed/drafts/:draftId',['preview']);
+  else{
+    registerPreviewRoutes(companyBase,['preview','working-preview','export']);
+    if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
+  }
 }
