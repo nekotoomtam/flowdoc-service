@@ -1,0 +1,220 @@
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import type {FastifyInstance, FastifyReply, FastifyRequest} from 'fastify';
+import type {Pool, PoolClient} from 'pg';
+import {z} from 'zod/v4';
+import {copyPublishedDraftInTransaction, createAuthoring} from '../authoring/service.js';
+import {transaction} from '../db/connection.js';
+import {OperationError} from '../errors.js';
+import {fontCatalog} from '../fonts/catalog.js';
+import {editorParentOrigin} from './editor-embed-config.js';
+import {workspaceApiKeyDigest} from './workspace-api-credential.js';
+import type {WorkspaceBrowserConfig} from './workspace-mode.js';
+
+const launchAge = 120_000;
+const editorAge = 30 * 60_000;
+const maxEntries = 1000;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const secret = () => randomBytes(32).toString('base64url');
+const openRequest = z.strictObject({
+  templateId: z.string().min(1).max(128),
+  sourceVersion: z.number().int().min(1).max(2147483647),
+  externalUserId: z.string().min(1).max(128),
+  parentOrigin: z.string().max(256).refine(editorParentOrigin)
+});
+const redeemRequest = z.strictObject({
+  launchId: z.uuid(),
+  ticket: z.string().regex(/^[\w-]{43}$/)
+});
+const {$schema: openDialect, ...openSchema} = z.toJSONSchema(openRequest, {target:'draft-7',io:'input'});
+type Access = z.infer<typeof openRequest> & {
+  keyId: string;
+  workspaceId: string;
+  accountId: string;
+  company: string;
+};
+type Source = {id: string};
+type Launch = {access: Access; ticketDigest: string; until: number};
+type Session = {access: Access; sourceId: string; draftId: string; until: number};
+
+export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}: {pool:Pool;workspace:WorkspaceBrowserConfig}) {
+  const integrations = new Map(workspace.embed?.map(row => [row.keyId, row]));
+  const origin = new URL(workspace.origin);
+  const html = await readFile(join(workspace.editorDist, 'phase1-editor.html'), 'utf8');
+  const launches = new Map<string, Launch>();
+  const sessions = new Map<string, Session>();
+  const moduleUrl = new URL('../../trials/permission/company-library.mjs', import.meta.url).href;
+  const {documentAccess} = await import(moduleUrl) as {documentAccess(action: 'edit', id: string): string};
+  const editAccess = documentAccess('edit', '$3');
+
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+      .header('Referrer-Policy', 'no-referrer')
+      .header('X-Content-Type-Options', 'nosniff');
+  });
+  const fail = (reply: FastifyReply, status: number, code: string) => reply.code(status).send({code});
+  function prune<T extends {until: number}>(entries: Map<string, T>) {
+    for (const [key, value] of entries) if (value.until <= Date.now()) entries.delete(key);
+  }
+
+  async function source(db: Pool | PoolClient, access: Access): Promise<Source | undefined> {
+    const actor = await db.query<{digest:string}>(
+      'SELECT pwa_key_digest AS digest FROM perm_web_accounts WHERE pwa_account_id=$1', [access.accountId]);
+    if (!actor.rows[0]) return;
+    const {rows} = await db.query<Source>(`
+      SELECT v.tv_id AS id
+      FROM templates t
+      JOIN perm_owners o ON o.po_template_id=t.tpl_id AND o.po_customer=$2 AND o.po_trashed_at IS NULL
+      JOIN template_versions v ON v.tv_template_id=t.tpl_id AND v.tv_version=$5
+      JOIN workspace_api_key_grants g ON g.wakg_template_id=t.tpl_id AND g.wakg_action='versions'
+      JOIN workspace_api_keys k ON k.wak_id=g.wakg_key_id AND k.wak_workspace_id=$4 AND k.wak_revoked_at IS NULL
+      WHERE t.tpl_id=$3 AND t.tpl_workspace_id=$4 AND k.wak_id=$6 AND ${editAccess}
+    `, [actor.rows[0].digest, access.company, access.templateId, access.workspaceId, access.sourceVersion, access.keyId]);
+    return rows[0];
+  }
+
+  const principal = (access: Access) => 'company:' + access.company + ':' + access.accountId;
+  async function openDraft(access: Access) {
+    return transaction(pool, async client => {
+      const published = await source(client, access);
+      if (!published) return;
+      const scope = [access.workspaceId, access.accountId, access.templateId, published.id];
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(scope)]);
+      const {rows:[existing]} = await client.query<{draft_id:string}>(`
+        SELECT draft_id FROM editor_embed_drafts
+        WHERE workspace_id=$1 AND actor_account_id=$2 AND template_id=$3 AND source_version_id=$4`, scope);
+      if (existing) return {sourceId: published.id, draftId: existing.draft_id};
+      const {rows:[snapshot]} = await client.query<{definition:unknown;fingerprint:string}>(`
+        SELECT tv_definition_json AS definition, tv_fingerprint AS fingerprint
+        FROM template_versions WHERE tv_id=$1 AND tv_template_id=$2`, [published.id, access.templateId]);
+      if (!snapshot) return;
+      const draftId = await copyPublishedDraftInTransaction(client, principal(access), snapshot.definition, snapshot.fingerprint);
+      await client.query(`INSERT INTO editor_embed_drafts
+        (workspace_id, actor_account_id, template_id, source_version_id, draft_id) VALUES ($1,$2,$3,$4,$5)`, [...scope, draftId]);
+      return {sourceId: published.id, draftId};
+    });
+  }
+
+  app.post('/flowdoc/v1/editor-sessions', {
+    attachValidation: true,
+    validatorCompiler: () => raw => {
+      const input = openRequest.safeParse(raw);
+      return input.success ? {value:input.data} : {error:input.error};
+    },
+    schema: {
+      summary: 'Open the embedded Editor for a published version',
+      tags: ['โครงเอกสาร'],
+      security: [{serviceToken: []}],
+      body: openSchema,
+      response: {
+        201: {
+          type:'object', additionalProperties:false, required:['launchUrl','expiresAt'],
+          properties:{launchUrl:{type:'string'},expiresAt:{type:'string',format:'date-time'}}
+        }
+      }
+    }
+  }, async (request, reply) => {
+    const keyDigest = workspaceApiKeyDigest(request.raw.headersDistinct?.authorization);
+    if (!keyDigest) return fail(reply, 401, 'INVALID_CREDENTIAL');
+    const input = openRequest.safeParse(request.body);
+    if (!input.success) return fail(reply, 400, 'INVALID_REQUEST');
+    const {rows:[key]} = await pool.query<{id:string;workspaceId:string;company:string}>(`
+      SELECT k.wak_id AS id, w.ws_id AS "workspaceId", w.ws_legacy_workspace_key AS company
+      FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
+      WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL AND w.ws_kind='company'`, [keyDigest]);
+    if (!key) return fail(reply, 401, 'INVALID_CREDENTIAL');
+    const integration = integrations.get(key.id);
+    const accountId = integration && Object.hasOwn(integration.users, input.data.externalUserId)
+      ? integration.users[input.data.externalUserId] : undefined;
+    if (!integration || integration.workspaceId !== key.workspaceId || !accountId ||
+      !integration.parentOrigins.includes(input.data.parentOrigin) ||
+      !integration.templateIds.includes(input.data.templateId)) return fail(reply, 403, 'EDITOR_EMBED_DENIED');
+    const access: Access = {...input.data, keyId:key.id, workspaceId:key.workspaceId, company:key.company, accountId};
+    if (!await source(pool, access)) return fail(reply, 403, 'EDITOR_EMBED_DENIED');
+    prune(launches);
+    if (launches.size >= maxEntries) return fail(reply, 503, 'EDITOR_EMBED_BUSY');
+    const launchId = randomUUID();
+    const ticket = secret();
+    const until = Date.now() + launchAge;
+    launches.set(launchId, {access, ticketDigest:digest(ticket), until});
+    return reply.code(201).send({
+      launchUrl: origin.origin + '/embed/editor/' + launchId + '#ticket=' + ticket,
+      expiresAt: new Date(until).toISOString()
+    });
+  });
+
+  app.get<{Params:{launchId:string}}>('/embed/editor/:launchId', async (request, reply) => {
+    const launch = launches.get(request.params.launchId);
+    if (request.headers.host !== origin.host || request.headers['sec-fetch-dest'] !== 'iframe' ||
+      !launch || launch.until <= Date.now()) return fail(reply, 404, 'EDITOR_LAUNCH_UNAVAILABLE');
+    return reply.header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; " +
+      "img-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; " +
+      "base-uri 'none'; form-action 'none'; frame-ancestors " + launch.access.parentOrigin)
+      .type('text/html').send(html);
+  });
+
+  app.post('/api/editor/embed/redeem', async (request, reply) => {
+    if (request.headers.host !== origin.host || request.headers.origin !== origin.origin)
+      return fail(reply, 403, 'EDITOR_EMBED_DENIED');
+    const input = redeemRequest.safeParse(request.body);
+    if (!input.success) return fail(reply, 400, 'INVALID_REQUEST');
+    const {launchId,ticket} = input.data;
+    const launch = launches.get(launchId);
+    if (!launch || launch.until <= Date.now() || launch.ticketDigest !== digest(ticket))
+      return fail(reply, 410, 'EDITOR_LAUNCH_UNAVAILABLE');
+    prune(sessions);
+    if (sessions.size >= maxEntries) return fail(reply, 503, 'EDITOR_EMBED_BUSY');
+    // Consume synchronously before any awaited database work.
+    launches.delete(launchId);
+    const draft = await openDraft(launch.access);
+    if (!draft) return fail(reply, 403, 'EDITOR_EMBED_DENIED');
+    const sessionToken = secret();
+    sessions.set(digest(sessionToken), {...draft, access:launch.access, until:Date.now() + editorAge});
+    return {
+      sessionToken,
+      draftId: draft.draftId,
+      sourceVersion: launch.access.sourceVersion,
+      templateId: launch.access.templateId
+    };
+  });
+
+  function editorSession(request: FastifyRequest) {
+    if (request.headers.host !== origin.host || (request.method !== 'GET' && request.headers.origin !== origin.origin)) return;
+    const key = workspaceApiKeyDigest(request.raw.headersDistinct?.authorization);
+    const session = key && sessions.get(key);
+    return session && session.until > Date.now() ? session : undefined;
+  }
+
+  app.get('/api/editor/embed/fonts', async (request,reply) => {
+    const session = editorSession(request);
+    if (!session || !await source(pool,session.access)) return fail(reply, 401, 'EDITOR_SESSION_UNAVAILABLE');
+    return {ok:true,value:await fontCatalog(pool)};
+  });
+  for (const method of ['GET','PUT'] as const) {
+    const save = method === 'PUT';
+    app.route<{Params:{draftId:string}}>({
+      method, url:'/api/editor/embed/drafts/:draftId'+(save?'/structure':''),
+      async handler(request,reply) {
+        const session = editorSession(request);
+        if (!session) return fail(reply, 401, 'EDITOR_SESSION_UNAVAILABLE');
+        const {draftId} = request.params;
+        if (draftId !== session.draftId) return fail(reply, 404, 'TEMPLATE_NOT_FOUND');
+        const {access} = session;
+        const authoring = createAuthoring(pool,principal(access),{imagesEnabled:false,maxOutstanding:1},async client => {
+          const published = await source(client,access);
+          if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+          const {rows:[draft]} = await client.query<{doc_key:string}>(`
+            SELECT t.tpl_doc_key AS doc_key FROM editor_embed_drafts e JOIN templates t ON t.tpl_id=e.draft_id
+            WHERE e.draft_id=$1 AND e.workspace_id=$2 AND e.actor_account_id=$3 AND e.template_id=$4 AND e.source_version_id=$5
+            FOR UPDATE OF t`, [draftId, access.workspaceId, access.accountId, access.templateId, session.sourceId]);
+          if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+          return draft;
+        });
+        const result = save ? await authoring.save(draftId,request.body) : await authoring.get(draftId);
+        if (!result.ok) return reply.code(({TEMPLATE_NOT_FOUND:404,STALE_CURRENT:409,STORAGE_FAILED:503} as Record<string,number>)[result.issues[0]?.code??'']??422).send(result);
+        return {...result,value:{...result.value,draftId,originalTemplateId:access.templateId,sourceVersion:access.sourceVersion}};
+      }
+    });
+  }
+}

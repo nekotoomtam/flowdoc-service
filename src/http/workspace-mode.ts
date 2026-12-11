@@ -2,11 +2,13 @@ import { access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import { readEditorEmbedConfig, type EditorEmbedIntegration } from './editor-embed-config.js';
 
 export type WorkspaceBrowserConfig = {
   origin: string;
   webRoot: string;
   editorDist: string;
+  embed?: EditorEmbedIntegration[];
 };
 
 export async function readWorkspaceConfig(env: NodeJS.ProcessEnv): Promise<WorkspaceBrowserConfig | undefined> {
@@ -32,7 +34,8 @@ export async function readWorkspaceConfig(env: NodeJS.ProcessEnv): Promise<Works
     ...['library.html', 'phase1-editor.html', 'ui-colors.css', 'font-300.ttf', 'font-400.ttf']
       .map(file => access(join(editorDist, file))),
   ]);
-  return { origin: origin.origin, webRoot, editorDist };
+  const embed = readEditorEmbedConfig(env.FLOWDOC_EDITOR_EMBED_INTEGRATIONS);
+  return { origin: origin.origin, webRoot, editorDist, ...(embed ? {embed} : {}) };
 }
 
 export async function mountWorkspaceBrowser(app: FastifyInstance, pool: Pool, config: WorkspaceBrowserConfig) {

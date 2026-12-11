@@ -32,7 +32,7 @@ function browserOrigin(value) {
   return url;
 }
 
-export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, editorDist }) {
+export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, editorDist, embed }) {
   if (process.env.PERMISSION_DOCUMENT_SCOPES !== '1' || !webRoot || !editorDist) {
     throw new Error('Workspace browser requires document scopes and bundled browser assets.');
   }
@@ -81,7 +81,9 @@ export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, edi
     if (request.headers.host !== canonical.host || (!read && request.headers.origin !== canonical.origin)) {
       return reply.code(403).send();
     }
-    if ((read && anonymousReads.has(pathname)) ||
+    const embedAsset = embed?.length && (['/font-300.ttf','/font-400.ttf','/flowdoc-sample.png'].includes(pathname) ||
+      /^\/(?:assets|wasm|worker-engine)\/[A-Za-z0-9._-]+$/.test(pathname));
+    if ((read && (anonymousReads.has(pathname) || embedAsset)) ||
         (request.method === 'POST' && pathname === '/login')) return;
 
     const id = sessionId(request);
