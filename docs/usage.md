@@ -1,6 +1,6 @@
-# คู่มือใช้งาน FlowDoc Service 0.6.1
+# คู่มือใช้งาน FlowDoc Service 0.6.2
 
-Service `0.6.1` pins Core `0.6.1` at `898259a`, the source used by the browser Preview Worker.
+Service `0.6.2` pins Core `0.6.1` at `898259a`, the source used by the browser Preview Worker.
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check `vendor/manifest.json` at that archived ref when rebuilding an existing installation.
 
@@ -11,7 +11,7 @@ experimental resource-profile configuration. This guide does not promote a
 release, installation, shared FlowDoc readiness or cross-repository status;
 Project Control governs those claims.
 
-## ชุดส่งมอบ Service 0.6.1
+## ชุดส่งมอบ Service 0.6.2
 
 ชุดนี้ใช้ Core `898259a` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
 ก่อนเปลี่ยนอิมเมจ ให้หยุดรับงานใหม่และให้อิมเมจเดิมทำงานในคิวให้จบ รวมถึงงานตรวจฟอนต์ที่ยังค้าง
@@ -20,8 +20,8 @@ Project Control governs those claims.
 สำหรับ Editor บริษัทในชุดทดลอง ให้ build อิมเมจ Preview จาก Service และไฟล์ Editor ชุดเดียวกับที่จะเปิด โดยรันจากโฟลเดอร์ Service หลัง build ทั้งสองส่วนแล้ว
 
 ```powershell
-node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:0.6.1 flowdoc-company-preview:service-0.6.1
-$env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.1'
+node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:0.6.2 flowdoc-company-preview:service-0.6.2
+$env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.2'
 ```
 
 เริ่ม Service ชุดทดลองด้วยค่านี้ ตัวระบบตรวจ SHA-256 ของ Core ในอิมเมจ Preview ก่อนเปิดให้แสดงกระดาษหรือส่งออก PDF
@@ -61,17 +61,21 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 เมื่ออัปเกรดแล้วให้รัน migration ซ้ำและตรวจว่าไม่มีไฟล์ใหม่ให้ใช้ จากนั้นทดสอบส่งออก PDF และ DOCX
 รวมถึงสิทธิ์ของ Workspace หากต้องย้อนกลับ ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจจากจุดสำรองเดียวกัน
 
-## อัปเกรดจาก migration 031 เป็น 056
+## อัปเกรดเป็น migration 056
+
+Service `0.6.1` เผยแพร่ด้วย migration ถึง 055 ส่วน `0.6.2` เพิ่มตารางเก็บผังต้นฉบับของโครงร่างที่นำเข้าจาก PDF ใน migration 056 ใช้รายการตรวจนี้เมื่ออัปเกรดจากฐานรุ่นก่อนหน้า
 
 1. ตรวจเลข migration ล่าสุดและ SHA-256 ของ Core จากอิมเมจที่รันอยู่ ระงับการรับงานใหม่ก่อนสลับรุ่น แล้วรอให้งานที่ต้องเก็บผลออกจากคิวด้วยอิมเมจเดิม ตรวจคำขอตรวจฟอนต์ที่ยังเปิดอยู่ด้วย
 2. สำรอง PostgreSQL, พื้นที่เก็บเอกสารและอัปโหลด, ฟอนต์, ภาพพื้นหลัง, การตั้งค่า และอิมเมจรุ่นเดิมจากจุดเวลาเดียวกัน กู้เป็นชุดทดสอบแยกก่อน
-3. รัน `migrate` จากอิมเมจ Service 0.6.1 กับฐานที่กู้ไว้ ตรวจว่าได้ถึง 056 และรันซ้ำแล้วไม่มี migration เพิ่ม ตรวจเจ้าของโครงและไฟล์ก่อนกับหลัง รายการเดิมที่ไม่มีเจ้าของเข้า A ตาม migration 033
+3. รัน `migrate` จากอิมเมจ Service 0.6.2 กับฐานที่กู้ไว้ ตรวจว่าได้ถึง 056 และรันซ้ำแล้วไม่มี migration เพิ่ม ตรวจเจ้าของโครงและไฟล์ก่อนกับหลัง สำหรับฐานที่ยังอยู่ที่ 031 ให้ตรวจรายการเดิมที่ไม่มีเจ้าของเข้า A ตาม migration 033
 4. เปิด Workspace บนชุดทดสอบด้วย Frontend ที่ใช้ Core คู่เดียวกัน ลองเปิดโครงเดิมทั้งพื้นที่บริษัทและพื้นที่ส่วนตัว ออก PDF กับ Word และลอง Summary กับหน้าถัดไปของ List ด้วยกุญแจที่มีสิทธิ์เฉพาะโครงที่เลือก
 5. เมื่อต้องย้อนรุ่น ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจรุ่นเดิมจากชุดสำรองเดียวกัน แล้วตรวจงานเดิมและสิทธิ์อีกครั้ง
 
 ## คลังโครง EzySuite
 
 ส่ง **กุญแจ API ของพื้นที่ทำงาน (Workspace API Key)** ใน `Authorization: Bearer <API_KEY>` ทุกคำขอ Service ใช้กุญแจระบุพื้นที่ทำงานและขอบเขตสิทธิ์
+
+Service `0.6.2` ถอด `POST /flowdoc/v1/templates/{templateId}/render` และตัวนับ `withRenderAccess` ผู้ใช้เวอร์ชันก่อนหน้าให้เลือกโครงจากคลังและส่งคำขอออกไฟล์ผ่าน `POST /documents` ด้วยโทเค็นสำหรับออกเอกสาร
 
 เริ่มใช้งานได้โดยเรียก `POST /flowdoc/v1/templates/search` ด้วยกุญแจ API และส่ง JSON `{}` เพื่อขอหน้าแรก เมื่อระบุ `workspaceId` ค่าต้องตรงกับพื้นที่ทำงานของกุญแจ API
 
@@ -301,7 +305,7 @@ validation ครบ การจำกัดคอลัมน์ไม่ใ�
 ถ้าต้องบังคับขอบเขตดังกล่าวที่ฐานข้อมูล ต้องทบทวนแบบ write gateway/policy แยก
 ก่อนให้สิทธิ์จริง รอบตรวจสิทธิ์นี้ไม่ได้เพิ่ม gateway หรือเปลี่ยน runtime
 
-Service 0.6.1 ชุดนี้ตรึง Core `0.6.1` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
+Service 0.6.2 ชุดนี้ตรึง Core `0.6.1` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
 build. รองรับ DOCX เซลล์รวม, border none, Area สุดท้ายชิดล่าง และการปรับ
 ขอบเซลล์ native โดยคง line height. ชุดทดสอบ Service รวมและคู่มือ/plugin ต้อง
 ผ่านก่อนเรียกพร้อม release; ไม่ใช่ผลติดตั้งจริง. ดูข้อจำกัด DOCX ด้านท้าย.
@@ -418,7 +422,7 @@ Owner: flowdoc-service. คู่มือนี้อธิบาย CLI, HTTP 
 `docs/domains/flowdoc-page-system-roadmap-2026-10-10.md`
 รูปแบบแม่แบบเป็นอำนาจของ Core ดู [คู่มือสร้างแม่แบบ](../../flowdoc-core/docs/template-guide.md)
 
-คู่มือนี้ตาม Service 0.6.1/Core 0.6.1; ตัวตนรุ่นที่ออกใช้อ้าง snapshot และ
+คู่มือนี้ตาม Service 0.6.2/Core 0.6.1 อ้างอิงรุ่นที่เผยแพร่จาก snapshot และ
 annotated tag หลังผ่านเกณฑ์ออกรุ่น ไม่อนุมานจากชื่อ image. candidate นี้รองรับ model20 ทั้ง font schemaVersion 1
 (Sarabun เดิม) และ 2 (คลังฟอนต์). เลข schema, รุ่นฟอนต์, รุ่นแม่แบบ และรุ่น Service
 เป็นคนละค่า. คำสั่ง publish ด้านล่างคือเผยแพร่เวอร์ชันแม่แบบ ไม่ใช่ Git release;
@@ -467,12 +471,12 @@ proxy; ไม่เพิ่ม CORS หรือ static route ให้ product
 sectionKey/instanceKey ตาม contract; อ่านค่าที่ประกาศจริง ห้ามเดา key จากชื่อหรือ UUID.
 
 ใช้ Docker Desktop แบบ Linux containers บนเครื่อง x64 และ PowerShell 7
-เปิด terminal ในโฟลเดอร์ flowdoc-service ที่มีโค้ด Service 0.6.1
+เปิด terminal ในโฟลเดอร์ flowdoc-service ที่มีโค้ด Service 0.6.2
 ไม่ต้องติดตั้งฐานข้อมูล Python หรือ Core แยกบนเครื่อง เพราะ image รวมไว้แล้ว
 การ build ครั้งแรกต้องเชื่อมต่ออินเทอร์เน็ต
 
-Compose และ `.env.example` ใช้ `flowdoc-service:0.6.1` สำหรับ registry กับ API
-และ `flowdoc-service-tests:0.6.1` สำหรับการทดสอบ ถ้ามีไฟล์ env เดิม
+Compose และ `.env.example` ใช้ `flowdoc-service:0.6.2` สำหรับ registry กับ API
+และ `flowdoc-service-tests:0.6.2` สำหรับการทดสอบ ถ้ามีไฟล์ env เดิม
 ให้ตรวจ `FLOWDOC_REGISTRY_IMAGE` และ `FLOWDOC_VERIFY_IMAGE` เพราะค่าที่ตั้งไว้มีผลแทนค่าเริ่มต้น
 ตัวอย่างด้านล่างใช้ชื่ออิมเมจแยกสำหรับการทดลอง ให้ตรวจ source, Core pin และ image ID ของชุดที่ build
 ไม่คัดลอกไฟล์ env ใหม่ทับการติดตั้งเดิม และไม่ใช้ขั้นตอนทดลองนี้อัปเกรดข้อมูลจริง
@@ -484,7 +488,7 @@ if (Test-Path .env.manual) { throw '.env.manual มีอยู่แล้ว �
 $manualPassword = [guid]::NewGuid().ToString('N')
 @(
   "FLOWDOC_DB_PASSWORD=$manualPassword"
-  'FLOWDOC_REGISTRY_IMAGE=flowdoc-service:manual-0.6.1'
+  'FLOWDOC_REGISTRY_IMAGE=flowdoc-service:manual-0.6.2'
   'FLOWDOC_API_PORT=4318'
   'EXPORT_RETAIN_FILES=false'
 ) | Set-Content -Encoding utf8 .env.manual
