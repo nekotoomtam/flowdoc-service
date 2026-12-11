@@ -8,6 +8,8 @@ import {promisify} from 'node:util';
 import {createAuthoring,createInitialInTransaction} from '../../dist/authoring/service.js';
 import {transaction} from '../../dist/db/connection.js';
 import {importResult} from '../../runtime/pdf-import/import.mjs';
+import {readPreparedPagination,requestPaginationDecision,stagePaginationRequest} from '../../runtime/pdf-import/pagination-evidence.mjs';
+import {assembleLayoutDraft} from '../../runtime/pdf-import/layout-assembly.mjs';
 import {ownerQuery} from './scope-editor.mjs';
 
 const exec=promisify(execFile);
@@ -17,26 +19,30 @@ const ttl=30*60*1000;
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const readJson=async path=>JSON.parse(await readFile(path,'utf8'));
 const owns=async(pool,company,digest)=>(await pool.query(ownerQuery,[company,digest])).rowCount>0;
-let probe,probeExpires=0;
+const probes=new Map();
+const layoutReviewEnabled=()=>process.env.PDF_IMPORT_LAYOUT_REVIEW==='1';
 
-async function runtimeReady(){
-  if(!process.env.PDF_IMPORT_MODEL?.trim()||!process.env.OPENAI_API_KEY?.trim())return false;
-  if(Date.now()>=probeExpires){
-    probeExpires=Date.now()+30000;
-    probe=(async()=>{
-      const python=process.env.PDF_IMPORT_PYTHON||'python';
-      await exec(python,['-B','-c',"import pdfplumber,pymupdf,PIL,shutil; assert all(shutil.which(p) for p in ('pdftohtml','pdftoppm','pdfunite','pdfseparate'))"],{timeout:15000,windowsHide:true});
-      if(process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
-      return true;
-    })().catch(()=>false);
-  }
-  return probe;
+async function runtimeReady(evidenceV02=layoutReviewEnabled()){
+  if(!evidenceV02&&(!process.env.PDF_IMPORT_MODEL?.trim()||!process.env.OPENAI_API_KEY?.trim()))return false;
+  const cached=probes.get(evidenceV02);
+  if(cached&&Date.now()<cached.expires)return cached.result;
+  const result=(async()=>{
+    const python=process.env.PDF_IMPORT_PYTHON||'python';
+    const extra=evidenceV02?',shapely':'';
+    const tools=evidenceV02?['pdftohtml','pdfunite','pdfseparate']:['pdftohtml','pdftoppm','pdfunite','pdfseparate'];
+    await exec(python,['-B','-c',`import pdfplumber,pymupdf,PIL,shutil,sys${extra}; assert all(shutil.which(p) for p in sys.argv[1:])`,...tools],{timeout:15000,windowsHide:true});
+    if(!evidenceV02&&process.env.PDF_IMPORT_FONT_CATALOG)await readJson(process.env.PDF_IMPORT_FONT_CATALOG);
+    return true;
+  })().catch(()=>false);
+  probes.set(evidenceV02,{expires:Date.now()+30000,result});
+  return result;
 }
 export async function companyImportAvailable(pool,company,digest){
   return await owns(pool,company,digest)&&await runtimeReady();
 }
-async function prepare(directory,pages,signal){
-  await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),'--pages',pages],{signal,timeout:600000,windowsHide:true});
+async function prepare(directory,pages,signal,evidenceV02){
+  await exec(process.env.PDF_IMPORT_PYTHON||'python',['-B',join(runtime,'prepare.py'),join(directory,'upload.pdf'),join(directory,'prepared'),
+    '--pages',pages,...(evidenceV02?['--layout-evidence-only']:[])],{signal,timeout:600000,windowsHide:true});
 }
 async function generate(prepared,signal){
   await exec(process.execPath,[join(runtime,'run.mjs'),'generate',prepared],{signal,timeout:330000,windowsHide:true});
@@ -50,7 +56,8 @@ async function temporarySample(prepared,identity,sampleRequest){
   }
   return {importSample:sampleRequest,importImages};
 }
-export function registerCompanyImport(app,pool,{generateDraft=generate,workerReady=runtimeReady}={}){
+export function registerCompanyImport(app,pool,{evidenceV02=layoutReviewEnabled(),prepareDocument=prepare,
+  generateDraft=generate,composeDraft,paginationDecision,workerReady=()=>runtimeReady(evidenceV02)}={}){
   const jobs=new Map(),samples=new Map();
   let active=false;
   const base='/api/companies/:company/pdf-import/:jobId';
@@ -73,19 +80,58 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
       dir=await mkdtemp(join(tmpdir(),'flowdoc-company-import-'));
       await writeFile(join(dir,'upload.pdf'),file,{mode:0o600});
       const prepared=join(dir,'prepared');
-      await prepare(dir,pages,signal);
+      let draftDir=prepared,layout;
+      await prepareDocument(dir,pages,signal,evidenceV02);
       signal.throwIfAborted();
       if(!await owns(pool,job.company,job.digest))throw Error('access');
-      update(job,'generate','waiting');
-      await generateDraft(prepared,signal);
+      if(evidenceV02){
+        const selectedPages=pages.split(',').map(Number);
+        const documentId=createHash('sha256').update(file).digest('hex');
+        const {evidence,sourcePageCount}=await readPreparedPagination(prepared,{documentId,selectedPages});
+        signal.throwIfAborted();
+        const model=process.env.PDF_IMPORT_MODEL?.trim();
+        const key=process.env.OPENAI_API_KEY?.trim();
+        const decide=paginationDecision??(model&&key?((context,{signal})=>requestPaginationDecision(context,{key,signal})):undefined);
+        const context=stagePaginationRequest(evidence,{model:model??'layout-review',sourcePageCount});
+        const sendReview=(code,pageNumbers)=>{job.status={stage:'review',code,pageNumbers};};
+        if(context.status==='review')return sendReview('layout-evidence-insufficient',selectedPages);
+        const covered=new Set(context.sourcePagesWithRecords);
+        const flagged=new Set(context.reviewTables.map(table=>table.pageNumber));
+        const reviewPages=selectedPages.filter(page=>!covered.has(page)||flagged.has(page));
+        if(reviewPages.length)return sendReview('layout-needs-review',reviewPages);
+        if(!composeDraft&&!decide)return sendReview('draft-composition-unavailable',selectedPages);
+        if(composeDraft){
+          update(job,'generate','local-compose');
+          await composeDraft({prepared,evidence,signal});
+        }else{
+          const unsupported=evidence.pages.filter(page=>page.sourceType!=='pdf_native').map(page=>page.pageNumber);
+          if(unsupported.length)return sendReview('layout-needs-review',unsupported);
+          update(job,'generate','waiting');
+          const decision=await decide(context,{evidence,signal});
+          signal.throwIfAborted();
+          update(job,'generate','assemble');
+          draftDir=join(dir,'assembled');
+          const result=await assembleLayoutDraft({dir:prepared,out:draftDir,decision,embedTableAnchor:false});
+          if(result.status!=='preview')return sendReview('layout-needs-review',result.pageNumbers??selectedPages);
+          const report=await readJson(join(draftDir,'compile-report.json'));
+          const measured=({pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form,sectionDefinitionId})=>
+            ({pageSize,strokes,tableBoxPt,tableNodeId,headingNodeId,anchors,form,sectionDefinitionId});
+          layout=report.pages?{pages:report.pages.map(measured)}:measured(report);
+        }
+      }else{
+        update(job,'generate','waiting');
+        await generateDraft(prepared,signal);
+      }
       signal.throwIfAborted();
       update(job,'validate','schema');
-      const identity=await readJson(join(prepared,'identity.json'));
-      const {definition,sampleRequest}=importResult(await readJson(join(prepared,'draft.json')),identity);
+      const draft=await readJson(join(draftDir,'draft.json'));
+      const identity=layout?{templateId:draft.definition.templateId,docKey:draft.definition.docKey,assets:draft.assetBindings}:
+        await readJson(join(draftDir,'identity.json'));
+      const {definition,sampleRequest}=importResult(draft,identity);
       const authoring=createAuthoring(pool,'company-import:'+job.company,{maxOutstanding:1,imagesEnabled:false});
       const checked=await authoring.validate({definition,sampleRequest},signal);
       if(!checked.ok||!checked.value.composed)throw Error('invalid');
-      const sample=await temporarySample(prepared,identity,sampleRequest);
+      const sample=await temporarySample(draftDir,identity,sampleRequest);
       signal.throwIfAborted();
       update(job,'validate','saving');
       const saved=await transaction(pool,async client=>{
@@ -96,6 +142,8 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
           definition:{...definition,docKey:'editor-draft-'+job.id,examples:[]},
         });
         await client.query('INSERT INTO perm_owners(po_template_id,po_customer) VALUES ($1,$2)',[value.templateId,job.company]);
+        if(layout)await client.query('INSERT INTO draft_import_layouts(template_id,definition_fingerprint,layout_json) VALUES ($1,$2,$3)',
+          [value.templateId,value.fingerprint,JSON.stringify(layout.pages?layout:{...layout,sectionDefinitionId:definition.sections[0].id})]);
         return value;
       });
       sample.importSample={...sample.importSample,docKey:saved.docKey};
@@ -154,5 +202,5 @@ export function registerCompanyImport(app,pool,{generateDraft=generate,workerRea
     const live=await pool.query('SELECT FROM perm_owners WHERE po_customer=$1 AND po_template_id=$2 AND po_trashed_at IS NULL',[company,id]);
     return live.rowCount?sample:{};
   }
-  return {available,readSample,clearSample};
+  return {available,readSample,clearSample,mode:evidenceV02?'layout-review':undefined};
 }

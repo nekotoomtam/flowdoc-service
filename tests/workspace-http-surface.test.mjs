@@ -28,7 +28,9 @@ test('Workspace HTTP surface mounts browser and partner APIs without internal ro
     await app.ready();
     expect(app.hasRoute({ method: 'POST', url: '/login' })).toBe(true);
     expect(app.hasRoute({ method: 'GET', url: '/guide.html' })).toBe(true);
-    expect(app.hasRoute({ method: 'GET', url: '/flowdoc/v1/context' })).toBe(true);
+    expect(app.hasRoute({ method: 'GET', url: '/flowdoc/v1/context' })).toBe(false);
+    expect((await app.inject('/flowdoc/v1/context')).statusCode).toBe(404);
+    expect(app.hasRoute({ method: 'POST', url: '/api/workspaces/:workspaceId/api-keys/:keyId/verify' })).toBe(true);
     expect(app.hasRoute({ method: 'GET', url: '/templates/:docKey/contract' })).toBe(false);
     for (const [method, url] of [['POST', '/jobs'], ['POST', '/uploads'], ['POST', '/documents']]) {
       expect(app.hasRoute({ method, url })).toBe(false);

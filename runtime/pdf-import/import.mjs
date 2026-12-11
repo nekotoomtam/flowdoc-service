@@ -5,6 +5,43 @@ const guide = new URL('structure-and-data.txt', import.meta.url);
 const contract = new URL('model20-contract.txt', import.meta.url);
 const badText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u;
 
+function mergedPageCounterSupported(validateTemplate){
+  // Two Core builds can share a package version. Probe the exact authored shape.
+  const pt=value=>({value,unit:'pt'});
+  const inputSchema={type:'object',fields:{}};
+  const text=(id,children,props={})=>({id,type:'text-block',role:{role:'paragraph'},props:{textStyleId:'body',...props},children});
+  const row=(id,cellIds)=>({id,type:'table-row',props:{allowBreak:false},cellIds});
+  const cell=(id,columnIndex,childIds,span={})=>({id,type:'table-cell',props:{columnIndex,...span},childIds});
+  const table={id:'table',type:'table',props:{headerRowCount:0,repeatHeaderRows:false},
+    columns:[{width:pt(100)},{width:pt(100)}],rowIds:['first','second']};
+  const counter=text('counter',[{id:'current',type:'system-page-field',field:'current',width:pt(12)}],{pageFieldLayout:'compact'});
+  return validateTemplate({
+    schemaVersion:1,nodeModelVersion:20,version:1,
+    templateId:'01000000-0000-4000-8000-000000000001',docKey:'import-capability',name:'Import capability',
+    book:{contentSlot:'body',defaultPageLayoutId:'normal'},
+    pageLayouts:{normal:{page:{size:'A4',orientation:'portrait',margin:{top:pt(36),right:pt(36),bottom:pt(36),left:pt(36)}}}},
+    styles:{body:{fontFamilyKey:'sarabun',fontWeight:'normal',fontSize:pt(10),lineHeightPt:12}},globalSchema:inputSchema,examples:[],
+    sections:[{id:'01000000-0000-4000-8000-000000000002',sectionKey:'form',label:'Form',nameBase:'Form',inputSchema,
+      numbering:{mode:'restart',startAt:1},
+      source:{kind:'authored',repeats:[],fragment:{rootIds:['body'],nodes:{body:text('body',[{id:'literal',type:'text',text:'Body'}])}}},
+      header:{baseTextStyleId:'body',inputSchema,fragment:{rootIds:['table'],nodes:{
+        table,first:row('first',['leftFirst','merged']),second:row('second',['leftSecond']),
+        leftFirst:cell('leftFirst',0,[]),leftSecond:cell('leftSecond',0,[]),merged:cell('merged',1,['counter'],{rowSpan:2}),counter,
+      }}},
+    }],
+  }).ok;
+}
+
+async function pageCounterInstructions(){
+  const {validateTemplate}=await import('@flowdoc/core');
+  const capability='Page counter capability of the installed Core: ';
+  const fields='For a confirmed running page counter use a text-block with props.pageFieldLayout:"compact" and ordered inline text and {id,type:"system-page-field",field:"current"|"total"|"sectionTotal",width:{value:n,unit:"pt"}} children. The compact block must fit one line after substituting digits. Keep the literal label and punctuation around field runs, and reserve enough digit width. Page counter values come from Core after pagination. Omit them from inputSchema and sampleRequest.';
+  const placement=mergedPageCounterSupported(validateTemplate)
+    ? 'Compact counters are supported in page bands and in a direct text-block child of a band table cell, including a merged cell. Keep the counter in the observed cell with its measured left/top inset or alignment. For a vertical merge use rowSpan on the origin and omit covered cells in later rows. In a band grid use headerRowCount:0 for that merge. Never move the counter to the band edge or a root paragraph merely to encode it.'
+    : 'Compact counters are supported in the running band, but not inside this Core build’s band table cells. For a counter inside a cell keep the position as editable source text and report the native counter limitation. Do not move it outside its cell.';
+  return capability+placement+' '+fields;
+}
+
 export function buildRequest(model,identity,pdf,evidence,instructions){
   return {
     model, store:false, max_output_tokens:19000,
@@ -71,7 +108,8 @@ export async function generateDraft({pdf,evidence,identity,model,key,receiptPath
     });
     fontProfile='Host font profile: schemaVersion 2. Use font:{kind:"library",releaseId,weight,style} in every named text style. Match source family and face to this available catalog: '+JSON.stringify(releases);
   }
-  const request=buildRequest(model,identity,pdf,evidence,instructions+'\n\n'+fontProfile);
+  const counterProfile=await pageCounterInstructions();
+  const request=buildRequest(model,identity,pdf,evidence,instructions+'\n\n'+counterProfile+'\n\n'+fontProfile);
   const response=await fetch('https://api.openai.com/v1/responses',{
     method:'POST',redirect:'error',
     headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},

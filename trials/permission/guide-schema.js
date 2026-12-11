@@ -4,7 +4,7 @@ if(host){
   const result=host.querySelector('.schema-result'),table=host.querySelector('tbody');
   let revision=0;
   const el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n;};
-  const types={area:'รายการรูปแบบ (array)',array:'รายการ (array)',string:'ข้อความ (string)',number:'ตัวเลข (number)',image:'รหัสรูปภาพ (UUID string)',link:'ลิงก์ (object)'};
+  const types={area:'รายการรูปแบบ (array)',array:'รายการ (array)',string:'ข้อความ (string)',number:'ตัวเลข (number)',image:'รูปภาพ (แนบไฟล์)',link:'ลิงก์ (object)'};
   function display(model){
     table.replaceChildren();
     function rows(fields,path,condition){
@@ -33,11 +33,11 @@ if(host){
   }
   async function refresh(initial=false){
     const current=++revision;
-    result.hidden=true;status.textContent='กำลังอ่านรุ่นที่ API ใช้…';
+    result.hidden=true;status.textContent='กำลังอ่านข้อมูลรุ่นเผยแพร่…';
     const url=new URL('/guide/schema-example',location.origin);
     url.searchParams.set('company',new URL(location.href).searchParams.get('company')??'');
     if(!initial){
-      if(!template.value){status.textContent='เลือกโครงเพื่อดูตัวแปรของรุ่นที่ API ใช้';return;}
+      if(!template.value){status.textContent='เลือกโครงเพื่อดูตัวแปรของรุ่นเผยแพร่';return;}
       url.searchParams.set('templateId',template.value);
 
     }
@@ -47,11 +47,11 @@ if(host){
       const model=await response.json();if(current!==revision)return;
       if(initial){
         for(const doc of model.templates)template.add(new Option(doc.name,doc.id));
-        status.textContent=model.templates.length?'เลือกโครงเพื่อดูตัวแปรของรุ่นที่ API ใช้':'ไม่มีโครงที่บัญชีนี้เห็นรายการและดูรูปแบบข้อมูลได้';
+        status.textContent=model.templates.length?'เลือกโครงเพื่อดูตัวแปรของรุ่นเผยแพร่':'ไม่มีโครงที่บัญชีนี้เห็นรายการและดูรูปแบบข้อมูลได้';
         return;
       }
       if(!model.version){status.textContent='โครงนี้ยังไม่มีรุ่นเผยแพร่';return;}
-      display(model);status.textContent='รุ่นที่ API ใช้ · '+model.version;result.hidden=false;
+      display(model);status.textContent='รุ่นเผยแพร่ที่เลือก · '+model.version;result.hidden=false;
     }catch(error){if(current===revision)status.textContent=error.message;}
   }
   template.onchange=()=>refresh();

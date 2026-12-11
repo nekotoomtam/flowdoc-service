@@ -2,6 +2,7 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,8 +42,9 @@ def selected_pdf(source, selection, output, scratch):
 
 
 class Assets:
-    def __init__(self, folder):
+    def __init__(self, folder, prefix="asset"):
         self.folder = folder
+        self.prefix = prefix
         self.files = {}
 
     def add(self, raster):
@@ -54,7 +56,7 @@ class Assets:
             return self.files[digest]
         if len(self.files) == MAX_ASSETS or len(data) > MAX_BYTES:
             return None
-        key = f"asset{len(self.files) + 1}"
+        key = f"{self.prefix}{len(self.files) + 1}"
         (self.folder / f"{key}.png").write_bytes(data)
         self.files[digest] = key
         return key
@@ -136,22 +138,105 @@ def source_outlines(page, observations, assets, original_page):
     return report
 
 
-def evidence_for(selected, original_pages, assets, scratch):
+def scan_image_page(page, text, native_page):
+    area = page.width * page.height
+    for image in page.images:
+        width = max(0, min(page.width, image["x1"]) - max(0, image["x0"]))
+        height = max(0, min(page.height, image["bottom"]) - max(0, image["top"]))
+        if width * height >= .75 * area:
+            if not text:
+                return True
+            # OCR added by a scanner may be in an invisible text layer.
+            return not any(span["type"] != 3 and span.get("opacity", 1) > 0
+                           for span in native_page.get_texttrace())
+    return False
+
+
+def default_ocr_language(tesseract):
+    try:
+        languages = subprocess.run([tesseract, "--list-langs"], capture_output=True, check=True,
+                                   encoding="utf-8", errors="replace", timeout=4).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return "eng"
+    return "tha+eng" if {"tha", "eng"}.issubset(line.strip() for line in languages) else "eng"
+
+
+def scan_runtime():
+    configured = os.environ.get("PDF_IMPORT_TESSERACT")
+    tesseract = shutil.which(configured or "tesseract")
+    if not tesseract and not configured and os.name == "nt":
+        installed = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Tesseract-OCR" / "tesseract.exe"
+        if installed.is_file():
+            tesseract = str(installed)
+    if not tesseract:
+        return None, "tesseract-unavailable"
+    try:
+        from scan_reader import read_scan
+    except ImportError:
+        return None, "opencv-unavailable"
+    language = os.environ.get("PDF_IMPORT_OCR_LANG")
+    language = default_ocr_language(tesseract) if language is None else language.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+)*", language):
+        return None, "invalid-ocr-language"
+    return (read_scan, tesseract, language), None
+
+
+def evidence_for(selected, original_pages, assets, scratch, common=None, *, layout_only=False):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
-    poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
     shapes = ElementTree.parse(geometry).getroot().findall("page")
-    canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+    canvases = []
+    if not layout_only:
+        poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
+        canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+        if len(canvases) != len(original_pages):
+            raise ValueError("PDF raster count does not match selected pages")
     result = []
+    scans, unread = [], []
+    runtime = None
     with pdfplumber.open(selected) as pdf, pymupdf.open(selected) as native:
-        for page, shape, raster, original in zip(pdf.pages, shapes, canvases, original_pages, strict=True):
+        for page, shape, original in zip(pdf.pages, shapes, original_pages, strict=True):
             text = text_observations(page)
-            with Image.open(raster) as bitmap:
+            native_page = native[page.page_number - 1]
+            scan_only = scan_image_page(page, text, native_page)
+            mixed = common is not None and not scan_only and any(
+                (image['x1'] - image['x0']) * (image['bottom'] - image['top']) >= .15 * page.width * page.height
+                for image in page.images
+            )
+            scan = None
+            if scan_only or mixed:
+                runtime = runtime if runtime is not None else scan_runtime()
+                config, unavailable = runtime
+                if unavailable:
+                    if scan_only and not layout_only:
+                        unread.append({"originalPage": original, "reason": unavailable})
+                    if common is not None:
+                        common.warnings.append({"pageNumber": original, "reason": unavailable})
+                else:
+                    read_scan, tesseract, language = config
+                    try:
+                        scan = read_scan(native_page, original, scratch, tesseract, language,
+                                         evidence_assets=common.raster_assets if common is not None else None)
+                        if scan_only and not layout_only:
+                            scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics", "textInk")})
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        if scan_only and not layout_only:
+                            unread.append({"originalPage": original, "reason": "scan-read-failed"})
+                        if common is not None:
+                            common.warnings.append({"pageNumber": original, "reason": "scan-read-failed"})
+            observed = {"originalPage": original, "page_size_pt": [page.width, page.height]}
+            if layout_only:
+                observed["images"] = image_observations(shape, page.width, page.height, assets, scratch)
+                common.append_page(page, native_page, observed, scan, scan_only, mixed)
+                page.close()
+                continue
+            with Image.open(canvases[page.page_number - 1]) as bitmap:
                 rules = writing_rules(page, bitmap, assets)
             result.append({
-                "file_page": page.page_number, "originalPage": original, "page_size_pt": [page.width, page.height],
+                "file_page": page.page_number,
+                **observed,
                 "typography_observations": text,
-                "table_observations": page_tables(native[page.page_number - 1]),
+                "table_observations": None,
                 "vector_lines": [drawing(line) for line in page.lines],
                 "vector_rectangles": [
                     {**drawing(rect), "fill": bool(rect.get("fill")), "stroke": bool(rect.get("stroke"))}
@@ -161,7 +246,20 @@ def evidence_for(selected, original_pages, assets, scratch):
                 "source_writing_rules": rules,
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
-    return {"coordinates": "PDF points from the top left", "pages": result}
+            if common is not None:
+                common.append_page(page, native_page, result[-1], scan, scan_only, mixed)
+            result[-1]["table_observations"] = page_tables(native_page)
+    if layout_only:
+        return None
+    evidence = {"coordinates": "PDF points from the top left", "pages": result}
+    if scans or unread:
+        from scan_layout import group_scanned_pages
+        evidence["scanLayouts"] = {
+            "coordinates": "PDF points from the top left of the deskewed page",
+            **group_scanned_pages(scans),
+            "unreadPages": unread,
+        }
+    return evidence
 
 
 def writing_rules(page, bitmap, assets):
@@ -201,6 +299,9 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--pages", type=lambda value: [int(page) for page in value.split(",")])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--evidence-v02", action="store_true")
+    mode.add_argument("--layout-evidence-only", action="store_true")
     args = parser.parse_args()
     if args.source.stat().st_size > MAX_BYTES:
         raise ValueError("Source PDF exceeds the import size limit")
@@ -214,8 +315,25 @@ def main():
             selected = args.output / "selected.pdf"
             pages, count = selected_pdf(args.source.resolve(), args.pages, selected, Path(temp))
             assets = Assets(args.output)
-            evidence = evidence_for(selected, pages, assets, Path(temp))
-        metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values()), "evidence": evidence}
+            common = None
+            if args.evidence_v02 or args.layout_evidence_only:
+                from evidence_v02 import EvidenceDocument
+                digest = hashlib.sha256()
+                with args.source.open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                common = EvidenceDocument(digest.hexdigest(),
+                                          Assets(args.output, prefix="ocr-asset"),
+                                          Assets(args.output, prefix="pdf-asset"))
+            evidence = evidence_for(selected, pages, assets, Path(temp), common, layout_only=args.layout_evidence_only)
+            if common is not None:
+                with (args.output / "evidence-v02.json").open("w", encoding="utf8") as file:
+                    json.dump(common.as_dict(), file, ensure_ascii=False)
+        metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values())}
+        if not args.layout_evidence_only:
+            metadata["evidence"] = evidence
+        if common is not None:
+            metadata["evidenceV02"] = {"version": "0.2", "file": "evidence-v02.json", "warnings": common.warnings}
         (args.output / "prepared.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf8")
     except Exception:
         for staged in args.output.iterdir():

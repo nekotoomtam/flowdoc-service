@@ -141,7 +141,10 @@ export function registerCompanyLibrary(app,pool,options={}) {
           'description',NULL::text,'revision',CASE WHEN ${documentAccess('read','t.tpl_id')} THEN c.tc_revision END,'updatedAt',t.tpl_updated_at,'readOnly',NOT ${documentAccess('edit','t.tpl_id')},'publishedVersions',CASE WHEN ${documentAccess('versions','t.tpl_id')} THEN ARRAY(SELECT v.tv_version FROM template_versions v WHERE v.tv_template_id=t.tpl_id ORDER BY v.tv_version DESC) END,'canPublish',${documentAccess('publish','t.tpl_id')},'canRead',${documentAccess('read','t.tpl_id')})
           FROM perm_owners o JOIN templates t ON t.tpl_id=o.po_template_id JOIN template_current c ON c.tc_template_id=o.po_template_id
           WHERE o.po_customer=$2 AND ${listAccess} ORDER BY t.tpl_updated_at DESC,t.tpl_id) AS items`,params);
-    return result.allowed?{items:result.items,isOwner:result.isOwner,canCreate:result.isOwner||result.tagCanCreate,canImport:result.isOwner&&Boolean(await importer?.available(req.params.company,req.webDigest))}:reply.code(403).send();
+    if(!result.allowed)return reply.code(403).send();
+    const canImport=result.isOwner&&Boolean(await importer?.available(req.params.company,req.webDigest));
+    return {items:result.items,isOwner:result.isOwner,canCreate:result.isOwner||result.tagCanCreate,canImport,
+      ...(canImport&&importer?.mode?{pdfImportMode:importer.mode}:{})};
   });
   app.get(base+'/drafts/:id/access',async(req,reply)=>{
     const params=[req.webDigest,req.params.company,req.params.id];

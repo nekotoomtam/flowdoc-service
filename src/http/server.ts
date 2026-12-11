@@ -7,7 +7,6 @@ import {rendererIdentity} from '../fonts/snapshot.js';
 import {readFileSync} from 'node:fs';
 import {registerEzySuiteApi} from './ezysuite-api.js';
 import {mountWorkspaceBrowser,type WorkspaceBrowserConfig} from './workspace-mode.js';
-import type {PublishedPdfDependencies} from './render-published-pdf.js';
 import {registerDocuments,type Documents} from './documents.js';
 import {registerFontsAdmin,checkFontAdminAccess,type FontAdminAccess} from './fonts-admin.js';
 import {fontRoot} from '../fonts/snapshot.js';
@@ -26,7 +25,7 @@ import type {Uploads} from '../uploads/service.js';
 import {registerUploads} from './uploads.js';
 import {registerAuthoring,checkAuthoringAccess,type AuthoringAccess} from './authoring.js';
 const status=(code:string)=>({QUEUE_FULL:503,UNKNOWN_SECTION:422,UNKNOWN_FORMAT:422,SECTION_INPUT_SHAPE:422,SECTION_ASSEMBLY_EMPTY:422,SECTION_INSTANCE_DUPLICATE:422,SECTION_KEY_UNKNOWN:422,INVALID_JOB_ID:400,INVALID_DATA:422,TYPE_MISMATCH:422,MISSING_REQUIRED:422,EMPTY_CONTENT:422,EXPANSION_LIMIT:422,IMAGE_JOBS_UNAVAILABLE:422,INVALID_UPLOAD:422,INVALID_RESOURCE:422,UPLOAD_NOT_FOUND:404,UPLOAD_GONE:410,UPLOAD_CONFLICT:409,UPLOAD_INCOMPLETE:409,TEMPLATE_NOT_FOUND:404,VERSION_NOT_FOUND:404,JOB_NOT_FOUND:404,OUTPUT_GONE:410}[code]??503);
-export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean;bodyLimit?:number;uploads?:Uploads;imagesEnabled?:boolean;maxOutstanding?:number;authoring?:AuthoringAccess;fontAdmin?:FontAdminAccess;fontStorageRoot?:string;tasks?:Documents;workerLauncher?:WorkerLauncher;fontInspector?:FontInspector;preflight?:FontPreflightGate;workspace?:WorkspaceBrowserConfig;ezysuitePdf?:PublishedPdfDependencies}){
+export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean;bodyLimit?:number;uploads?:Uploads;imagesEnabled?:boolean;maxOutstanding?:number;authoring?:AuthoringAccess;fontAdmin?:FontAdminAccess;fontStorageRoot?:string;tasks?:Documents;workerLauncher?:WorkerLauncher;fontInspector?:FontInspector;preflight?:FontPreflightGate;workspace?:WorkspaceBrowserConfig}){
  if(process.env.FLOWDOC_WORKER_ISOLATION==='required'&&(!deps.workerLauncher||!deps.fontInspector||!deps.preflight?.render))throw new OperationError('UNAVAILABLE','service','Worker dependencies unavailable');
  if(deps.authoring)checkAuthoringAccess(deps.authoring);
  if(deps.fontAdmin)checkFontAdminAccess(deps.fontAdmin,deps.authoring?.token);
@@ -43,7 +42,7 @@ export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean
  app.addHook('onClose',()=>preflight.stop());
  app.setErrorHandler((error,request,reply)=>{const e=error as {statusCode?:number};const code=e.statusCode===413?413:e.statusCode&&e.statusCode>=400&&e.statusCode<500?400:503;reply.code(code).send(failure(new OperationError(code===413?'BODY_TOO_LARGE':code===400?'INVALID_REQUEST':'UNAVAILABLE','request',code===413?'Request exceeds size limit':code===400?'Invalid request':'Service unavailable')));});
  app.get('/health',async(_req,reply)=>{try{if(!ready()||deps.tasks&&!await deps.tasks.intake.storageReady())throw Error();await deps.pool.query('SELECT 1');return {ok:true,value:{ready:true},warnings:[]};}catch{reply.code(503);return failure(new OperationError('UNAVAILABLE','service','Service unavailable'));}});
- const ezysuite={pool:deps.pool,...(deps.ezysuitePdf?{pdf:deps.ezysuitePdf}:{})};
+ const ezysuite={pool:deps.pool};
  const workspace=deps.workspace;
  if(workspace){
   app.register(async routes=>mountWorkspaceBrowser(routes,deps.pool,workspace));
