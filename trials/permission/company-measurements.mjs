@@ -29,6 +29,7 @@ function sampleFor(definition){
           .map(a=>({format:a.key,data:values(a.inputSchema)}));break;
         case 'array':fields[key]=[values(f.items)];break;
         case 'number':fields[key]=1;break;
+        case 'date':fields[key]='2026-01-01';break;
         case 'link':fields[key]={type:'url',value:'https://example.com'};break;
         case 'image':
           if(f.required){

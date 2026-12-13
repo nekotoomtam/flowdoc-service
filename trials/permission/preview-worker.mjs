@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {validateTemplate,prepareGeneration,composeDocument,loadBundledResources,loadLibraryFonts} from '@flowdoc/core';
 import {layoutPreview} from './trial-engine-layout.mjs';
 import {trialImages} from './trial-preview-images.mjs';
-import {markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
+import {markBlankDates,markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
 import {createTrialExports} from './trial-export.mjs';
 import {glyphPaths,projectOriginalPage} from './preview-page.mjs';
 import {projectImportedLayout} from './layout-strokes.mjs';
@@ -56,11 +56,12 @@ async function render({draft,body,operation,snapshot,importLayout}){
   const sample={docKey:draft.docKey,version:definition.version,data:trial.data,sections:trial.sections};
   const resources=await resourcesFor();
   let engineMs=0;
-  async function layout(blanks){
-    const {input,marks}=previewInput(sample,blanks);
+  async function layout(blanks,omitDates=false){
+    const {input,marks}=previewInput(sample,blanks,definition);
     const prepared=take(prepareGeneration(template,input));
     const resolved=take(composeDocument(template,prepared));
     markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
+    markBlankDates(definition,resolved,sample,trial.dateBlanks,omitDates);
     const {assets,dimensions}=await trialImages(trial.images,resolved);
     const start=performance.now();
     const result=await layoutPreview(resolved,resources,dimensions);
@@ -69,8 +70,8 @@ async function render({draft,body,operation,snapshot,importLayout}){
   }
   let laidOut=await layout(trial.blanks),blankMarkersOmitted=false;
   // A label can wrap in a fixed band even when the document's actual blank value fits.
-  if(!laidOut.result.ok&&trial.blanks?.length&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
-    const fallback=await layout([]);
+  if(!laidOut.result.ok&&(trial.blanks?.length||trial.dateBlanks?.length)&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
+    const fallback=await layout([],true);
     if(fallback.result.ok){laidOut=fallback;blankMarkersOmitted=true;}
   }
   const {result,prepared,resolved,assets}=laidOut;

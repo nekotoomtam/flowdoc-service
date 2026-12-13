@@ -1,1 +1,2 @@
 fonttools==4.58.2
+PyMuPDF==1.28.2

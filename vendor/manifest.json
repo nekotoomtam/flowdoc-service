@@ -1,10 +1,10 @@
 {
   "name": "@flowdoc/core",
   "version": "0.6.1",
-  "file": "flowdoc-core-0.6.1-898259a.tgz",
-  "sha256": "024dd582926e35fdd3b8362c7eae81a81ded45000dc255799485c22c189ae27b",
-  "sourceCommit": "898259a50c560fed08d9d3716d2ddcff754e7570",
-  "sourceArtifact": "Compiled Core 898259a with the verified Linux native resources from the previous pin",
+  "file": "flowdoc-core-0.6.1-77de5af.tgz",
+  "sha256": "894677a223960f977a7a8c80680c9970d237cf9fea8eb9182b68121ef1ef9d0b",
+  "sourceCommit": "77de5af4ef1d74fcbcc31db61ea9c23b6e55cb66",
+  "sourceArtifact": "Compiled Core 77de5af with checksum-verified Linux native resources from Core 898259a",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
   "delivery": "Service development Core pin",
   "capabilities": {

@@ -56,3 +56,18 @@ it('roundtrips numeric field payloads and structured Formula with existing varia
  expect(record.variables.find(v=>v.key==='total')).toMatchObject({typeId:110007,payload:{formula:fields.total.formula}});
  expect(assemble(record,template.version)).toEqual(template);
 });
+
+it('roundtrips date fields and their metadata in global, header and nested row storage',()=>{
+ const template=model20Fixture();
+ const date={type:'date',timeZone:'Asia/Bangkok',default:'2028-02-29'};
+ template.globalSchema.fields.issueDate=date;
+ template.sections[0].header.inputSchema.fields.shipDate={type:'date'};
+ template.sections[0].inputSchema.fields.rows={type:'array',items:{type:'object',fields:{eta:{type:'date',required:true}}}};
+ const record=decompose(template,randomUUID);
+ const dates=record.variables.filter(v=>v.typeId===110008);
+ expect(dates.map(v=>v.key).sort()).toEqual(['eta','issueDate','shipDate']);
+ expect(dates.find(v=>v.key==='eta').parentId).toBe(record.variables.find(v=>v.key==='rows').id);
+ const restored=assemble(record,template.version);
+ expect(restored).toEqual(template);
+ expect(valid(restored).fingerprint).toBe(valid(template).fingerprint);
+});

@@ -26,6 +26,8 @@ COPY \
      trials/permission/company-import.mjs \
      trials/permission/company-library.mjs \
      trials/permission/company-measurements.mjs \
+     trials/permission/measurement-render.mjs \
+     trials/permission/measurement-pages.py \
      trials/permission/company-offboarding.mjs \
      trials/permission/company-preview.mjs \
      trials/permission/company-releases.mjs \
