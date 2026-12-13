@@ -38,9 +38,20 @@ export async function registerLibrary(app,pool,options={}){
         if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||(!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount&&!(await pool.query(createGrant,[req.webDigest,req.query.company])).rowCount))return reply.code(403).send();
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
-        const allowed=req.query.company!==undefined
-          ? await pool.query(`SELECT 1 FROM perm_owners WHERE po_template_id=$3 AND po_customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
-            [req.webDigest,req.query.company,req.query.id])
+        const submission=req.query.view==='preview'&&typeof req.query.submission==='string'&&typeof req.query.template==='string';
+        const id=submission?req.query.template:req.query.id;
+        const allowed=submission
+          ? await pool.query(`SELECT 1 FROM editor_embed_review_submissions s
+              JOIN editor_embed_drafts e ON e.draft_id=s.draft_id
+              JOIN workspaces w ON w.ws_id=e.workspace_id
+              JOIN perm_owners o ON o.po_template_id=e.template_id AND o.po_customer=w.ws_legacy_workspace_key
+              WHERE o.po_customer=$2 AND o.po_trashed_at IS NULL AND e.template_id=$3
+                AND s.submission_id::text=$4 AND s.draft_id=$5
+                AND ${documentAccess('read','$3')} AND ${documentAccess('review','$3')}`,
+            [req.webDigest,req.query.company??null,id,req.query.submission,req.query.id])
+          : req.query.company!==undefined
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE po_template_id=$3 AND po_customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}
+            `,[req.webDigest,req.query.company,id])
           : await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
       }

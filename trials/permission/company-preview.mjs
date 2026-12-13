@@ -76,10 +76,12 @@ function runRenderer(command,args,input,env){
     child.stdin.end(JSON.stringify(input));
   });
 }
-export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
+// Both Workspace and embedded previews use the same renderer capacity.
+let active=0;
+export function registerCompanyPreview(app,pool,clearSample,personalIdentity,scoped){
   const companyBase='/api/companies/:company/drafts/:id',runs=new Map();
-  let active=0,cacheBytes=0;
-  const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
+  let cacheBytes=0;
+  const scope=req=>scoped?scoped.scope(req):JSON.stringify([req.webDigest,req.params.company,req.params.id]);
   const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
   app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
   const canStart=async req=>(await pool.query(ownerQuery,[req.params.company,req.webDigest])).rowCount>0;
@@ -91,6 +93,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     return doc;
   };
   async function permitted(req,action){
+    if(scoped)return scoped.canRead(req);
     const {company,id}=req.params;
     if(id==='unsaved')return company!==undefined&&canStart(req);
     if(!uuid.test(req.params.id))return false;
@@ -113,7 +116,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     if(!file||entry.scope!==scope(req)||!await permitted(req,entry.action))return reply.code(404).send();
     return reply.header('Cache-Control','no-store').type(file.type).send(file.bytes);
   }
-  app.delete(companyBase+'/temporary-data',async(req,reply)=>{
+  if(!scoped)app.delete(companyBase+'/temporary-data',async(req,reply)=>{
     if(!await permitted(req,'read'))return reply.code(404).send();
     for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
     await clearSample?.(req.params.company,req.webDigest,req.params.id);
@@ -122,9 +125,16 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   function renderRequest(operation){
     const working=operation==='working-preview',action=working?'edit':'read';
     return async function handlePreview(req,reply){
-      const {company,id}=req.params,body=req.body??{};
-      let draft;
-      if(id==='unsaved'){
+      const {company}=req.params,body=req.body??{};
+      let draft,id=req.params.id;
+      if(scoped){
+        const result=await scoped.loadDraft(req);
+        if(!result)return reply.code(404).send({error:'draft_unavailable'});
+        if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
+        draft=result.value;
+        id=draft.templateId;
+        if(Object.hasOwn(body,'definition')||Object.hasOwn(body,'trialPatch'))return reply.code(422).send({error:'saved_draft_required'});
+      }else if(id==='unsaved'){
         if(!working||!await canStart(req))return reply.code(404).send();
         if(!uuid.test(body.definition?.templateId)||typeof body.definition?.docKey!=='string')return reply.code(422).send({error:'invalid_definition'});
         draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
@@ -163,16 +173,21 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       active++;
       try{
         let importLayout;
-        if(company!==undefined&&id!=='unsaved'&&(!working||validation.value.fingerprint===draft.fingerprint)){
+        if(!scoped&&company!==undefined&&id!=='unsaved'&&(!working||validation.value.fingerprint===draft.fingerprint)){
           const {rows:[entry]}=await pool.query('SELECT layout_json FROM draft_import_layouts WHERE template_id=$1 AND definition_fingerprint=$2',
             [id,draft.fingerprint]);
           importLayout=entry?.layout_json;
         }
         const output=await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
+        if(scoped&&!await scoped.canRead(req))return reply.code(404).send({error:'draft_unavailable'});
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
         retain(req,output.body.previewId,action,output.assets);
+        if(scoped){
+          const {workerFonts,...preview}=output.body;
+          return preview;
+        }
         if(operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length){
           const faces=new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
             [faceId,{releaseId,weight,style,faceId,sha256}]));
@@ -187,6 +202,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     app.get(base+'/preview-runs/:run/assets/:asset',serveAsset);
     for(const operation of operations)app.post(base+'/'+operation,{bodyLimit:8*1024*1024},renderRequest(operation));
   }
-  registerPreviewRoutes(companyBase,['preview','working-preview','export']);
-  if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
+  if(scoped)registerPreviewRoutes(scoped.base??'/api/editor/embed/drafts/:draftId',['preview']);
+  else{
+    registerPreviewRoutes(companyBase,['preview','working-preview','export']);
+    if(personalIdentity)registerPreviewRoutes('/api/editor-phase1/drafts/:id',['preview','export']);
+  }
 }

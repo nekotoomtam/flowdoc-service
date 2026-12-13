@@ -3,8 +3,9 @@ import swaggerUi from '@fastify/swagger-ui';
 import type {FastifyInstance} from 'fastify';
 import type {Pool} from 'pg';
 import {registerEzySuiteContext} from './ezysuite-context.js';
+import type {WorkspaceBrowserConfig} from './workspace-mode.js';
 
-export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: Pool; offlineExport?: boolean}) {
+export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: Pool; offlineExport?: boolean; workspace?: WorkspaceBrowserConfig}) {
   await app.register(swagger, {
     openapi: {
       openapi: '3.0.3',
@@ -21,4 +22,8 @@ export async function registerEzySuiteApi(app: FastifyInstance, options: {pool: 
       displayOperationId: true, defaultModelsExpandDepth: -1}
   });
   registerEzySuiteContext(app, options.pool);
+  if(options.workspace?.embed?.length) {
+    const {registerEditorEmbed}=await import('./editor-embed.js');
+    await app.register(registerEditorEmbed,{pool:options.pool,workspace:options.workspace});
+  }
 }

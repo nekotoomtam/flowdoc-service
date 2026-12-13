@@ -97,6 +97,19 @@ export async function createInitialInTransaction(c:PoolClient,principal:string,r
     return writeDraft(c,id,principal,{...def,templateId:id,docKey:key},await view(c,id));
    });
 }
+export async function copyPublishedDraftInTransaction(c:PoolClient,principal:string,source:unknown,fingerprint:string){
+  const published=validateTemplate(source);
+  if(!published.ok||published.value.fingerprint!==fingerprint)
+    throw new OperationError('STORAGE_FAILED','template','Published template failed validation');
+  const definition=published.value.definition;
+  const key='editor-draft-embed-'+randomUUID();
+  const id=await createIdentity(c,principal,definition.name,key);
+  const examples=definition.examples?.map(example=>({...example,
+    request:{...(example.request as Record<string,unknown>),docKey:key,version:1}}));
+  const fork={...definition,templateId:id,docKey:key,version:1,...(examples?{examples}:{})};
+  const draft=await writeDraft(c,id,principal,fork,await view(c,id));
+  return draft.templateId as string;
+}
 export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
  return {
