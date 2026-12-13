@@ -94,6 +94,44 @@ it('isolates the authenticated browser surface and protects Workspace sessions',
   }
 });
 
+it('keeps Workspace sessions separate on two HTTPS ports when a suffix is configured', async () => {
+  const qa = Fastify();
+  const live = Fastify();
+  const liveOrigin = 'https://workspace.example.test:5000';
+  const liveHost = new URL(liveOrigin).host;
+  const config = { webRoot: '.', editorDist: '.' };
+  const login = { method: 'POST', url: '/login', payload: { login: account.login, password: account.password } };
+  try {
+    qa.register(registerWorkspaceBrowser, { ...config, pool: fixturePool(), origin });
+    live.register(registerWorkspaceBrowser, { ...config, pool: fixturePool(), origin: liveOrigin, sessionCookieSuffix: '5000' });
+    const qaLogin = await qa.inject({ ...login, headers: { host, origin } });
+    const liveLogin = await live.inject({ ...login, headers: { host: liveHost, origin: liveOrigin } });
+    expect(qaLogin.statusCode).toBe(204);
+    expect(liveLogin.statusCode).toBe(204);
+    expect(liveLogin.headers['set-cookie']).toMatch(/^__Host-flowdoc-workspace-5000=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=1800; Secure$/);
+    const qaCookie = qaLogin.headers['set-cookie'].split(';', 1)[0];
+    const liveCookie = liveLogin.headers['set-cookie'].split(';', 1)[0];
+    const combined = `${qaCookie}; ${liveCookie}`;
+    const whoAmI = '/api/personal/me';
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: qaCookie } })).statusCode).toBe(401);
+    expect((await qa.inject({ url: whoAmI, headers: { host, cookie: liveCookie } })).statusCode).toBe(401);
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: combined } })).statusCode).toBe(200);
+    const guide = await live.inject({ url: '/guide.html?company=A', headers: { host: liveHost } });
+    expect(guide.headers['set-cookie']).toMatch(/^__Host-flowdoc-workspace-5000_guide=/);
+    const signout = await live.inject({ method: 'POST', url: '/logout',
+      headers: { host: liveHost, origin: liveOrigin, cookie: combined } });
+    expect(signout.statusCode).toBe(204);
+    expect(signout.headers['set-cookie']).toEqual([
+      '__Host-flowdoc-workspace-5000=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure',
+      '__Host-flowdoc-workspace-5000_guide=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure',
+    ]);
+    expect((await qa.inject({ url: whoAmI, headers: { host, cookie: combined } })).statusCode).toBe(200);
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: combined } })).statusCode).toBe(401);
+  } finally {
+    await Promise.all([qa.close(), live.close()]);
+  }
+});
+
 it('does not mount account login on a non-loopback HTTP origin', async () => {
   const app = Fastify();
   app.register(registerWorkspaceBrowser, { pool: fixturePool(), origin: 'http://workspace.example.test', webRoot: '.', editorDist: '.' });

@@ -45,6 +45,8 @@ docker run --rm --network $workspaceNetwork --env-file $workspaceEnv --entrypoin
 docker run --init --network $workspaceNetwork --env-file $workspaceEnv -p 127.0.0.1:5421:5421 -e HOST=0.0.0.0 -e PORT=5421 -e FLOWDOC_WORKSPACE_ORIGIN=http://127.0.0.1:5421 flowdoc-service:workspace
 ```
 
+ถ้าเปิด Workspace ผ่าน HTTPS หลายชุดบน hostname เดียวกัน ให้ตั้ง `FLOWDOC_WORKSPACE_SESSION_COOKIE_SUFFIX` เป็นค่าต่างกัน ใช้อักษรอังกฤษตัวเล็กหรือตัวเลข 1–32 ตัว ค่า `5000` จะใช้ชื่อคุกกี้ `__Host-flowdoc-workspace-5000` และตั้งชื่อคุกกี้ของหน้า Guide ตามกัน เมื่อเว้นค่าจะใช้ชื่อคุกกี้เดิม
+
 เมื่อนำฐานเดิมมาใช้ ให้ผูกที่เก็บฟอนต์ที่ตรงกับฐานผ่าน `FONT_STORAGE_DIR` และที่เก็บภาพพื้นหลังกระดาษเดิมผ่าน `FLOWDOC_SECTION_BACKGROUND_DIR` ที่เก็บภาพใช้โฟลเดอร์ตาม UUID ของโครง ภายในเก็บ `sections.json` และไฟล์ภาพชื่อ SHA-256 ตามนามสกุลเดิม ข้อมูลทั้งสองส่วนต้องย้ายพร้อมสำเนาฐานและไฟล์ของระบบ
 
 ส่ง `Document-Version` เป็นเลขเวอร์ชันในคำขอสร้างเอกสารแบบ multipart

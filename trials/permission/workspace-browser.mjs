@@ -32,13 +32,15 @@ function browserOrigin(value) {
   return url;
 }
 
-export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, editorDist }) {
+export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, editorDist, sessionCookieSuffix }) {
   if (process.env.PERMISSION_DOCUMENT_SCOPES !== '1' || !webRoot || !editorDist) {
     throw new Error('Workspace browser requires document scopes and bundled browser assets.');
   }
   const canonical = browserOrigin(origin);
   const secure = canonical.protocol === 'https:';
-  const sessionCookie = secure ? '__Host-flowdoc-workspace' : 'flowdoc_workspace_' + (canonical.port || '80');
+  const sessionCookie = secure
+    ? '__Host-flowdoc-workspace' + (sessionCookieSuffix ? '-' + sessionCookieSuffix : '')
+    : 'flowdoc_workspace_' + (canonical.port || '80');
   const guideCookie = sessionCookie + '_guide';
   const cookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? '; Secure' : ''}`;
   const sessions = new Map();
