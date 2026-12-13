@@ -55,6 +55,13 @@ USER 10001:10001
 ENTRYPOINT ["node","dist/cli.js"]
 CMD ["--help"]
 
+FROM runtime AS company-import
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-tha \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r runtime/pdf-import/requirements.txt
+USER 10001:10001
+
 FROM runtime AS verification
 COPY README.md ./README.md
 COPY --from=build /app/node_modules ./node_modules

@@ -28,6 +28,8 @@ For an existing installation, follow the
 [upgrade and rollback checklist](docs/usage.md#อัปเกรดเป็น-migration-059).
 For the optional embedded Editor, see the
 [Workspace integration settings](docs/usage.md#editor-ใน-iframe).
+For Company PDF Import with local OCR and registered forms, see the
+[Company Import runtime and settings](docs/usage.md#นำเข้า-pdf-ใน-workspace).
 Use the matching Model 20 FlowDocMake profile documented in Project Control.
 Git publication and runtime installation are separate steps.
 

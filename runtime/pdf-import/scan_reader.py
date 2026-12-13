@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 import cv2
 import numpy as np
 import pymupdf
+from scan_graphics import capture_graphics
 
 
 MAX_DPI = 240
@@ -432,7 +433,7 @@ def find_counter(gray, lines, horizontal, vertical, sx, sy, read):
             'rowSpan': cell[1] if cell else None, 'rightEdgeInferred': cell[2] if cell else False}
 
 
-def read_scan(page, original_page, scratch, tesseract, language='eng', *, evidence_assets=None):
+def read_scan(page, original_page, scratch, tesseract, language='eng', *, evidence_assets=None, form_assets=None):
     """Read one page; return PDF points on the deskewed input-sized canvas."""
     deadline = monotonic() + PAGE_TIMEOUT_SECONDS
     cv2.setNumThreads(1)
@@ -482,4 +483,10 @@ def read_scan(page, original_page, scratch, tesseract, language='eng', *, eviden
         inverse = cv2.invertAffineTransform(affine) if affine is not None else np.eye(2, 3)
         (a, b, c), (d, e, f) = inverse.tolist()
         result['deskewedToRenderedPt'] = [a, b * sx / sy, c * sx, d * sy / sx, e, f * sy]
+    if form_assets is not None:
+        try:
+            result["formGraphics"] = capture_graphics(page, dpi, affine, (width, height),
+                                                     lines, sx, sy, form_assets)
+        except (cv2.error, pymupdf.FileDataError):
+            result["formGraphics"] = []
     return result
