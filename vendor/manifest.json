@@ -1,17 +1,18 @@
 {
   "name": "@flowdoc/core",
   "version": "0.6.1",
-  "file": "flowdoc-core-0.6.1-898259a.tgz",
-  "sha256": "024dd582926e35fdd3b8362c7eae81a81ded45000dc255799485c22c189ae27b",
-  "sourceCommit": "898259a50c560fed08d9d3716d2ddcff754e7570",
-  "sourceArtifact": "Compiled Core 898259a with the verified Linux native resources from the previous pin",
+  "file": "flowdoc-core-0.6.1-ed08bab.tgz",
+  "sha256": "3e5ca5b8caf4da2ed837ad2a1c5e0868c84e8f0a9526f183d7ae1eb8dff548f0",
+  "sourceCommit": "ed08bab69588cc1ac4b7bd9d78583a25e3add476",
+  "sourceArtifact": "Core ed08bab compiled for the 5100 column trial with unchanged verified Linux resources from 898259a",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
-  "delivery": "Service development Core pin",
+  "delivery": "Isolated 5100 test only",
   "capabilities": {
     "imageOmissions": "docx-image-omissions/1",
     "nodeModelVersions": [
       20
     ],
-    "taskInput": "flowdoc-task-input/2"
+    "taskInput": "flowdoc-task-input/2",
+    "bodyColumns": 1
   }
 }

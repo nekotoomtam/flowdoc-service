@@ -1,3 +1,4 @@
+import {personalBodyColumnsReady} from './personal-body-columns.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
@@ -97,9 +98,17 @@ export async function registerLibrary(app,pool,options={}){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';
-  app.get(api+'/fonts',async(_,reply)=>process.env.PERMISSION_DOCUMENT_SCOPES==='1'
-    ? {ok:true,value:await fontCatalog(pool)}
-    : reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
+  const columns=await personalBodyColumnsReady(dist,companyPreviewReady);
+  function advertiseColumns(reply){
+    if(columns)reply.header('X-FlowDoc-Body-Columns','1');
+  }
+  app.get(api+'/fonts',async(_,reply)=>{
+    if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1')
+      return reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG));
+    const value=await fontCatalog(pool);
+    advertiseColumns(reply);
+    return {ok:true,value};
+  });
   app.get(api+'/catalog',async(req,reply)=>{
     const user=await identity(req);if(!user)return reply.code(401).send();
     const {rows}=await pool.query(`SELECT t.tpl_id AS "templateId", t.tpl_doc_key AS "docKey",t.tpl_name AS name,NULL::text AS description,
@@ -112,6 +121,7 @@ export async function registerLibrary(app,pool,options={}){
       const user=await identity(req);if(!user)return reply.code(401).send();
       const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
       const result=operation==='createInitial'?await service.createInitial(req.body):await service[operation](req.params.id,req.body);
+      if(operation==='get'&&result.ok)advertiseColumns(reply);
       const code=result.issues?.[0]?.code;
       return reply.code(result.ok?(method==='POST'?201:200):code==='TEMPLATE_NOT_FOUND'?404:code==='STORAGE_FAILED'?503:code==='STALE_CURRENT'||code==='TEMPLATE_IDENTITY_CONFLICT'?409:422).send(result);
     }});
