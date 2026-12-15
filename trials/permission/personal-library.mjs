@@ -1,4 +1,4 @@
-import {personalBodyColumnsReady} from './personal-body-columns.mjs';
+import {personalLayoutCapabilities} from './personal-body-columns.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
@@ -98,9 +98,10 @@ export async function registerLibrary(app,pool,options={}){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';
-  const columns=await personalBodyColumnsReady(dist,companyPreviewReady);
+  const columns=await personalLayoutCapabilities(dist,companyPreviewReady);
   function advertiseColumns(reply){
     if(columns)reply.header('X-FlowDoc-Body-Columns','1');
+    if(columns?.tablePosition)reply.header('X-FlowDoc-Table-Position','1');
   }
   app.get(api+'/fonts',async(_,reply)=>{
     if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1')

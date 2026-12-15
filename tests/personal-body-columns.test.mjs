@@ -2,7 +2,7 @@ import {it,expect} from 'vitest';
 import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {personalBodyColumnsReady} from '../trials/permission/personal-body-columns.mjs';
+import {personalBodyColumnsReady,personalLayoutCapabilities} from '../trials/permission/personal-body-columns.mjs';
 
 it('keeps personal column authoring off unless the worker and export renderer match',async()=>{
   const dist=await mkdtemp(join(tmpdir(),'personal-columns-'));
@@ -15,7 +15,9 @@ it('keeps personal column authoring off unless the worker and export renderer ma
       JSON.stringify({coreCommit:commit,coreVersion:version}));
     expect(await enabled()).toBe(false);
     await mkdir(dir);
+    const capabilities=()=>personalLayoutCapabilities(dist,async()=>true,env);
     await worker('0'.repeat(40));
+    expect(await capabilities()).toBe(false);
     expect(await enabled()).toBe(false);
     await worker(manifest.sourceCommit,'other');
     expect(await enabled()).toBe(false);
@@ -24,6 +26,7 @@ it('keeps personal column authoring off unless the worker and export renderer ma
     expect(await enabled({...env,PERMISSION_DOCUMENT_SCOPES:'0'})).toBe(false);
     expect(await enabled(env,false)).toBe(false);
     expect(await enabled()).toBe(true);
+    expect(await capabilities()).toEqual({tablePosition:true});
   }finally{
     await rm(dist,{recursive:true,force:true});
   }

@@ -1,10 +1,10 @@
 {
   "name": "@flowdoc/core",
   "version": "0.6.1",
-  "file": "flowdoc-core-0.6.1-4c0622c.tgz",
-  "sha256": "187d77ba7ea5be55c91803a29f82bf00e02924412ca16bbbaf00c37a28c8ebeb",
-  "sourceCommit": "4c0622c04d473c121043491368de5dcee90a2e16",
-  "sourceArtifact": "Core 4c0622c compiled for the 5100 column trial with unchanged verified Linux resources from 898259a",
+  "file": "flowdoc-core-0.6.1-559ea55.tgz",
+  "sha256": "3fdcc10d65c08b7bd2ad4fce6e3daae2b8c707090f2fa8f1bb2ae0b7db264c48",
+  "sourceCommit": "559ea559d267e9fb72a01980773181547296e9b5",
+  "sourceArtifact": "Core 559ea55 compiled for the 5100 table placement trial with unchanged verified Linux resources from 898259a",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
   "delivery": "Isolated 5100 test only",
   "capabilities": {
@@ -13,6 +13,7 @@
       20
     ],
     "taskInput": "flowdoc-task-input/2",
-    "bodyColumns": 1
+    "bodyColumns": 1,
+    "tableOffsetRatio": 1
   }
 }
