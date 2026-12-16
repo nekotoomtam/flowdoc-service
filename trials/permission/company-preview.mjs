@@ -148,22 +148,28 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(body.definition?.templateId!==draft.templateId||body.definition.docKey!==draft.docKey)return reply.code(422).send({error:'invalid_definition'});
         draft={...draft,definition:body.definition};
       }
-      const validation=validateTemplate(draft.definition);
-      if(!validation.ok)return reply.code(422).send({issues:validation.issues.map(({code,path})=>({code,path}))});
+      // get() validates the assembled definition in this request. Only a saved
+      // preview still uses that exact definition. Never trust the client's hash.
+      let fingerprint=draft.fingerprint;
+      if(operation!=='preview'||draft.state!=='ready'||!draft.definition||typeof fingerprint!=='string'||!fingerprint){
+        const validation=validateTemplate(draft.definition);
+        if(!validation.ok)return reply.code(422).send({issues:validation.issues.map(({code,path})=>({code,path}))});
+        fingerprint=validation.value.fingerprint;
+      }
       let refs=null;
       if(id!=='unsaved'){
         refs=await readReferences(pool,id,draft.revision);
         try{verifyReferences(savedDefinition,draft.fingerprint,refs);}
         catch{return reply.code(422).send({error:'font_not_ready'});}
-        if(refs&&working)refs={...refs,definitionFingerprint:validation.value.fingerprint};
+        if(refs&&working)refs={...refs,definitionFingerprint:fingerprint};
       }
-      const {snapshot}=await resolveFontReadiness(pool,draft.definition,validation.value.fingerprint,refs,undefined,undefined,{deferFiles:true});
+      const {snapshot}=await resolveFontReadiness(pool,draft.definition,fingerprint,refs,undefined,undefined,{deferFiles:true});
       if(!snapshot)return reply.code(422).send({error:'font_not_ready'});
       if(active>=2)return reply.code(429).send({error:'lab_busy'});
       active++;
       try{
         let importLayout;
-        if(company!==undefined&&id!=='unsaved'&&(!working||validation.value.fingerprint===draft.fingerprint)){
+        if(company!==undefined&&id!=='unsaved'&&(!working||fingerprint===draft.fingerprint)){
           const {rows:[entry]}=await pool.query('SELECT layout_json FROM draft_import_layouts WHERE template_id=$1 AND definition_fingerprint=$2',
             [id,draft.fingerprint]);
           importLayout=entry?.layout_json;
