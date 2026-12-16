@@ -147,9 +147,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         active--;
       }
     };
-    async function handle(req,reply,session){
+    async function handle(req,reply,session,allowHead=true){
       const {company,id}=req.params,body=req.body??{};
-      let draft;
+      let draft,head;
       if(id==='unsaved'){
         if(!working||!await canStart(req))return reply.code(404).send();
         if(!uuid.test(body.definition?.templateId)||typeof body.definition?.docKey!=='string')return reply.code(422).send({error:'invalid_definition'});
@@ -160,7 +160,11 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(company===undefined&&!personal)return reply.code(401).send();
         const principal=personal?.principal??'company:'+company+':'+req.webDigest;
         const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
-        const result=await service.get(id,session??(operation==='preview'&&body.firstPage!==true));
+        if(allowHead&&operation==='preview'&&body.firstPage===true){
+          head=await service.previewHead(id);
+          if(!head.ok)return reply.code(head.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(head);
+        }
+        const result=head?.value?head:await service.get(id,session??(operation==='preview'&&body.firstPage!==true));
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
       }
@@ -169,15 +173,15 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       if(body.trialPatch)return reply.code(409).send({error:'trial_base_unavailable'});
       if(!body.trial?.data||typeof body.trial.data!=='object'||Array.isArray(body.trial.data)||
         !Array.isArray(body.trial.images)||!Array.isArray(body.trial.sections))return reply.code(422).send({error:'invalid_trial'});
-      const savedDefinition=draft.definition;
+      const savedDefinition=head?.value?.fontSource??draft.definition;
       if(working){
         if(body.definition?.templateId!==draft.templateId||body.definition.docKey!==draft.docKey)return reply.code(422).send({error:'invalid_definition'});
         draft={...draft,definition:body.definition};
       }
-      // get() validates the assembled definition in this request. Only a saved
-      // preview still uses that exact definition. Never trust the client's hash.
+      // A head receipt covers only the authorized, unchanged saved revision.
+      // All render paths require a full draft. Never accept the client's hash.
       let fingerprint=draft.fingerprint;
-      if(operation!=='preview'||draft.state!=='ready'||!draft.definition||typeof fingerprint!=='string'||!fingerprint){
+      if(!head?.value&&(operation!=='preview'||draft.state!=='ready'||!draft.definition||typeof fingerprint!=='string'||!fingerprint)){
         const validation=validateTemplate(draft.definition);
         if(!validation.ok)return reply.code(422).send({issues:validation.issues.map(({code,path})=>({code,path}))});
         fingerprint=validation.value.fingerprint;
@@ -189,7 +193,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         catch{return reply.code(422).send({error:'font_not_ready'});}
         if(refs&&working)refs={...refs,definitionFingerprint:fingerprint};
       }
-      const {snapshot}=await resolveFontReadiness(pool,draft.definition,fingerprint,refs,undefined,undefined,{deferFiles:true});
+      const {snapshot}=await resolveFontReadiness(pool,working?draft.definition:savedDefinition,fingerprint,refs,undefined,undefined,{deferFiles:true});
       if(!snapshot)return reply.code(422).send({error:'font_not_ready'});
       if(!session){
         if(active>=2)return reply.code(429).send({error:'lab_busy'});
@@ -212,6 +216,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
           return {firstPage:true,engineVersion:rendererIdentity.version,workerFonts,
             revision:draft.revision,fingerprint:draft.fingerprint};
         }
+        // Imported layouts or unavailable worker bindings need the original
+        // full-render path. Never pass the style projection to the renderer.
+        if(head?.value)return handle(req,reply,undefined,false);
         const output=session
           ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout)
           :await render({operation,draft,body,snapshot,importLayout});

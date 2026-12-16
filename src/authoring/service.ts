@@ -107,8 +107,23 @@ export async function createInitialInTransaction(c:PoolClient,principal:string,r
     return writeDraft(c,id,principal,{...def,templateId:id,docKey:key},await view(c,id));
    });
 }
+// A successful Editor read proves that Core checked this revision. Keep only
+// short-lived scalar receipts. Never retain a definition, connection or grant.
+type PreviewReceipt={revision:number;fingerprint:string;expires:number};
+const previewReads=new WeakMap<Pool,Map<string,PreviewReceipt>>();
+function rememberPreview(pool:Pool,key:string,draft:Awaited<ReturnType<typeof view>>){
+ if(draft.definition?.schemaVersion!==2||!draft.fingerprint||draft.fontReadiness?.status!=='ready')return;
+ let reads=previewReads.get(pool);
+ if(!reads){reads=new Map();previewReads.set(pool,reads);}
+ reads.delete(key);
+ if(reads.size>=128)reads.delete(reads.keys().next().value!);
+ reads.set(key,{revision:draft.revision,fingerprint:draft.fingerprint,expires:Date.now()+300_000});
+}
+
 export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
+ const authorizeRead=async(c:PoolClient,id:string)=>draftAccess?draftAccess(c,id,'view'):owned(c,principal,id);
+ const readKey=(id:string)=>createHash('sha256').update(JSON.stringify([principal,id])).digest('hex');
  return {
   ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
   create:(raw:unknown)=>safe(()=>transaction(pool,async c=>{
@@ -119,7 +134,27 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    });
   })),
   createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
-  get:(id:string,fullPreview:boolean|SavedPreview=false)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id,fullPreview);})),
+  get:(id:string,fullPreview:boolean|SavedPreview=false)=>safe(async()=>{
+   const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview);});
+   if(!fullPreview)rememberPreview(pool,readKey(id),draft);
+   return draft;
+  }),
+  // Metadata only. A miss lets the caller run the ordinary authorized get().
+  // Recheck access before reading even a style. Saves bump tc_revision and
+  // write the matching reference set in the same transaction.
+  previewHead:(id:string)=>safe(async()=>{
+   const receipt=previewReads.get(pool)?.get(readKey(id));
+   if(!receipt||receipt.expires<=Date.now())return null;
+   return transaction(pool,async c=>{
+    await authorizeRead(c,id);
+    const {rows:[row]}=await c.query(`SELECT tc_payload->'styles' AS styles
+     FROM template_current
+     WHERE tc_template_id=$1 AND tc_revision=$2 AND tc_payload->>'templateId'=$1::uuid::text
+       AND tc_payload->'schemaVersion'='2'::jsonb`,[id,receipt.revision]);
+    if(!row?.styles||typeof row.styles!=='object'||Array.isArray(row.styles)||!Object.keys(row.styles).length)return null;
+    return {revision:receipt.revision,fingerprint:receipt.fingerprint,fontSource:{schemaVersion:2,styles:row.styles}};
+   });
+  }),
   save:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
    const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=draftAccess?await draftAccess(c,id,"edit"):await owned(c,principal,id);
    return receipt(c,principal,'save',id,input,async()=>{
