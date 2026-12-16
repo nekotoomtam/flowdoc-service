@@ -11,7 +11,7 @@ import {validateTemplate,prepareGeneration,composeDocument} from '@flowdoc/core'
 import {transaction} from '../db/connection.js';
 import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
-import {assemble} from '../templates/assembly.js';
+import {assembleFreshDraft} from '../templates/assembly.js';
 import {readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
@@ -29,7 +29,7 @@ async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=fals
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
- const definition=assemble(await readRecord(c,id),1);
+ const definition=assembleFreshDraft(await readRecord(c,id));
  let fingerprint:string|undefined;
  if(fullPreview instanceof SavedPreview)fingerprint=await SavedPreview.check(fullPreview,definition);
  else if(fullPreview)fingerprint=await previewFingerprint(definition);

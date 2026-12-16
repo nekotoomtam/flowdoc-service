@@ -68,6 +68,17 @@ export function checkRecord(r:CurrentRecord):void {
  for(const f of r.formats)if(['inputSchema','key','ownerAreaId'].some(k=>Object.hasOwn(f.payload,k)))invalid('formats');
 }
 export function assemble(r:CurrentRecord,version:number):TemplateDefinition {
+ return assembleRecord(r,version,'detached');
+}
+
+// Only consume a fresh database read whose record is discarded immediately.
+// Transfer the section graph to the draft. Callers retaining their input must
+// use assemble(), which still returns a fully detached definition.
+export function assembleFreshDraft(r:CurrentRecord):TemplateDefinition {
+ return assembleRecord(r,1,'consume');
+}
+
+function assembleRecord(r:CurrentRecord,version:number,mode:'detached'|'consume'):TemplateDefinition {
  checkRecord(r);
  const schemasByFormat=new Map(r.schemas.filter(s=>s.formatId!==null).map(s=>[s.formatId,s])),varsById=new Map(r.variables.map(v=>[v.id,v]));
  const groups=new Map<string,VariableRow[]>();for(const v of r.variables){const k=JSON.stringify([v.schemaId,v.parentId]),g=groups.get(k)??[];g.push(v);groups.set(k,g);}for(const g of groups.values())g.sort((a,b)=>a.position-b.position);
@@ -77,7 +88,16 @@ export function assemble(r:CurrentRecord,version:number):TemplateDefinition {
  const payload=structuredClone(r.payload);
  // Examples belong to the published envelope, not to an earlier draft import.
  if(Array.isArray(payload.examples))for(const e of payload.examples)if(e?.request&&typeof e.request==='object')e.request.version=version;
- payload.sections=[...(r.sections??[])].sort((a,b)=>a.position-b.position).map(s=>{const p=structuredClone(s.payload);for(const k of ['header','footer'])if(p[k])p[k].inputSchema=schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)===k)!);return {...p,id:s.sourceDefinitionId,sectionKey:s.key,...(s.label===undefined?{}:{label:s.label}),inputSchema:schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)==='section')!)};});
+ payload.sections=[...(r.sections??[])].sort((a,b)=>a.position-b.position).map(s=>{
+  const p=mode==='consume'?{...s.payload}:structuredClone(s.payload);
+  for(const k of ['header','footer'])if(p[k]){
+   // Band schemas are reconstructed below. Never attach them to the DB row.
+   if(mode==='consume')p[k]=structuredClone(p[k]);
+   p[k].inputSchema=schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)===k)!);
+  }
+  return {...p,id:s.sourceDefinitionId,sectionKey:s.key,...(s.label===undefined?{}:{label:s.label}),
+   inputSchema:schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)==='section')!)};
+ });
  return {...payload,templateId:r.templateId,version,globalSchema:schema(r.schemas.find(s=>schemaScope(s)==='global')!),...(Object.keys(areaFormats).length?{areaFormats}:{})} as TemplateDefinition;
 }
 
