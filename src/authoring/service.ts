@@ -25,17 +25,30 @@ export function object(value:unknown):Record<string,any>{if(!value||typeof value
 export function fields(value:unknown,allowed:string[]){const v=object(value);if(Object.keys(v).some(k=>!allowed.includes(k)))invalid('request','Unknown authoring field');return v;}
 function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
 async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
-async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=false){
+type ValidationProof={digest:string;validUntil:number};
+type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof};
+async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=false,read?:EditorRead){
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
- const definition=assembleFreshDraft(await readRecord(c,id));
+ const stamp:{digest?:string}|undefined=read?{}:undefined;
+ const definition=assembleFreshDraft(await readRecord(c,id,false,stamp));
  let fingerprint:string|undefined;
  if(fullPreview instanceof SavedPreview)fingerprint=await SavedPreview.check(fullPreview,definition);
  else if(fullPreview)fingerprint=await previewFingerprint(definition);
  else{
-  const checked=validateTemplate(definition);
-  if(checked.ok)fingerprint=checked.value.fingerprint;
+  const digest=definition.schemaVersion===2?stamp?.digest:undefined;
+  const prior=read?.previous;
+  if(read&&digest&&prior&&prior.revision===current.revision&&prior.proof?.digest===digest&&prior.proof.validUntil>Date.now()){
+   fingerprint=prior.fingerprint;
+   read.proof=prior.proof; // Reopening a draft never renews the validation lifetime.
+  }else{
+   const checked=validateTemplate(definition);
+   if(checked.ok){
+    fingerprint=checked.value.fingerprint;
+    if(read&&digest)read.proof={digest,validUntil:Date.now()+receiptLifetime};
+   }
+  }
  }
  if(!fingerprint)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
  const refs=await readReferences(c,id,current.revision);
@@ -109,15 +122,23 @@ export async function createInitialInTransaction(c:PoolClient,principal:string,r
 }
 // A successful Editor read proves that Core checked this revision. Keep only
 // short-lived scalar receipts. Never retain a definition, connection or grant.
-type PreviewReceipt={revision:number;fingerprint:string;expires:number};
+const receiptLifetime=300_000;
+type PreviewReceipt={revision:number;fingerprint:string;expires:number;proof:ValidationProof|undefined};
 const previewReads=new WeakMap<Pool,Map<string,PreviewReceipt>>();
-function rememberPreview(pool:Pool,key:string,draft:Awaited<ReturnType<typeof view>>){
- if(draft.definition?.schemaVersion!==2||!draft.fingerprint||draft.fontReadiness?.status!=='ready')return;
+function rememberPreview(pool:Pool,key:string,draft:Awaited<ReturnType<typeof view>>,read:EditorRead){
+ if(draft.definition?.schemaVersion!==2||!draft.fingerprint||draft.fontReadiness?.status!=='ready'){
+  forgetRead(pool,key,read);
+  return;
+ }
  let reads=previewReads.get(pool);
  if(!reads){reads=new Map();previewReads.set(pool,reads);}
  reads.delete(key);
  if(reads.size>=128)reads.delete(reads.keys().next().value!);
- reads.set(key,{revision:draft.revision,fingerprint:draft.fingerprint,expires:Date.now()+300_000});
+ reads.set(key,{revision:draft.revision,fingerprint:draft.fingerprint,expires:Date.now()+receiptLifetime,proof:read.proof});
+}
+function forgetRead(pool:Pool,key:string,read:EditorRead){
+ const reads=previewReads.get(pool);
+ if(reads&&reads.get(key)===read.previous)reads.delete(key);
 }
 
 export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
@@ -135,9 +156,16 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
   })),
   createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
   get:(id:string,fullPreview:boolean|SavedPreview=false)=>safe(async()=>{
-   const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview);});
-   if(!fullPreview)rememberPreview(pool,readKey(id),draft);
-   return draft;
+   const key=readKey(id);
+   const read=fullPreview?undefined:{previous:previewReads.get(pool)?.get(key)};
+   try{
+    const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview,read);});
+    if(read)rememberPreview(pool,key,draft,read);
+    return draft;
+   }catch(error){
+    if(read)forgetRead(pool,key,read);
+    throw error;
+   }
   }),
   // Metadata only. A miss lets the caller run the ordinary authorized get().
   // Recheck access before reading even a style. Saves bump tc_revision and

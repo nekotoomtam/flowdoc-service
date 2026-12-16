@@ -1,6 +1,7 @@
 import {readReferences,writeReferences,verifyReferences,type ReferenceSet} from '../fonts/retention.js';
 import {isDeepStrictEqual} from 'node:util';
-import type {PoolClient} from 'pg';
+import {types,type PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
 import {validateTemplate} from '@flowdoc/core';
 import {assemble,decompose,checkRecord,schemaScope} from './assembly.js';
 import type {CurrentRecord,Json} from './assembly.js';
@@ -10,15 +11,48 @@ export async function freshRecord(c:PoolClient,t:any):Promise<CurrentRecord>{
  const ids=(await c.query<{id:string}>('SELECT uuidv7() AS id FROM generate_series(1,$1)',[(probe.sections?.length??0)+probe.formats.length+probe.schemas.length+probe.variables.length])).rows;let i=0;
  return decompose(t,()=>ids[i++]!.id);
 }
-export async function readRecord(c:PoolClient,id:string,version=false):Promise<CurrentRecord>{
- const head=await c.query(version?'SELECT ts_payload AS payload,0 AS revision FROM template_snapshots WHERE ts_version_id=$1':'SELECT tc_payload AS payload,tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id]);
+// Only Editor reads request a digest. Capture JSONB text during the regular
+// query instead of serializing a second graph. Bind payloads to the ordered
+// scalar columns and row groups, including schemas that have no JSONB column.
+export async function readRecord(c:PoolClient,id:string,version=false,stamp?:{digest?:string}):Promise<CurrentRecord>{
+ let hash=stamp&&!version?createHash('sha256'):undefined;
+ if(stamp)delete stamp.digest;
+ async function query(text:string,values:string[]){
+  if(!hash)return c.query(text,values);
+  let captured=0;
+  const result=await c.query({text,values,types:{
+   getTypeParser(oid,format){
+    const parse=c.getTypeParser(oid,format);
+    if(oid!==types.builtins.JSONB||format!=='text')return parse;
+    return (raw:string)=>{
+     // NUL cannot occur literally in JSON text. Keep field boundaries unambiguous.
+     hash?.update('j').update(raw).update('\0');
+     captured++;
+     return parse(raw);
+    };
+   }
+  }});
+  hash.update('m');
+  let expected=0;
+  for(const row of result.rows){
+   const {payload,...columns}=row;
+   if(Object.hasOwn(row,'payload'))expected++;
+   hash.update(JSON.stringify(columns)).update('\0');
+  }
+  hash.update('end\0');
+  if(captured!==expected)hash=undefined; // Missing raw values force a full validation.
+  return result;
+ }
+ const head=await query(version?'SELECT ts_payload AS payload,0 AS revision FROM template_snapshots WHERE ts_version_id=$1':'SELECT tc_payload AS payload,tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id]);
  if(!head.rows.length)throw new OperationError('TEMPLATE_NOT_FOUND','template','Current or snapshot not found');
- const formats=(await c.query(version?'SELECT fmv_id AS id,fmv_section_version_id AS "sectionId",fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_owner_area_variable_version_id AS "ownerAreaVariableId",fmv_source_definition_id AS "sourceDefinitionId" FROM format_versions WHERE fmv_template_version_id=$1 ORDER BY fmv_position,fmv_id':'SELECT fm_id AS id,fm_section_id AS "sectionId",fm_key AS key,fm_position AS position,fm_payload AS payload,fm_owner_area_variable_id AS "ownerAreaVariableId",fm_source_definition_id AS "sourceDefinitionId" FROM formats WHERE fm_template_id=$1 ORDER BY fm_position,fm_id',[id])).rows;
- const schemas=(await c.query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
- const variables=(await c.query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
- const sections=(await c.query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':'SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,sec_payload AS payload FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id',[id])).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
+ const formats=(await query(version?'SELECT fmv_id AS id,fmv_section_version_id AS "sectionId",fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_owner_area_variable_version_id AS "ownerAreaVariableId",fmv_source_definition_id AS "sourceDefinitionId" FROM format_versions WHERE fmv_template_version_id=$1 ORDER BY fmv_position,fmv_id':'SELECT fm_id AS id,fm_section_id AS "sectionId",fm_key AS key,fm_position AS position,fm_payload AS payload,fm_owner_area_variable_id AS "ownerAreaVariableId",fm_source_definition_id AS "sourceDefinitionId" FROM formats WHERE fm_template_id=$1 ORDER BY fm_position,fm_id',[id])).rows;
+ const schemas=(await query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
+ const variables=(await query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
+ const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':'SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,sec_payload AS payload FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id',[id])).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
  const record:CurrentRecord={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
- checkRecord(record);return record;
+ checkRecord(record);
+ if(stamp&&hash)stamp.digest=hash.digest('hex');
+ return record;
 }
 export async function writeCurrent(c:PoolClient,r:CurrentRecord,inherited:ReferenceSet|null=null,additionalInherited:ReferenceSet[]=[]):Promise<void>{
  checkRecord(r);
