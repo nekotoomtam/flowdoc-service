@@ -1,0 +1,81 @@
+import {fork,type ChildProcess} from 'node:child_process';
+import {isAbsolute} from 'node:path';
+import type {TemplateDefinition} from '@flowdoc/core';
+
+// A request owns one bundled renderer. Only Core in that process can issue the
+// fingerprint. No caller-provided validator, DB connection or cross-request key.
+export class SavedPreview {
+ #child?:ChildProcess;
+ #closed=false;
+ #approved=false;
+ #timer?:NodeJS.Timeout;
+ #fingerprint?:string;
+ #checked=Promise.withResolvers<string|undefined>();
+ #output=Promise.withResolvers<Buffer>();
+ #env:NodeJS.ProcessEnv;
+
+ constructor(env:NodeJS.ProcessEnv){
+  this.#env=env;
+  // The process may exit while the API is checking revision or fonts.
+  void this.#output.promise.catch(()=>{});
+  void this.#checked.promise.catch(()=>{});
+ }
+
+ static async check(session:SavedPreview,definition:TemplateDefinition){
+  return session.#validate(definition);
+ }
+
+ async #validate(definition:TemplateDefinition){
+  const worker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
+  if(!worker||!isAbsolute(worker)||this.#closed||this.#child)throw Error('Renderer unavailable');
+  const child=this.#child=fork(worker,['--saved-preview'],{
+   execArgv:[],env:this.#env,stdio:['pipe','pipe','ignore','ipc'],serialization:'advanced'
+  });
+  const chunks:Buffer[]=[];
+  let size=0;
+  this.#timer=setTimeout(()=>this.close(),30000);
+  child.on('error',()=>this.close());
+  child.stdin!.on('error',()=>this.close());
+  child.stdout!.on('error',()=>this.close());
+  child.stdout!.on('data',(chunk:Buffer)=>{
+   size+=chunk.length;
+   if(!this.#approved||size>48*1024*1024){this.close();return;}
+   chunks.push(chunk);
+  });
+  child.once('close',code=>{
+   if(code===0&&this.#approved&&!this.#closed)this.#output.resolve(Buffer.concat(chunks));
+   this.close();
+  });
+  child.once('message',value=>{
+   if(value===null){this.#checked.resolve(undefined);this.close();return;}
+   if(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value)){this.close();return;}
+   this.#fingerprint=value;
+   this.#checked.resolve(value);
+  });
+  child.send(definition,error=>{if(error)this.close();});
+  return this.#checked.promise;
+ }
+
+ async layout(revision:number,fingerprint:string,trial:unknown,snapshot:unknown,importLayout:unknown){
+  if(this.#closed||!this.#child||this.#approved||!this.#fingerprint||this.#fingerprint!==fingerprint)
+   throw Error('Unverified preview');
+  this.#approved=true;
+  clearTimeout(this.#timer);
+  this.#timer=setTimeout(()=>this.close(),110000);
+  // The template is already in the renderer. Only send the approved inputs.
+  this.#child.stdin!.end(JSON.stringify({revision,fingerprint,trial,snapshot,importLayout}));
+  const bytes=await this.#output.promise;
+  return JSON.parse(bytes.toString('utf8'));
+ }
+
+ close(){
+  if(this.#closed)return;
+  this.#closed=true;
+  clearTimeout(this.#timer);
+  const error=Error('Renderer unavailable');
+  this.#checked.reject(error);
+  this.#output.reject(error);
+  const child=this.#child;
+  if(child&&child.exitCode===null&&child.signalCode===null)child.kill();
+ }
+}

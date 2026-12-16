@@ -1,3 +1,4 @@
+import {once} from 'node:events';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -27,7 +28,7 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot,importLayout}){
+async function render({draft,body,operation,snapshot,importLayout},validated){
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
     const projectPdfBorders=importLayout?((pages,sections)=>{
@@ -52,7 +53,7 @@ async function render({draft,body,operation,snapshot,importLayout}){
   }
   const started=performance.now();
   const {definition}=draft,{trial}=body;
-  const template=take(validateTemplate(definition));
+  const template=validated??take(validateTemplate(definition));
   const sample={docKey:draft.docKey,version:definition.version,data:trial.data,sections:trial.sections};
   const resources=await resourcesFor();
   let engineMs=0;
@@ -98,10 +99,31 @@ async function render({draft,body,operation,snapshot,importLayout}){
     layoutHash,workerFonts,blankMarkersOmitted,...(projected?{importStrokeWarnings:projected.warnings}:{}),renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
     assets:[...assets].map(([id,asset])=>({id,type:asset.type,bytes:asset.bytes.toString('base64')}))};
 }
+async function readInput(){
+  const chunks=[];for await(const part of process.stdin)chunks.push(part);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+async function checkSavedDraft(){
+  const [definition]=await once(process,'message');
+  const checked=validateTemplate(definition);
+  process.send(checked.ok?checked.value.fingerprint:null);
+  return take(checked);
+}
+async function savedPreview(){
+  // The API checks the current revision, reference set and font snapshot
+  // before writing to stdin. Keep only Core's validated copy while waiting.
+  const template=await checkSavedDraft();
+  const {revision,fingerprint,trial,snapshot,importLayout}=await readInput();
+  if(fingerprint!==template.fingerprint||snapshot?.definitionFingerprint!==fingerprint)
+    throw Error('Preview fingerprint changed');
+  const {definition}=template;
+  const draft={definition,docKey:definition.docKey,templateId:definition.templateId,revision,fingerprint};
+  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template);
+}
 let result;
 try{
-  const chunks=[];for await(const part of process.stdin)chunks.push(part);
-  result=await render(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  result=process.send&&process.argv[2]==='--saved-preview'
+    ?await savedPreview():await render(await readInput());
 }catch(error){
   result=error instanceof InputError?{status:422,body:{issues:error.issues}}:
     /^invalid_(image|blank)/.test(error.message)?{status:422,body:{error:error.message}}:

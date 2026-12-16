@@ -6,6 +6,7 @@ import {dirname,isAbsolute,resolve,join} from 'node:path';
 import {validateTemplate} from '@flowdoc/core';
 import {readReferences,verifyReferences} from '../../dist/fonts/retention.js';
 import {resolveFontReadiness} from '../../dist/fonts/readiness.js';
+import {SavedPreview} from '../../dist/authoring/savedPreview.js';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {OperationError} from '../../dist/errors.js';
 import {documentAccess} from './company-library.mjs';
@@ -41,17 +42,23 @@ async function rendererImage(){
 export async function companyPreviewReady(){
   return bundledWorker?bundledWorkerReady():Boolean(await rendererImage());
 }
+function fontDirectory(){
+  return resolve(process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets'));
+}
+function rendererEnv(){
+  return {
+    PATH:process.env.PATH,
+    PYTHON_EXECUTABLE:process.env.PYTHON_EXECUTABLE,
+    FLOWDOC_PREVIEW_FONT_DIR:fontDirectory(),
+    FLOWDOC_SECTION_BACKGROUND_DIR:process.env.FLOWDOC_SECTION_BACKGROUND_DIR,
+  };
+}
 async function render(input){
-  const fonts=resolve(process.env.FLOWDOC_COMPANY_PREVIEW_FONTS||join(process.env.FONT_STORAGE_DIR||'staging/fonts','assets'));
   if(bundledWorker){
     if(!await bundledWorkerReady())throw Error('Renderer unavailable');
-    return runRenderer(process.execPath,[bundledWorker],input,{
-      PATH:process.env.PATH,
-      PYTHON_EXECUTABLE:process.env.PYTHON_EXECUTABLE,
-      FLOWDOC_PREVIEW_FONT_DIR:fonts,
-      FLOWDOC_SECTION_BACKGROUND_DIR:process.env.FLOWDOC_SECTION_BACKGROUND_DIR,
-    });
+    return runRenderer(process.execPath,[bundledWorker],input,rendererEnv());
   }
+  const fonts=fontDirectory();
   const image=await rendererImage();
   if(!image)throw Error('Renderer unavailable');
   const args=['run','--pull=never','--rm','-i','--network=none','--read-only','--cap-drop=ALL',
@@ -122,6 +129,25 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   function renderRequest(operation){
     const working=operation==='working-preview',action=working?'edit':'read';
     return async function handlePreview(req,reply){
+      // Only full saved previews can reuse a validated template. All other
+      // operations keep their existing single-command renderer contract.
+      if(operation!=='preview'||req.body?.firstPage===true||req.params.id==='unsaved'||
+        !bundledWorker||!await bundledWorkerReady())return handle(req,reply);
+      if(active>=2)return reply.code(429).send({error:'lab_busy'});
+      active++;
+      const session=new SavedPreview(rendererEnv());
+      const close=()=>session.close();
+      reply.raw.once('close',close);
+      try{
+        if(reply.raw.destroyed)return;
+        return await handle(req,reply,session);
+      }finally{
+        reply.raw.off('close',close);
+        session.close();
+        active--;
+      }
+    };
+    async function handle(req,reply,session){
       const {company,id}=req.params,body=req.body??{};
       let draft;
       if(id==='unsaved'){
@@ -134,7 +160,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(company===undefined&&!personal)return reply.code(401).send();
         const principal=personal?.principal??'company:'+company+':'+req.webDigest;
         const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
-        const result=await service.get(id,operation==='preview'&&body.firstPage!==true);
+        const result=await service.get(id,session??(operation==='preview'&&body.firstPage!==true));
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
       }
@@ -165,8 +191,10 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       }
       const {snapshot}=await resolveFontReadiness(pool,draft.definition,fingerprint,refs,undefined,undefined,{deferFiles:true});
       if(!snapshot)return reply.code(422).send({error:'font_not_ready'});
-      if(active>=2)return reply.code(429).send({error:'lab_busy'});
-      active++;
+      if(!session){
+        if(active>=2)return reply.code(429).send({error:'lab_busy'});
+        active++;
+      }
       try{
         let importLayout;
         if(company!==undefined&&id!=='unsaved'&&(!working||fingerprint===draft.fingerprint)){
@@ -184,7 +212,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
           return {firstPage:true,engineVersion:rendererIdentity.version,workerFonts,
             revision:draft.revision,fingerprint:draft.fingerprint};
         }
-        const output=await render({operation,draft,body,snapshot,importLayout});
+        const output=session
+          ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout)
+          :await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
@@ -192,8 +222,8 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(workerFonts)return {...output.body,workerFonts};
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
-      finally{active--;}
-    };
+      finally{if(!session)active--;}
+    }
   }
   function registerPreviewRoutes(base,operations){
     app.get(base+'/preview-runs/:run/assets/:asset',serveAsset);

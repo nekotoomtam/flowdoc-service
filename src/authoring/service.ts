@@ -9,6 +9,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {validateTemplate,prepareGeneration,composeDocument} from '@flowdoc/core';
 import {transaction} from '../db/connection.js';
+import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
 import {assemble} from '../templates/assembly.js';
 import {readRecord,writeDraftCurrent} from '../templates/storage.js';
@@ -24,13 +25,18 @@ export function object(value:unknown):Record<string,any>{if(!value||typeof value
 export function fields(value:unknown,allowed:string[]){const v=object(value);if(Object.keys(v).some(k=>!allowed.includes(k)))invalid('request','Unknown authoring field');return v;}
 function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
 async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
-async function view(c:PoolClient,id:string,fullPreview=false){
+async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=false){
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
  const definition=assemble(await readRecord(c,id),1);
- const checked=fullPreview?undefined:validateTemplate(definition);
- const fingerprint=fullPreview?await previewFingerprint(definition):checked?.ok?checked.value.fingerprint:undefined;
+ let fingerprint:string|undefined;
+ if(fullPreview instanceof SavedPreview)fingerprint=await SavedPreview.check(fullPreview,definition);
+ else if(fullPreview)fingerprint=await previewFingerprint(definition);
+ else{
+  const checked=validateTemplate(definition);
+  if(checked.ok)fingerprint=checked.value.fingerprint;
+ }
  if(!fingerprint)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
  const refs=await readReferences(c,id,current.revision);
  const fontReadiness=await checkFontReadiness(c,definition,fingerprint,refs);
@@ -113,7 +119,7 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    });
   })),
   createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
-  get:(id:string,fullPreview=false)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id,fullPreview);})),
+  get:(id:string,fullPreview:boolean|SavedPreview=false)=>safe(()=>transaction(pool,async c=>{if(draftAccess)await draftAccess(c,id,"view");else await owned(c,principal,id);return view(c,id,fullPreview);})),
   save:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
    const input=fields(raw,['definition','expectedRevision','idempotencyKey']);const identity=draftAccess?await draftAccess(c,id,"edit"):await owned(c,principal,id);
    return receipt(c,principal,'save',id,input,async()=>{

@@ -1,0 +1,113 @@
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import {EventEmitter} from 'node:events';
+import {resolve} from 'node:path';
+import Fastify from 'fastify';
+import {SavedPreview} from '../dist/authoring/savedPreview.js';
+
+const mock=vi.hoisted(()=>({fork:vi.fn(),get:vi.fn(),fonts:vi.fn(),identity:vi.fn()}));
+vi.mock('node:child_process',async load=>({...await load(),fork:mock.fork}));
+vi.mock('node:fs/promises',async load=>({...await load(),access:async()=>{},readFile:async()=>'{"sha256":"pin"}'}));
+vi.mock('../dist/authoring/service.js',()=>({createAuthoring:()=>({get:mock.get})}));
+vi.mock('../dist/fonts/snapshot.js',()=>({rendererIdentity:{version:'test',sha256:'pin'}}));
+vi.mock('../dist/fonts/retention.js',()=>({readReferences:async()=>null,verifyReferences:()=>{}}));
+vi.mock('../dist/fonts/readiness.js',()=>({resolveFontReadiness:mock.fonts}));
+vi.mock('../trials/permission/company-library.mjs',()=>({documentAccess:vi.fn()}));
+vi.mock('../trials/permission/scope-editor.mjs',()=>({ownerQuery:'test'}));
+const worker=resolve('saved-worker.mjs');
+vi.stubEnv('FLOWDOC_COMPANY_PREVIEW_WORKER',worker);
+const {registerCompanyPreview}=await import('../trials/permission/company-preview.mjs');
+vi.unstubAllEnvs();
+
+const id='22222222-2222-4222-8222-222222222222';
+const definition={templateId:id,docKey:'saved'};
+const fingerprint='a'.repeat(64),revision=3;
+const trial={data:{},sections:[],images:[]};
+const snapshot={definitionFingerprint:fingerprint,bindings:[{faceId:'face'}],legacy:[]};
+let app,child;
+const ask=(extra={})=>app.inject({url:'/api/editor-phase1/drafts/'+id+'/preview',
+  method:'POST',payload:{trial,expectedRevision:revision,fingerprint,...extra}});
+
+function renderer(){
+  const p=new EventEmitter();
+  p.stdout=new EventEmitter();
+  p.stdin=new EventEmitter();
+  p.exitCode=p.signalCode=null;
+  p.kill=vi.fn(()=>{p.signalCode='SIGTERM';p.emit('close',null);});
+  p.send=vi.fn(()=>queueMicrotask(()=>p.emit('message',fingerprint)));
+  p.stdin.end=vi.fn(()=>{
+    p.stdout.emit('data',Buffer.from(JSON.stringify({status:200,body:{pageCount:1,fingerprint}})));
+    p.exitCode=0;
+    p.emit('close',0);
+  });
+  return p;
+}
+beforeEach(()=>{
+  vi.resetAllMocks();
+  // The bundled renderer is enabled only on the Linux x64 Service.
+  vi.stubGlobal('process',Object.create(process,{platform:{value:'linux'},arch:{value:'x64'}}));
+  vi.stubEnv('FLOWDOC_COMPANY_PREVIEW_WORKER',worker);
+  child=renderer();
+  mock.fork.mockReturnValue(child);
+  mock.fonts.mockResolvedValue({snapshot});
+  mock.identity.mockResolvedValue({principal:'personal:test'});
+  mock.get.mockImplementation(async(templateId,session)=>{
+    const hash=await SavedPreview.check(session,definition);
+    return {ok:true,value:{templateId,definition,revision,fingerprint:hash,state:'ready'}};
+  });
+  app=Fastify();
+  registerCompanyPreview(app,{},undefined,mock.identity);
+});
+afterEach(async()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close();});
+
+it('sends the saved definition once, then only approved input to the same process',async()=>{
+  const result=await ask({definition:{untrusted:true}});
+  expect(result.statusCode).toBe(200);
+  expect(result.json().pageCount).toBe(1);
+  expect(mock.fork).toHaveBeenCalledTimes(1);
+  expect(mock.fork.mock.calls[0][2].env).not.toHaveProperty('DATABASE_URL');
+  expect(child.send).toHaveBeenCalledTimes(1);
+  expect(child.send.mock.calls[0][0]).toBe(definition);
+  expect(child.stdin.end).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(child.stdin.end.mock.calls[0][0])).toEqual({revision,fingerprint,trial,snapshot});
+  expect(child.send.mock.invocationCallOrder[0]).toBeLessThan(mock.fonts.mock.invocationCallOrder[0]);
+  expect(mock.fonts.mock.invocationCallOrder[0]).toBeLessThan(child.stdin.end.mock.invocationCallOrder[0]);
+});
+it.each([[{expectedRevision:4},409],[{fingerprint:'stale'},409],[{trialPatch:{}},409],[{trial:{}},422],[{},422]])(
+  'disposes the waiting process without approving a rejected request %j',async(extra,status)=>{
+    mock.fonts.mockResolvedValueOnce({});
+    expect((await ask(extra)).statusCode).toBe(status);
+    expect(child.stdin.end).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+it('does not send an inaccessible draft to a child',async()=>{
+  mock.identity.mockResolvedValueOnce(null);
+  expect((await ask()).statusCode).toBe(401);
+  mock.get.mockResolvedValueOnce({ok:false,issues:[{code:'TEMPLATE_NOT_FOUND'}]});
+  expect((await ask()).statusCode).toBe(404);
+  expect(mock.fork).not.toHaveBeenCalled();
+});
+it('rejects a different fingerprint and does not let a session approve twice',async()=>{
+  const session=new SavedPreview({});
+  try{
+    await SavedPreview.check(session,definition);
+    await expect(session.layout(revision,'wrong',trial,snapshot)).rejects.toThrow();
+    await session.layout(revision,fingerprint,trial,snapshot);
+    await expect(session.layout(revision,fingerprint,trial,snapshot)).rejects.toThrow();
+    expect(child.stdin.end).toHaveBeenCalledTimes(1);
+  }finally{session.close();}
+});
+it('fails closed on abort and on a validation timeout',async()=>{
+  vi.useFakeTimers();
+  for(const abort of [true,false]){
+    const session=new SavedPreview({});
+    const stalled=renderer();
+    stalled.send.mockImplementation(()=>{});
+    mock.fork.mockReturnValueOnce(stalled);
+    const pending=SavedPreview.check(session,definition);
+    if(abort)session.close();
+    else vi.advanceTimersByTime(30001);
+    await expect(pending).rejects.toThrow();
+    expect(stalled.kill).toHaveBeenCalledTimes(1);
+    expect(stalled.stdin.end).not.toHaveBeenCalled();
+  }
+});
