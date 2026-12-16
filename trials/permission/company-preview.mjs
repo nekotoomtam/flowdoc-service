@@ -168,16 +168,22 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
             [id,draft.fingerprint]);
           importLayout=entry?.layout_json;
         }
+        const workerFonts=operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length
+          ?[...new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
+            [faceId,{releaseId,weight,style,faceId,sha256}])).values()]:undefined;
+        // Optional handshake for a saved, authorized draft. It grants no render
+        // or export capability. The full request repeats all access checks.
+        if(body.firstPage===true&&workerFonts&&!importLayout){
+          reply.header('Cache-Control','no-store');
+          return {firstPage:true,engineVersion:rendererIdentity.version,workerFonts,
+            revision:draft.revision,fingerprint:draft.fingerprint};
+        }
         const output=await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
         if(output.status!==200)return reply.code(output.status).send(output.body);
         if(operation==='export')return reply.header('X-FlowDoc-Warnings',output.warningCount).type(output.mediaType).send(Buffer.from(output.bytes,'base64'));
         retain(req,output.body.previewId,action,output.assets);
-        if(operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length){
-          const faces=new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
-            [faceId,{releaseId,weight,style,faceId,sha256}]));
-          return {...output.body,workerFonts:[...faces.values()]};
-        }
+        if(workerFonts)return {...output.body,workerFonts};
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
       finally{active--;}
