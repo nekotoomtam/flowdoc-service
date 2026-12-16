@@ -134,7 +134,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(company===undefined&&!personal)return reply.code(401).send();
         const principal=personal?.principal??'company:'+company+':'+req.webDigest;
         const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
-        const result=await service.get(id);
+        const result=await service.get(id,operation==='preview'&&body.firstPage!==true);
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
       }

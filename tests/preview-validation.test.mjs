@@ -42,7 +42,7 @@ it.each([personal,company])('uses only the saved preview returned by get on %s',
   expect(mocks.resolve.mock.calls[0].slice(1,3)).toEqual([draft.definition,'server']);
   mocks.get.mockResolvedValueOnce({ok:false,issues:[{code:'TEMPLATE_NOT_FOUND'}]});
   expect((await post(base+'/preview',{firstPage:false})).statusCode).toBe(404);
-  expect(mocks.get).toHaveBeenCalledTimes(2);
+  expect(mocks.get.mock.calls).toEqual([[id,false],[id,true]]);
   expect(mocks.resolve).toHaveBeenCalledTimes(1);
 });
 it('still checks identity, revision, fingerprint and font references for every request',async()=>{
@@ -69,6 +69,7 @@ it.each([personal+'/export',company+'/working-preview'])('keeps validation on %s
   const definition={templateId:id,docKey,edited:true};
   const res=await post(url,{definition});
   expect(res.statusCode).toBe(422);
+  expect(mocks.get).toHaveBeenCalledWith(id,false);
   expect(mocks.validate).toHaveBeenCalledWith(url.endsWith('/export')?draft.definition:definition);
   expect(mocks.resolve).not.toHaveBeenCalled();
 });
