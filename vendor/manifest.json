@@ -1,10 +1,10 @@
 {
   "name": "@flowdoc/core",
   "version": "0.6.1",
-  "file": "flowdoc-core-0.6.1-219ea75.tgz",
-  "sha256": "fefdc3b76f25604c511b341995bd7efc9f2f34a2cf93049b87ff3846f0e2537f",
-  "sourceCommit": "219ea751def6c497b013b0d3c44e8c777e62439e",
-  "sourceArtifact": "Core 219ea75 compiled for the 5100 single-field preview trial with unchanged verified Linux resources from ca275aa",
+  "file": "flowdoc-core-0.6.1-837a202.tgz",
+  "sha256": "a55a9bc8c841026f66e84cf2031e334fd32e297a8772fb6fed7de92462e5e634",
+  "sourceCommit": "837a2024ab8274a25ab371b0b78e84039bb3aefd",
+  "sourceArtifact": "Core 837a202 compiled for the 5100 incremental page trial with unchanged verified Linux resources from 219ea75",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
   "delivery": "Isolated 5100 test only",
   "capabilities": {
