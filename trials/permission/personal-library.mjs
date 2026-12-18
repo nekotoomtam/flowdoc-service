@@ -1,4 +1,5 @@
 import {personalLayoutCapabilities} from './personal-body-columns.mjs';
+import {readPersonalDraft} from './personal-draft-open.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
@@ -121,9 +122,11 @@ export async function registerLibrary(app,pool,options={}){
     app.route({method,url:api+path,async handler(req,reply){
       const user=await identity(req);if(!user)return reply.code(401).send();
       const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
-      const result=operation==='createInitial'?await service.createInitial(req.body):operation==='get'?await service.getEditorResponse(req.params.id):await service.save(req.params.id,req.body);
+      const result=operation==='createInitial'?await service.createInitial(req.body):operation==='get'?await readPersonalDraft(service,req.params.id,req.headers):await service.save(req.params.id,req.body);
       if(operation==='get'&&result.ok){
         advertiseColumns(reply);
+        reply.header('Cache-Control','private, no-store');
+        if(result.gzip)reply.header('Content-Encoding','gzip');
         if(result.serialized!==undefined)return reply.type('application/json; charset=utf-8').send(result.serialized);
       }
       const code=result.issues?.[0]?.code;
