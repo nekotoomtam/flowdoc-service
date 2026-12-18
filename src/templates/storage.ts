@@ -7,6 +7,7 @@ import {assemble,decompose,checkRecord,schemaScope} from './assembly.js';
 import type {CurrentRecord,Json,PreviewRecord} from './assembly.js';
 import {OperationError} from '../errors.js';
 import {restoreRowSection,splitRowsEnabled} from './rowDraft.js';
+import {resolveTree,rowTreeEnabled} from './rowTree.js';
 export async function freshRecord(c:PoolClient,t:any):Promise<CurrentRecord>{
  let count=1;const probe=decompose(t,()=>String(count++));
  const ids=(await c.query<{id:string}>('SELECT uuidv7() AS id FROM generate_series(1,$1)',[(probe.sections?.length??0)+probe.formats.length+probe.schemas.length+probe.variables.length])).rows;let i=0;
@@ -53,7 +54,7 @@ export async function readEditorResponse(c:PoolClient,id:string,stamp:{digest?:s
 // Only Editor reads request a digest. Capture JSONB text during the regular
 // query instead of serializing a second graph. Bind payloads to the ordered
 // scalar columns and row groups, including schemas that have no JSONB column.
-async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:string}|undefined,preview:boolean,deferSections=false){
+async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:string;rowFingerprint?:string;boundFingerprint?:string;checkedHere?:boolean}|undefined,preview:boolean,deferSections=false){
  let hash=stamp&&!version?createHash('sha256'):undefined;
  if(stamp)delete stamp.digest;
  async function query(text:string,values:string[],defer=false){
@@ -91,6 +92,7 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
  const schemas=(await query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
  const variables=(await query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
  const split=!version&&splitRowsEnabled()?(await c.query(
+  rowTreeEnabled()?"SELECT section_id,total,tree,header->>'fingerprint' AS token,stamp FROM trial_row_heads WHERE template=$1 AND ready FOR UPDATE":
   'SELECT section_id,total FROM trial_row_heads WHERE template=$1 AND ready FOR SHARE',[id])).rows[0]:undefined;
  // A digest of a skeleton alone must never authorize a deferred response.
  if(split)hash=undefined;
@@ -101,17 +103,28 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
   if(!section)throw new OperationError('STORAGE_FAILED','draft','Missing table section');
   const payload=preview?JSON.parse(section.payloadText):section.payload;
   await restoreRowSection(c,id,payload,split.total);
-  if(preview)section.payloadText=JSON.stringify(payload);
+  if(preview){
+   section.payloadText=JSON.stringify(payload);
+   if(split.tree)section.payload=payload;
+  }
  }
  const record={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
+ if(split?.tree){
+  if(split.tree.token!==split.token||!Array.isArray(split.stamp))
+   throw new OperationError('STORAGE_FAILED','draft','Invalidated row fingerprint');
+  const canonical=await resolveTree(c,record,split.tree);
+  if(preview)delete sections[0].payload;
+  if(stamp){stamp.rowFingerprint=split.tree.token;stamp.boundFingerprint=canonical.fingerprint;stamp.checkedHere=canonical.checked;}
+ }
  if(stamp&&hash)stamp.digest=hash.digest('hex');
  return record;
 }
 export async function writeCurrent(c:PoolClient,r:CurrentRecord,inherited:ReferenceSet|null=null,additionalInherited:ReferenceSet[]=[]):Promise<void>{
  checkRecord(r);
  const prior=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[r.templateId])).rows[0];
+ const oldRecord=prior?await readRecord(c,r.templateId):undefined;
  const previous=prior?await readReferences(c,r.templateId,prior.revision):inherited;
- if(prior){const old=validateTemplate(assemble(await readRecord(c,r.templateId),1));if(!old.ok)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');verifyReferences(old.value.definition,old.value.fingerprint,previous);}
+ if(oldRecord){const old=validateTemplate(assemble(oldRecord,1));if(!old.ok)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');verifyReferences(old.value.definition,old.value.fingerprint,previous);}
  // Retain original creation times when replacing an ID-bearing current graph.
  const times=new Map<string,Date>();for(const row of (await c.query('SELECT sec_id AS id,sec_created_at AS created_at FROM sections WHERE sec_template_id=$1 UNION ALL SELECT fm_id AS id,fm_created_at AS created_at FROM formats WHERE fm_template_id=$1 UNION ALL SELECT vs_id AS id,vs_created_at AS created_at FROM variable_schemas WHERE vs_template_id=$1 UNION ALL SELECT v.var_id AS id,v.var_created_at AS created_at FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1',[r.templateId])).rows)times.set(row.id,row.created_at);
  await c.query('INSERT INTO template_current(tc_template_id,tc_payload) VALUES($1,$2) ON CONFLICT(tc_template_id) DO UPDATE SET tc_payload=$2,tc_revision=template_current.tc_revision+1,tc_updated_at=now()',[r.templateId,JSON.stringify(r.payload)]);

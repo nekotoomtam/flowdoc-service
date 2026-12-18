@@ -1,0 +1,165 @@
+import {createHash} from 'node:crypto';
+import type {PoolClient} from 'pg';
+import {validateTemplate} from '@flowdoc/core';
+import {OperationError} from '../errors.js';
+import {canonical} from '../fonts/repository.js';
+import {readReferences,verifyReferences,writeReferences} from '../fonts/retention.js';
+import {assembleFreshDraft, type CurrentRecord} from './assembly.js';
+
+// A versioned, private edit token. Never use it as a Core fingerprint.
+export const rowTreeEnabled=()=>process.env.FLOWDOC_PERSONAL_ROW_TREE==='1'&&process.env.FLOWDOC_PERSONAL_SPLIT_ROWS==='1';
+const width=32,size=32;
+type State={base:number;baseFingerprint:string;shape:string;token:string};
+type Pair={old:Buffer;next:Buffer};
+type Branch={level:number;slot:number;hashes:Buffer};
+function invalid():never{throw new OperationError('INVALID_DATA','edits','Invalid row edit');}
+function damaged():never{throw new OperationError('STORAGE_FAILED','draft','Inconsistent row fingerprint');}
+function digest(label:string,data:string|Buffer){
+ return createHash('sha256').update('flowdoc/rows-v1/'+label+'\0').update(data).digest();
+}
+function leaf(pos:number,parts:any[]){
+ return digest('row/'+pos,canonical(parts));
+}
+function branch(level:number,slot:number,data:Buffer){
+ return digest('branch/'+level+'/'+slot,data);
+}
+function root(total:number,shape:string,projection:any,hash:Buffer){
+ return 'rows-v1:'+digest('root',canonical([total,shape,projection,hash.toString('hex')])).toString('hex');
+}
+function rowParts(nodes:any,id:string){
+ const row=nodes[id],items=[row];
+ for(const cell of row.cellIds)items.push(nodes[cell],...nodes[cell].childIds.map((key:string)=>nodes[key]));
+ return items;
+}
+
+// Build outside the edit path from an already checked complete definition.
+// Order is committed by the positional leaves, including each row's own ID.
+export function buildRowTree(def:any){
+ const section=def.sections[0],source=section.source,fragment=source.fragment;
+ const nodes=fragment.nodes,id=fragment.rootIds[0],table=nodes[id];
+ const remaining={...nodes,[id]:{...table,rowIds:[]}};
+ let layer:Buffer[]=table.rowIds.map((key:string,pos:number)=>{
+  const parts=rowParts(nodes,key);
+  for(const node of parts)delete remaining[node.id];
+  return leaf(pos,parts);
+ });
+ if(!layer.length)damaged();
+ const withFragment=(f:any)=>({...def,sections:[{...section,source:{...source,fragment:f}}]});
+ const shape=digest('shape',canonical(withFragment({...fragment,nodes:remaining}))).toString('hex');
+ const projection=withFragment({...fragment,rootIds:[id],nodes:{[id]:remaining[id]}});
+ const branches:Branch[]=[];
+ for(let level=0;layer.length>1;level++){
+  const parents:Buffer[]=[];
+  for(let i=0;i<layer.length;i+=width){
+   const slot=i/width,hashes=Buffer.concat(layer.slice(i,i+width));
+   branches.push({level,slot,hashes});
+   parents.push(branch(level,slot,hashes));
+  }
+  layer=parents;
+ }
+ return {branches,projection,shape,token:root(table.rowIds.length,shape,projection,layer[0]!)};
+}
+
+export async function prepareRowTree(c:PoolClient,draft:any){
+ const def=draft.definition;
+ if(def.sections.length!==1||def.examples.length||Object.keys(def.areaFormats??{}).length)return;
+ const {branches,projection,shape,token}=buildRowTree(def);
+ const state:State={base:draft.revision,baseFingerprint:draft.fingerprint,shape,token};
+ await c.query(`INSERT INTO trial_row_branches(template,level,slot,hashes)
+   SELECT $1,level,slot,hashes FROM unnest($2::int[],$3::int[],$4::bytea[]) AS b(level,slot,hashes)`,
+  [def.templateId,branches.map(x=>x.level),branches.map(x=>x.slot),branches.map(x=>x.hashes)]);
+ await c.query('UPDATE trial_row_heads SET tree=$2,header=$3 WHERE template=$1',
+  [def.templateId,state,{...draft,definition:projection,readOnly:true,fingerprint:token}]);
+}
+
+// Absolute positions are hints only. Check every Node against the identified
+// row, then let applyTableText verify cell membership, run, and old text.
+export async function readTreeRows(c:PoolClient,id:string,locked:{header:any;total:number},edits:unknown,state:State){
+ if(!Array.isArray(edits)||!edits.length||edits.length>2048)invalid();
+ const wanted=new Set<number>();
+ for(const item of edits){
+  if(!Number.isSafeInteger(item?.row)||item.row<0||item.row>=locked.total)invalid();
+  wanted.add(item.row);
+ }
+ const {rows}=await c.query(`SELECT pos,body FROM trial_row_parts
+   WHERE template=$1 AND pos=ANY($2::integer[]) ORDER BY pos FOR UPDATE`,[id,[...wanted]]);
+ if(rows.length!==wanted.size||state.token!==locked.header.fingerprint)damaged();
+ const projection=locked.header.definition;
+ const definition=structuredClone(projection);
+ const {nodes,rootIds}=definition.sections[0].source.fragment;
+ const table=nodes[rootIds[0]],positions:number[]=[],owner=new Map<string,number>();
+ for(const {pos,body} of rows){
+  if(!wanted.has(pos)||body.key!==body.parts[0]?.id)damaged();
+  positions.push(pos);
+  table.rowIds.push(body.key);
+  for(const node of body.parts){
+   if(Object.hasOwn(nodes,node.id)||node.id==='__proto__')damaged();
+   nodes[node.id]=node;
+   if(node.type==='text-block')owner.set(node.id,pos);
+  }
+ }
+ const changes=edits.map(({row,...edit})=>{
+  if(owner.get(edit.nodeId)!==row)invalid();
+  return edit;
+ });
+ return {state,changes,projection,definition,positions,rows,total:locked.total};
+}
+
+export async function advanceTree(c:PoolClient,scope:Awaited<ReturnType<typeof readTreeRows>>,validated:any){
+ const {rows,total,projection,state}=scope;
+ const id=validated.templateId;
+ const fragment=validated.sections[0].source.fragment;
+ let layer=new Map<number,Pair>();
+ for(const {pos,body} of rows){
+  layer.set(pos,{old:leaf(pos,body.parts),next:leaf(pos,rowParts(fragment.nodes,body.key))});
+ }
+ const updates:Branch[]=[];
+ for(let count=total,level=0;count>1;count=Math.ceil(count/width),level++){
+  const slots=[...new Set(Array.from(layer.keys(),pos=>Math.floor(pos/width)))];
+  const {rows:groups}=await c.query<Branch>(`SELECT slot,hashes FROM trial_row_branches
+   WHERE template=$1 AND level=$2 AND slot=ANY($3::int[]) ORDER BY slot FOR UPDATE`,[id,level,slots]);
+  if(groups.length!==slots.length)damaged();
+  const parents=new Map<number,Pair>();
+  for(const {slot,hashes} of groups){
+   const length=Math.min(width,count-slot*width);
+   if(hashes.length!==length*size)damaged();
+   const next=Buffer.from(hashes);
+   for(let i=0;i<length;i++){
+    const pair=layer.get(slot*width+i);
+    if(!pair)continue;
+    if(!hashes.subarray(i*size,(i+1)*size).equals(pair.old))damaged();
+    pair.next.copy(next,i*size);
+   }
+   updates.push({level,slot,hashes:next});
+   parents.set(slot,{old:branch(level,slot,hashes),next:branch(level,slot,next)});
+  }
+  layer=parents;
+ }
+ const top=layer.get(0);
+ if(!top||root(total,state.shape,projection,top.old)!==state.token)damaged();
+ const token=root(total,state.shape,projection,top.next);
+ for(const b of updates){
+  await c.query('UPDATE trial_row_branches SET hashes=$4 WHERE template=$1 AND level=$2 AND slot=$3',[id,b.level,b.slot,b.hashes]);
+ }
+ await c.query('UPDATE trial_row_heads SET tree=$2 WHERE template=$1',[id,{...state,token}]);
+ return token;
+}
+
+// At a full read boundary retain the canonical Core identity. Only literal
+// edits may inherit the immutable base font bindings. Materialize a normal
+// reference set once the full revision is actually consumed.
+export async function resolveTree(c:PoolClient,record:CurrentRecord,state:State){
+ const {templateId:id,revision}=record;
+ const current=await readReferences(c,id,revision);
+ // A prior full read already bound this immutable revision. Its ordinary
+ // Core validation must still match this reference on the way out.
+ if(current)return {fingerprint:current.definitionFingerprint,checked:false};
+ const definition=assembleFreshDraft(record);
+ if(buildRowTree(definition).token!==state.token)damaged();
+ const checked=validateTemplate(definition);
+ if(!checked.ok)damaged();
+ const previous=await readReferences(c,id,state.base);
+ verifyReferences(definition,state.baseFingerprint,previous);
+ await writeReferences(c,definition,checked.value.fingerprint,revision,previous);
+ return {fingerprint:checked.value.fingerprint,checked:true};
+}

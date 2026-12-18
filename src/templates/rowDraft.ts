@@ -1,5 +1,6 @@
 import type {PoolClient} from 'pg';
 import {OperationError} from '../errors.js';
+import {rowTreeEnabled} from './rowTree.js';
 
 // Only databases explicitly set up with the isolated row installer have these
 // relations. Ordinary deployments keep the original storage and read SQL.
@@ -7,7 +8,9 @@ export const splitRowsEnabled=()=>process.env.FLOWDOC_PERSONAL_SPLIT_ROWS==='1';
 
 // Source row versions include same-revision repairs. This is a disposable
 // same-cluster snapshot, never a portable digest or a replacement for validation.
-export const rowSource=`SELECT c.tc_revision AS revision,r.frs_definition_fingerprint AS fingerprint,
+const tree=rowTreeEnabled();
+export const rowSource=`SELECT c.tc_revision AS revision,
+  ${tree?"COALESCE(h.tree->>'token',r.frs_definition_fingerprint)":"r.frs_definition_fingerprint"} AS fingerprint,
   jsonb_build_array(t.xmin::text,t.ctid::text,a.xmin::text,a.ctid::text,
     c.xmin::text,c.ctid::text,r.xmin::text,r.ctid::text,
     (SELECT jsonb_agg(ROW(s.sec_id,s.xmin::text,s.ctid::text) ORDER BY s.sec_id)
@@ -21,8 +24,9 @@ export const rowSource=`SELECT c.tc_revision AS revision,r.frs_definition_finger
        WHERE vs.vs_template_id=t.tpl_id)) AS stamp
   FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id
   JOIN template_current c ON c.tc_template_id=t.tpl_id
+  ${tree?'LEFT JOIN trial_row_heads h ON h.template=t.tpl_id AND h.ready':''}
   JOIN font_reference_sets r ON r.frs_template_id=t.tpl_id AND r.frs_owner_kind='draft_revision'
-    AND r.frs_revision=c.tc_revision
+    AND r.frs_revision=${tree?"COALESCE((h.tree->>'base')::int,c.tc_revision)":"c.tc_revision"}
   WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t`;
 
 
@@ -54,10 +58,10 @@ const stale=():never=>{throw new OperationError('STALE_CURRENT','draft','Reload 
 export async function lockedTable(c:PoolClient,id:string,principal:string,revision:number,fingerprint:string){
  const current=(await c.query(rowSource,[id,principal])).rows[0];
  if(current?.revision!==revision||current.fingerprint!==fingerprint)stale();
- const {rows}=await c.query(`SELECT total,header FROM trial_row_heads
+ const {rows}=await c.query(`SELECT total,header${tree?',tree':''} FROM trial_row_heads
    WHERE template=$1 AND ready AND stamp=$2 FOR UPDATE`,[id,JSON.stringify(current.stamp)]);
  if(rows[0]?.header.revision!==revision||rows[0].header.fingerprint!==fingerprint)stale();
- return {total:rows[0].total as number,header:rows[0].header};
+ return {total:rows[0].total as number,header:rows[0].header,tree:rows[0].tree};
 }
 
 export async function writeTableRows(c:PoolClient,id:string,def:any,positions:Set<number>,total:number,source?:number[]){

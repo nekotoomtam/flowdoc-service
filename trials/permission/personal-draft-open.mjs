@@ -58,7 +58,7 @@ export async function readPersonalDraft(service,id,headers,trial){
   const match=typeof mode==='string'&&/^rows=([1-9]\d?)$/.exec(mode);
   const acceptsGzip=/(?:^|,)\s*gzip\s*(?:,|$)/i.test(headers['accept-encoding']??'');
   if(trial&&typeof mode==='string'&&mode.startsWith('slice=')){
-    const args=/^slice=(0|[1-9]\d{0,8}),([1-9]\d?)(?:,([1-9]\d*),([a-f0-9]{64}))?$/.exec(mode);
+    const args=/^slice=(0|[1-9]\d{0,8}),([1-9]\d?)(?:,([1-9]\d*),((?:rows-v1:)?[a-f0-9]{64}))?$/.exec(mode);
     const stale={ok:false,issues:[{code:'STALE_CURRENT',path:'draft'}]};
     if(!args||Number(args[2])>64||(!args[3]&&args[1]!=='0'))return stale;
     const {readRowTrial}=await import('./personal-row-trial.mjs');
