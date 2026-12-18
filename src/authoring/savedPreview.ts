@@ -1,6 +1,7 @@
 import {fork,type ChildProcess} from 'node:child_process';
 import {isAbsolute} from 'node:path';
 import type {TemplateDefinition} from '@flowdoc/core';
+import {largePreview} from './previewFingerprint.js';
 
 // A request owns one bundled renderer. Only Core in that process can issue the
 // fingerprint. No caller-provided validator, DB connection or cross-request key.
@@ -29,7 +30,9 @@ export class SavedPreview {
   const worker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
   if(!worker||!isAbsolute(worker)||this.#closed||this.#child)throw Error('Renderer unavailable');
   const child=this.#child=fork(worker,['--saved-preview'],{
-   execArgv:[],env:this.#env,stdio:['pipe','pipe','ignore','ipc'],serialization:'advanced'
+   // Limit young-generation growth in short-lived large renderers only.
+   execArgv:largePreview(definition)?['--max-semi-space-size=8']:[],
+   env:this.#env,stdio:['pipe','pipe','ignore','ipc'],serialization:'advanced'
   });
   const chunks:Buffer[]=[];
   let size=0;

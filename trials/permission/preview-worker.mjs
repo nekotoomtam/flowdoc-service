@@ -1,5 +1,5 @@
 import {once} from 'node:events';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {validateTemplate,prepareGeneration,composeDocument,loadBundledResources,loadLibraryFonts} from '@flowdoc/core';
@@ -7,7 +7,8 @@ import {layoutPreview} from './trial-engine-layout.mjs';
 import {trialImages} from './trial-preview-images.mjs';
 import {markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
 import {createTrialExports} from './trial-export.mjs';
-import {glyphPaths,projectOriginalPage} from './preview-page.mjs';
+import {glyphPaths,hashPages} from './preview-page.mjs';
+import {projectTrialPage as projectOriginalPage} from './trial-preview-projection.mjs';
 import {projectImportedLayout} from './layout-strokes.mjs';
 
 class InputError extends Error{
@@ -81,7 +82,7 @@ async function render({draft,body,operation,snapshot,importLayout},validated){
   const paths=await glyphPaths(draw,resources),bindings=trialBindings(definition,resolved,sample,draw);
   const projection={draw,bindings,paths,fonts:Object.keys(paths)};
   const pages=draw.pages.map((_,index)=>projectOriginalPage(projection,index));
-  const layoutHash=createHash('sha256').update(JSON.stringify(pages)).digest('hex');
+  const layoutHash=hashPages(pages);
   const sectionDefinitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
   pages.forEach((page,index)=>{page.sectionDefinitionId=sectionDefinitions.get(draw.pages[index].sectionId);});
   const formulaResults=[];

@@ -6,9 +6,10 @@ import {validateTemplate,type TemplateDefinition} from '@flowdoc/core';
 // Keep small previews on the regular path. Count only top-level table row
 // references so deciding where to validate never requires walking every cell.
 export function largePreview(definition:TemplateDefinition){
+ if(!Array.isArray(definition?.sections))return false;
  let rows=0;
  for(const section of definition.sections){
-  if(section.source?.kind!=='authored')continue;
+  if(section?.source?.kind!=='authored')continue;
   const fragment=section.source.fragment;
   if(!Array.isArray(fragment?.rootIds))continue;
   for(const id of fragment.rootIds){

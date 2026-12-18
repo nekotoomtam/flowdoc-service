@@ -14,6 +14,8 @@ const table=n=>({source:{kind:'authored',fragment:{rootIds:['t'],nodes:{t:{type:
 const large={sections:[table(2000)]};
 
 it('counts top-level table rows across sections without walking cell contents',()=>{
+  expect(largePreview({})).toBe(false);
+  expect(largePreview({sections:[null]})).toBe(false);
   expect(largePreview({sections:[table(1999)]})).toBe(false);
   expect(largePreview({sections:[table(800),table(1200)]})).toBe(true);
   expect(largePreview({sections:[{source:{kind:'blank'}}]})).toBe(false);

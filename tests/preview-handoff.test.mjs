@@ -59,11 +59,20 @@ beforeEach(()=>{
 });
 afterEach(async()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close();});
 
+it('tunes only the renderer of a large saved table',async()=>{
+  const session=new SavedPreview({});
+  const fragment={rootIds:['t'],nodes:{t:{type:'table',rowIds:Array(2000).fill('r')}}};
+  try{
+    await SavedPreview.check(session,{sections:[{source:{kind:'authored',fragment}}]});
+    expect(mock.fork.mock.calls[0][2].execArgv).toEqual(['--max-semi-space-size=8']);
+  }finally{session.close();}
+});
 it('sends the saved definition once, then only approved input to the same process',async()=>{
   const result=await ask({definition:{untrusted:true}});
   expect(result.statusCode).toBe(200);
   expect(result.json().pageCount).toBe(1);
   expect(mock.fork).toHaveBeenCalledTimes(1);
+  expect(mock.fork.mock.calls[0][2].execArgv).toEqual([]);
   expect(mock.fork.mock.calls[0][2].env).not.toHaveProperty('DATABASE_URL');
   expect(child.send).toHaveBeenCalledTimes(1);
   expect(child.send.mock.calls[0][0]).toBe(definition);
