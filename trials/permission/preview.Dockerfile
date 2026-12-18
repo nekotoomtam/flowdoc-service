@@ -11,12 +11,16 @@ FROM renderer-files AS workspace
 RUN node -e "const f=require('node:fs'); const load=p=>JSON.parse(f.readFileSync(p)); if(load('/app/vendor/manifest.json').sha256!==load('/app/preview/vendor.json').sha256) process.exit(1)"
 COPY workspace-web /app/workspace/web/
 COPY editor-dist /app/workspace/editor/
-ENV FLOWDOC_HTTP_SURFACE=workspace \
+# Workspace reads allocate large, short-lived PostgreSQL and JSON buffers.
+# Keep glibc's mmap threshold at 128 KiB so later reads can release them.
+ENV MALLOC_MMAP_THRESHOLD_=131072 \
+    FLOWDOC_HTTP_SURFACE=workspace \
     FLOWDOC_COMPANY_PREVIEW_WORKER=/app/preview/preview-worker.mjs \
     FLOWDOC_WORKSPACE_WEB_ROOT=/app/workspace/web \
     FLOWDOC_WORKSPACE_EDITOR_DIST=/app/workspace/editor
 USER 10001:10001
-ENTRYPOINT ["node","/app/dist/server.js"]
+# Moderate V8 growth in the API only. Leave the renderer's own flags intact.
+ENTRYPOINT ["node","--max-semi-space-size=8","--heap-growing-percent=30","/app/dist/server.js"]
 CMD []
 
 FROM renderer-files AS worker
