@@ -57,19 +57,21 @@ export async function lockedTable(c:PoolClient,id:string,principal:string,revisi
  const {rows}=await c.query(`SELECT total,header FROM trial_row_heads
    WHERE template=$1 AND ready AND stamp=$2 FOR UPDATE`,[id,JSON.stringify(current.stamp)]);
  if(rows[0]?.header.revision!==revision||rows[0].header.fingerprint!==fingerprint)stale();
- return rows[0].total as number;
+ return {total:rows[0].total as number,header:rows[0].header};
 }
 
-export async function writeTableRows(c:PoolClient,id:string,def:any,positions:Set<number>,total:number){
+export async function writeTableRows(c:PoolClient,id:string,def:any,positions:Set<number>,total:number,source?:number[]){
  const fragment=def.sections[0].source.fragment,nodes=fragment.nodes;
  const table=nodes[fragment.rootIds[0]];
- if(table.rowIds.length!==total||!positions.size)stale();
+ if(table.rowIds.length!==(source?.length??total)||!positions.size)stale();
  const changes=[...positions].map(pos=>{
   const key=table.rowIds[pos],row=nodes[key],parts=[row];
   for(const cell of row.cellIds){
    parts.push(nodes[cell],...nodes[cell].childIds.map((child:string)=>nodes[child]));
   }
-  return {pos,body:{key,parts}};
+  const target=source?source[pos]:pos;
+  if(target===undefined||target<0||target>=total)stale();
+  return {pos:target,body:{key,parts}};
  });
  const changed=await c.query(`UPDATE trial_row_parts p SET body=x.body
    FROM jsonb_to_recordset($2::jsonb) AS x(pos integer,body jsonb)

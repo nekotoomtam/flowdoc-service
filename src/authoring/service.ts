@@ -13,6 +13,7 @@ import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
 import {assembleFreshDraft} from '../templates/assembly.js';
 import {advanceTable,lockedTable,splitRowsEnabled,writeTableRows} from '../templates/rowDraft.js';
+import {advanceRowChecks,readCheckedRows} from '../templates/rowCheck.js';
 import {readEditorResponse,readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
@@ -252,24 +253,27 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    await owned(c,principal,id);
    const compact=acknowledgeRows&&splitRowsEnabled();
    return receipt(c,principal,compact?'save-table-text':'save',id,input,async()=>{
-    const count=compact?await lockedTable(c,id,principal,input.expectedRevision,input.fingerprint):0;
-    const before=await view(c,id);
+    const locked=compact?await lockedTable(c,id,principal,input.expectedRevision,input.fingerprint):undefined;
+    const projection=locked&&await readCheckedRows(c,id,locked,input.edits);
+    const before=projection&&locked?
+     {...locked.header,definition:projection.definition}:await view(c,id);
     revision(input.expectedRevision,before.revision);
     if(!before.definition||!before.fingerprint||before.fingerprint!==input.fingerprint)
      throw new OperationError('STALE_CURRENT','fingerprint','Reload the draft before saving');
     const positions=new Set<number>();
     const definition=applyTableText(before.definition,input.edits,positions);
-    if(!compact)return writeDraft(c,id,principal,definition,before);
+    if(!locked)return writeDraft(c,id,principal,definition,before);
     const previous=await readReferences(c,id,before.revision);
     verifyReferences(before.definition,before.fingerprint,previous);
     const checked=validateTemplate(definition);
     if(!checked.ok)throw new AuthoringIssues(checked);
-    const {definition:validated,fingerprint}=checked.value;
+    const validated=checked.value.definition;
+    const fingerprint=projection?await advanceRowChecks(c,projection,validated,before.fingerprint):checked.value.fingerprint;
     const head=await c.query('UPDATE template_current SET tc_revision=tc_revision+1,tc_updated_at=now() WHERE tc_template_id=$1 AND tc_revision=$2 RETURNING tc_revision AS revision',
      [id,before.revision]);
     if(head.rowCount!==1)throw new OperationError('STALE_CURRENT','expectedRevision','Reload draft before saving');
     const next=head.rows[0].revision;
-    await writeTableRows(c,id,validated,positions,count);
+    await writeTableRows(c,id,validated,positions,locked.total,projection?.positions);
     await writeReferences(c,validated,fingerprint,next,previous);
     const ready=await draftFonts(c,id,next,validated,fingerprint);
     await c.query('UPDATE templates SET tpl_updated_at=now() WHERE tpl_id=$1',[id]);

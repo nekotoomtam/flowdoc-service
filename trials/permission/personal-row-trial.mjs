@@ -3,6 +3,7 @@ import {createAuthoring} from '../../dist/authoring/service.js';
 import {openingWindow} from './personal-draft-open.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
+import {prepareRowChecks,rowChecksEnabled} from '../../dist/templates/rowCheck.js';
 
 // Install only in the isolated benchmark database. Split mode uses logged
 // rows, since they own the document content instead of a disposable copy.
@@ -17,12 +18,24 @@ export async function installRowTrial(pool){
       template text REFERENCES trial_row_heads(template) ON DELETE CASCADE,
       pos integer NOT NULL, body jsonb NOT NULL, PRIMARY KEY(template,pos)
     );
+    ${rowChecksEnabled()?`
+      CREATE UNLOGGED TABLE trial_row_checks (
+        template text REFERENCES trial_row_heads(template) ON DELETE CASCADE,
+        seq integer NOT NULL, first_id text, bytes bytea NOT NULL,
+        targets bytea NOT NULL, revision integer, PRIMARY KEY(template,seq)
+      );
+    `:''}
     CREATE FUNCTION trial_invalidate_rows() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
-      UPDATE trial_row_heads SET stamp='{}'::jsonb WHERE template=OLD.template AND ready AND stamp<>'{}'::jsonb;
+      IF TG_OP <> 'INSERT' THEN
+        UPDATE trial_row_heads SET stamp='{}'::jsonb WHERE template=OLD.template AND ready AND stamp<>'{}'::jsonb;
+      END IF;
+      IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND OLD.template<>NEW.template) THEN
+        UPDATE trial_row_heads SET stamp='{}'::jsonb WHERE template=NEW.template AND ready AND stamp<>'{}'::jsonb;
+      END IF;
       RETURN NULL;
     END $$;
-    CREATE TRIGGER trial_invalidate AFTER UPDATE OR DELETE ON trial_row_parts
+    CREATE TRIGGER trial_invalidate AFTER INSERT OR UPDATE OR DELETE ON trial_row_parts
       FOR EACH ROW EXECUTE FUNCTION trial_invalidate_rows();
     CREATE FUNCTION trial_materialized_section() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
@@ -119,6 +132,7 @@ export async function prepareRowTrial(pool,principal,id){
       const check=await c.query('SELECT sec_payload FROM sections WHERE sec_id=$1',[stored.sec_id]);
       const restored=await restoreRowSection(c,id,check.rows[0].sec_payload,total);
       if(!isDeepStrictEqual(restored,stored.sec_payload))throw Error('Section round-trip failed');
+      await prepareRowChecks(c,original.definition,original.fingerprint,original.revision);
     }else await c.query('UPDATE trial_row_heads SET header=$2 WHERE template=$1',[id,draft]);
     return true;
   });
