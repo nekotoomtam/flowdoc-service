@@ -1,7 +1,6 @@
 import {fork,type ChildProcess} from 'node:child_process';
 import {isAbsolute} from 'node:path';
-import type {TemplateDefinition} from '@flowdoc/core';
-import {largePreview} from './previewFingerprint.js';
+import type {PreviewRecord} from '../templates/assembly.js';
 
 // A request owns one bundled renderer. Only Core in that process can issue the
 // fingerprint. No caller-provided validator, DB connection or cross-request key.
@@ -22,16 +21,20 @@ export class SavedPreview {
   void this.#checked.promise.catch(()=>{});
  }
 
- static async check(session:SavedPreview,definition:TemplateDefinition){
-  return session.#validate(definition);
+ static start(session:SavedPreview,record:PreviewRecord){
+  const {schemaVersion,styles}=record.payload;
+  // Do not keep the database rows alive across the validation await.
+  return {revision:record.revision,fontSource:{schemaVersion,styles},checked:session.#validate(record)};
  }
 
- async #validate(definition:TemplateDefinition){
+ async #validate(record:PreviewRecord){
   const worker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
   if(!worker||!isAbsolute(worker)||this.#closed||this.#child)throw Error('Renderer unavailable');
+  // Use encoded section length as a sizing hint. Counting table rows here
+  // would require materializing the very graph being handed to the child.
+  const large=record.sections.reduce((size,s)=>size+s.payloadText.length,0)>=2_000_000;
   const child=this.#child=fork(worker,['--saved-preview'],{
-   // Limit young-generation growth in short-lived large renderers only.
-   execArgv:largePreview(definition)?['--max-semi-space-size=8']:[],
+   execArgv:large?['--max-semi-space-size=8','--heap-growing-percent=30']:[],
    env:this.#env,stdio:['pipe','pipe','ignore','ipc'],serialization:'advanced'
   });
   const chunks:Buffer[]=[];
@@ -55,7 +58,7 @@ export class SavedPreview {
    this.#fingerprint=value;
    this.#checked.resolve(value);
   });
-  child.send(definition,error=>{if(error)this.close();});
+  child.send(record,error=>{if(error)this.close();});
   return this.#checked.promise;
  }
 

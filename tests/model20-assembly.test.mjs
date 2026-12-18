@@ -2,9 +2,21 @@ import {it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {validateTemplate,prepareGeneration,composeDocument} from '@flowdoc/core';
-import {decompose,assemble,checkRecord} from '../dist/templates/assembly.js';
+import {decompose,assemble,checkRecord,assemblePreviewRecord} from '../dist/templates/assembly.js';
 import {reconcileDefinition} from '../dist/authoring/adapter.js';
 import {model20Fixture} from './helpers/model20.mjs';
+
+it('decodes saved preview sections before checking ownership and preserves the Core fingerprint',()=>{
+ const original=decompose(model20Fixture({rich:true}),randomUUID);
+ const sections=original.sections.map(({payload,...row})=>({...row,payloadText:JSON.stringify(payload)}));
+ const sent={...original,sections};
+ const actual=assemblePreviewRecord(sent),expected=assemble(original,1);
+ expect(actual).toEqual(expected);
+ expect(valid(actual).fingerprint).toBe(valid(expected).fingerprint);
+ expect(()=>assemblePreviewRecord({...sent,sections:[{...sections[0],payloadText:'{'}]})).toThrow();
+ sections[1].id=sections[0].id;
+ expect(()=>assemblePreviewRecord(sent)).toThrow();
+});
 const valid=t=>{const v=validateTemplate(t);expect(v.ok,JSON.stringify(v)).toBe(true);return v.value;};
 it.each([1,2])('roundtrips model20 schema%s without duplicating definition keys or losing owned content',schemaVersion=>{
  const t=model20Fixture({rich:true,schemaVersion}),before=structuredClone(t),v=valid(t),r=decompose(t,randomUUID);

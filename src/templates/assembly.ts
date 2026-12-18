@@ -7,6 +7,10 @@ export interface SchemaRow {sectionId?:string|null;id:string;formatId:string|nul
 export const schemaScope=(s:SchemaRow)=>s.scope??(s.formatId===null?'global':'format');
 export interface VariableRow {id:string;schemaId:string;parentId:string|null;key:string;typeId:number;position:number;payload:Json}
 export interface CurrentRecord {sections?:SectionRow[];templateId:string;revision:number;payload:Json;formats:FormatRow[];schemas:SchemaRow[];variables:VariableRow[]}
+// The bundled renderer is the only reader of these unparsed section bodies.
+export type PreviewRecord=Omit<CurrentRecord,'sections'>&{
+ sections:(Omit<SectionRow,'payload'>&{payloadText:string})[];
+};
 const codes:Record<number,string>={110001:'string',110002:'object',110003:'array',110004:'image',110005:'link',110006:'area',110007:'number'};
 const typeIds:Record<string,number>={string:110001,array:110003,image:110004,link:110005,area:110006,number:110007};
 const invalid=(path:string):never=>{throw new OperationError('INVALID_DATA',path,'Invalid current record structure');};
@@ -76,6 +80,15 @@ export function assemble(r:CurrentRecord,version:number):TemplateDefinition {
 // use assemble(), which still returns a fully detached definition.
 export function assembleFreshDraft(r:CurrentRecord):TemplateDefinition {
  return assembleRecord(r,1,'consume');
+}
+
+export function assemblePreviewRecord(record:PreviewRecord):TemplateDefinition {
+ const sections=record.sections.map(({payloadText,...row})=>{
+  if(typeof payloadText!=='string')invalid('sections');
+  return {...row,payload:JSON.parse(payloadText)};
+ });
+ // Run the same record and ownership checks after decoding, before Core.
+ return assembleFreshDraft({...record,sections});
 }
 
 function assembleRecord(r:CurrentRecord,version:number,mode:'detached'|'consume'):TemplateDefinition {

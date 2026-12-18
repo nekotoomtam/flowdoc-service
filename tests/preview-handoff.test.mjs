@@ -7,7 +7,7 @@ import {SavedPreview} from '../dist/authoring/savedPreview.js';
 const mock=vi.hoisted(()=>({fork:vi.fn(),get:vi.fn(),fonts:vi.fn(),identity:vi.fn()}));
 vi.mock('node:child_process',async load=>({...await load(),fork:mock.fork}));
 vi.mock('node:fs/promises',async load=>({...await load(),access:async()=>{},readFile:async()=>'{"sha256":"pin"}'}));
-vi.mock('../dist/authoring/service.js',()=>({createAuthoring:()=>({get:mock.get})}));
+vi.mock('../dist/authoring/service.js',()=>({createAuthoring:()=>({savedPreview:mock.get})}));
 vi.mock('../dist/fonts/snapshot.js',()=>({rendererIdentity:{version:'test',sha256:'pin'}}));
 vi.mock('../dist/fonts/retention.js',()=>({readReferences:async()=>null,verifyReferences:()=>{}}));
 vi.mock('../dist/fonts/readiness.js',()=>({resolveFontReadiness:mock.fonts}));
@@ -19,8 +19,8 @@ const {registerCompanyPreview}=await import('../trials/permission/company-previe
 vi.unstubAllEnvs();
 
 const id='22222222-2222-4222-8222-222222222222';
-const definition={templateId:id,docKey:'saved'};
 const fingerprint='a'.repeat(64),revision=3;
+const record={revision,templateId:id,payload:{schemaVersion:2,styles:{body:{}}},sections:[{payloadText:'{"source":{}}'}]};
 const trial={data:{},sections:[],images:[]};
 const snapshot={definitionFingerprint:fingerprint,bindings:[{faceId:'face'}],legacy:[]};
 let app,child;
@@ -51,23 +51,23 @@ beforeEach(()=>{
   mock.fonts.mockResolvedValue({snapshot});
   mock.identity.mockResolvedValue({principal:'personal:test'});
   mock.get.mockImplementation(async(templateId,session)=>{
-    const hash=await SavedPreview.check(session,definition);
-    return {ok:true,value:{templateId,definition,revision,fingerprint:hash,state:'ready'}};
+    const {checked,fontSource}=SavedPreview.start(session,record);
+    return {ok:true,value:{templateId,fontSource,revision,fingerprint:await checked,state:'ready'}};
   });
   app=Fastify();
   registerCompanyPreview(app,{},undefined,mock.identity);
 });
 afterEach(async()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close();});
 
-it('tunes only the renderer of a large saved table',async()=>{
+it('sizes the renderer by combined section length without decoding the bodies',async()=>{
   const session=new SavedPreview({});
-  const fragment={rootIds:['t'],nodes:{t:{type:'table',rowIds:Array(2000).fill('r')}}};
   try{
-    await SavedPreview.check(session,{sections:[{source:{kind:'authored',fragment}}]});
-    expect(mock.fork.mock.calls[0][2].execArgv).toEqual(['--max-semi-space-size=8']);
+    const sections=Array(2).fill({payloadText:'x'.repeat(1000000)});
+    await SavedPreview.start(session,{...record,sections}).checked;
+    expect(mock.fork.mock.calls[0][2].execArgv).toEqual(['--max-semi-space-size=8','--heap-growing-percent=30']);
   }finally{session.close();}
 });
-it('sends the saved definition once, then only approved input to the same process',async()=>{
+it('sends the saved rows once, then only approved input to the same process',async()=>{
   const result=await ask({definition:{untrusted:true}});
   expect(result.statusCode).toBe(200);
   expect(result.json().pageCount).toBe(1);
@@ -75,7 +75,8 @@ it('sends the saved definition once, then only approved input to the same proces
   expect(mock.fork.mock.calls[0][2].execArgv).toEqual([]);
   expect(mock.fork.mock.calls[0][2].env).not.toHaveProperty('DATABASE_URL');
   expect(child.send).toHaveBeenCalledTimes(1);
-  expect(child.send.mock.calls[0][0]).toBe(definition);
+  expect(child.send.mock.calls[0][0]).toBe(record);
+  expect(mock.fonts.mock.calls[0][1]).toEqual({schemaVersion:2,styles:record.payload.styles});
   expect(child.stdin.end).toHaveBeenCalledTimes(1);
   expect(JSON.parse(child.stdin.end.mock.calls[0][0])).toEqual({revision,fingerprint,trial,snapshot});
   expect(child.send.mock.invocationCallOrder[0]).toBeLessThan(mock.fonts.mock.invocationCallOrder[0]);
@@ -88,6 +89,13 @@ it.each([[{expectedRevision:4},409],[{fingerprint:'stale'},409],[{trialPatch:{}}
     expect(child.stdin.end).not.toHaveBeenCalled();
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
+it('keeps the original empty-draft errors and never launches a renderer',async()=>{
+  mock.get.mockResolvedValueOnce({ok:true,value:{state:'empty',revision:0,fingerprint:null,definition:null}});
+  const result=await ask({expectedRevision:0,fingerprint:null});
+  expect(result.statusCode).toBe(422);
+  expect(result.json().issues).toBeDefined();
+  expect(mock.fork).not.toHaveBeenCalled();
+});
 it('does not send an inaccessible draft to a child',async()=>{
   mock.identity.mockResolvedValueOnce(null);
   expect((await ask()).statusCode).toBe(401);
@@ -98,7 +106,7 @@ it('does not send an inaccessible draft to a child',async()=>{
 it('rejects a different fingerprint and does not let a session approve twice',async()=>{
   const session=new SavedPreview({});
   try{
-    await SavedPreview.check(session,definition);
+    await SavedPreview.start(session,record).checked;
     await expect(session.layout(revision,'wrong',trial,snapshot)).rejects.toThrow();
     await session.layout(revision,fingerprint,trial,snapshot);
     await expect(session.layout(revision,fingerprint,trial,snapshot)).rejects.toThrow();
@@ -112,7 +120,7 @@ it('fails closed on abort and on a validation timeout',async()=>{
     const stalled=renderer();
     stalled.send.mockImplementation(()=>{});
     mock.fork.mockReturnValueOnce(stalled);
-    const pending=SavedPreview.check(session,definition);
+    const pending=SavedPreview.start(session,record).checked;
     if(abort)session.close();
     else vi.advanceTimersByTime(30001);
     await expect(pending).rejects.toThrow();

@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {createAuthoring} from '../dist/authoring/service.js';
+import {SavedPreview} from '../dist/authoring/savedPreview.js';
 import {OperationError} from '../dist/errors.js';
 
 const mock=vi.hoisted(()=>({
@@ -46,6 +47,7 @@ beforeEach(()=>{
      return {rows:[{payload:decode(JSON.stringify(body)),revision}]};
     }
     if(query.text.includes('FROM sections')){
+     if(query.text.includes('sec_payload::text'))return {rows:[{label:null,position,payloadText:JSON.stringify(sections[0])}]};
      const raw=JSON.stringify(sections[0]).replace('"overflow-number"','1e999');
      return {rows:[{label:null,position,payload:decode(raw)}]};
     }
@@ -61,6 +63,26 @@ beforeEach(()=>{
  api=make();
 });
 afterEach(()=>vi.restoreAllMocks());
+
+it('hands off raw saved sections after authorization and keeps only approved metadata',async()=>{
+ const fontSource={schemaVersion:2,styles:{}};
+ const start=vi.spyOn(SavedPreview,'start').mockImplementation((_session,record)=>
+  ({revision:record.revision,fontSource,checked:Promise.resolve('checked')}));
+ access.mockRejectedValueOnce(new OperationError('TEMPLATE_NOT_FOUND','id','denied'));
+ expect((await api.savedPreview(id,{})).ok).toBe(false);
+ expect(start).not.toHaveBeenCalled();
+ const result=await api.savedPreview(id,{});
+ expect(result.ok).toBe(true);
+ expect(start.mock.calls[0][1].sections).toEqual([{position,payloadText:JSON.stringify(definition.sections[0])}]);
+ expect(result.value).toEqual({state:'ready',revision,fingerprint:'checked',fontSource,fontReadiness:{status:'ready'}});
+ expect(mock.fonts.mock.calls[0][1]).toBe(fontSource);
+ expect(mock.validate).not.toHaveBeenCalled();
+ start.mockReturnValueOnce({revision,fontSource,checked:Promise.resolve(undefined)});
+ expect((await api.savedPreview(id,{})).ok).toBe(false);
+ expect(mock.fonts).toHaveBeenCalledTimes(1);
+ await open();
+ expect(mock.validate).toHaveBeenCalledTimes(1);
+});
 
 it('shares a successful read across requests while reloading data, references and font status',async()=>{
  const first=await open();

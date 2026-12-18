@@ -164,7 +164,8 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
           head=await service.previewHead(id);
           if(!head.ok)return reply.code(head.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(head);
         }
-        const result=head?.value?head:await service.get(id,session??(operation==='preview'&&body.firstPage!==true));
+        const result=head?.value?head:session?await service.savedPreview(id,session)
+          :await service.get(id,operation==='preview'&&body.firstPage!==true);
         if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
         draft=result.value;
       }
@@ -173,15 +174,15 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       if(body.trialPatch)return reply.code(409).send({error:'trial_base_unavailable'});
       if(!body.trial?.data||typeof body.trial.data!=='object'||Array.isArray(body.trial.data)||
         !Array.isArray(body.trial.images)||!Array.isArray(body.trial.sections))return reply.code(422).send({error:'invalid_trial'});
-      const savedDefinition=head?.value?.fontSource??draft.definition;
+      const savedDefinition=session?draft.fontSource:head?.value?.fontSource??draft.definition;
       if(working){
         if(body.definition?.templateId!==draft.templateId||body.definition.docKey!==draft.docKey)return reply.code(422).send({error:'invalid_definition'});
         draft={...draft,definition:body.definition};
       }
-      // A head receipt covers only the authorized, unchanged saved revision.
-      // All render paths require a full draft. Never accept the client's hash.
+      // A saved session has the full draft in the renderer. A head receipt
+      // alone never authorizes layout. Never accept the client's hash.
       let fingerprint=draft.fingerprint;
-      if(!head?.value&&(operation!=='preview'||draft.state!=='ready'||!draft.definition||typeof fingerprint!=='string'||!fingerprint)){
+      if(!head?.value&&(operation!=='preview'||draft.state!=='ready'||!savedDefinition||typeof fingerprint!=='string'||!fingerprint)){
         const validation=validateTemplate(draft.definition);
         if(!validation.ok)return reply.code(422).send({issues:validation.issues.map(({code,path})=>({code,path}))});
         fingerprint=validation.value.fingerprint;

@@ -12,7 +12,7 @@ import {transaction} from '../db/connection.js';
 import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
 import {assembleFreshDraft} from '../templates/assembly.js';
-import {readRecord,writeDraftCurrent} from '../templates/storage.js';
+import {readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
 import {imageNodes} from '../images/nodes.js';
@@ -27,15 +27,14 @@ function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).jo
 async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
 type ValidationProof={digest:string;validUntil:number};
 type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof};
-async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=false,read?:EditorRead){
+async function view(c:PoolClient,id:string,fullPreview=false,read?:EditorRead){
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
  const stamp:{digest?:string}|undefined=read?{}:undefined;
  const definition=assembleFreshDraft(await readRecord(c,id,false,stamp));
  let fingerprint:string|undefined;
- if(fullPreview instanceof SavedPreview)fingerprint=await SavedPreview.check(fullPreview,definition);
- else if(fullPreview)fingerprint=await previewFingerprint(definition);
+ if(fullPreview)fingerprint=await previewFingerprint(definition);
  else{
   const digest=definition.schemaVersion===2?stamp?.digest:undefined;
   const prior=read?.previous;
@@ -51,10 +50,14 @@ async function view(c:PoolClient,id:string,fullPreview:boolean|SavedPreview=fals
   }
  }
  if(!fingerprint)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
- const refs=await readReferences(c,id,current.revision);
+ const fontReadiness=await draftFonts(c,id,current.revision,definition,fingerprint);
+ return {templateId:id,docKey:t.doc_key,name:definition.name,revision:current.revision,state:'ready',definition,fingerprint,fontReadiness};
+}
+async function draftFonts(c:PoolClient,id:string,revision:number,definition:{schemaVersion:unknown;styles:unknown},fingerprint:string){
+ const refs=await readReferences(c,id,revision);
  const fontReadiness=await checkFontReadiness(c,definition,fingerprint,refs);
  if(definition.schemaVersion===2&&(!refs||refs.definitionFingerprint!==fingerprint)){fontReadiness.status='incomplete';fontReadiness.issues=[{code:'FONT_CHECK_UNAVAILABLE',path:'/font',message:'Reference provenance is unavailable',remedy:'Restore the verified reference set',styleIds:[],occurrences:[],samples:[],total:1,truncated:false}];fontReadiness.total=1;}
- return {templateId:id,docKey:t.doc_key,name:definition.name,revision:current.revision,state:'ready',definition,fingerprint,fontReadiness};
+ return fontReadiness;
 }
 async function receipt(c:PoolClient,principal:string,operation:string,target:string,input:any,run:()=>Promise<any>){
  if(typeof input.idempotencyKey!=='string'||input.idempotencyKey.length<1||input.idempotencyKey.length>200)invalid('idempotencyKey');
@@ -155,7 +158,19 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    });
   })),
   createInitial:(raw:unknown)=>safe(()=>transaction(pool,c=>createInitialInTransaction(c,principal,raw))),
-  get:(id:string,fullPreview:boolean|SavedPreview=false)=>safe(async()=>{
+  // The session owns the validated draft. Give the route only the metadata
+  // needed to verify the revision and resolve fonts before approving layout.
+  savedPreview:(id:string,session:SavedPreview)=>safe(()=>transaction(pool,async c=>{
+   await authorizeRead(c,id);
+   const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
+   if(!current)return {state:'empty',revision:0,fingerprint:null,definition:null};
+   const {revision,fontSource,checked}=SavedPreview.start(session,await readPreviewRecord(c,id));
+   const fingerprint=await checked;
+   if(!fingerprint||revision!==current.revision)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
+   const fontReadiness=await draftFonts(c,id,revision,fontSource,fingerprint);
+   return {state:'ready',revision,fingerprint,fontSource,fontReadiness};
+  })),
+  get:(id:string,fullPreview=false)=>safe(async()=>{
    const key=readKey(id);
    const read=fullPreview?undefined:{previous:previewReads.get(pool)?.get(key)};
    try{

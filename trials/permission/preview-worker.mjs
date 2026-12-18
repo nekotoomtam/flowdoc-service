@@ -10,6 +10,7 @@ import {createTrialExports} from './trial-export.mjs';
 import {glyphPaths,hashPages} from './preview-page.mjs';
 import {projectTrialPage as projectOriginalPage} from './trial-preview-projection.mjs';
 import {projectImportedLayout} from './layout-strokes.mjs';
+import {assemblePreviewRecord} from '../dist/templates/assembly.js';
 
 class InputError extends Error{
   constructor(result){super('Invalid render input');this.issues=result.issues.slice(0,20).map(({code,path})=>({code,path}));}
@@ -105,7 +106,8 @@ async function readInput(){
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 async function checkSavedDraft(){
-  const [definition]=await once(process,'message');
+  const [record]=await once(process,'message');
+  const definition=assemblePreviewRecord(record);
   const checked=validateTemplate(definition);
   process.send(checked.ok?checked.value.fingerprint:null);
   return take(checked);
