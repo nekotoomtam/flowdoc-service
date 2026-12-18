@@ -2,9 +2,9 @@ import {transaction} from '../../dist/db/connection.js';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {openingWindow} from './personal-draft-open.mjs';
 import {isDeepStrictEqual} from 'node:util';
-import {restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
+import {lockedTable,restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
 import {prepareRowChecks,rowChecksEnabled} from '../../dist/templates/rowCheck.js';
-import {prepareRowTree,rowTreeEnabled} from '../../dist/templates/rowTree.js';
+import {prepareRowTree,previewPrefix,rowTreeEnabled} from '../../dist/templates/rowTree.js';
 
 // Install only in the isolated benchmark database. Split mode uses logged
 // rows, since they own the document content instead of a disposable copy.
@@ -149,6 +149,21 @@ export async function prepareRowTrial(pool,principal,id){
 
 export const rangeQuery=`SELECT pos,body FROM trial_row_parts
   WHERE template=$1 AND pos>=$2 AND pos<$3 ORDER BY pos`;
+
+export async function readPreviewPrefix(pool,principal,id,revision,token){
+  if(!rowTreeEnabled())return;
+  const {prefixFonts}=await import('./company-preview.mjs');
+  return transaction(pool,async c=>{
+    await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    const locked=await lockedTable(c,id,principal,revision,token);
+    const definition=await previewPrefix(c,id,locked);
+    if(!definition)return;
+    const fonts=await prefixFonts(c,id,definition,locked.tree);
+    if(!fonts)return;
+    const draft={templateId:id,revision,fingerprint:token,readOnly:true,definition};
+    return {...fonts,draft,start:0,rows:48,total:locked.total};
+  });
+}
 
 export async function readRowTrial(pool,principal,id,start,count,revision,fingerprint){
   if(!Number.isSafeInteger(start)||start<0||start>2147483583||!Number.isInteger(count)||count<1||count>64)return;

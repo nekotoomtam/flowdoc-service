@@ -1,5 +1,5 @@
 import {it,expect,vi} from 'vitest';
-import {buildRowTree,readTreeRows,advanceTree} from '../dist/templates/rowTree.js';
+import {buildRowTree,readTreeRows,advanceTree,previewPrefix} from '../dist/templates/rowTree.js';
 import {applyTableText} from '../dist/authoring/service.js';
 
 function fixture(count){
@@ -23,8 +23,29 @@ function fixture(count){
   if(sql.startsWith('UPDATE trial_row_'))return {rowCount:1};
   throw Error(sql);
  })};
- return {definition,locked,c,branches,state};
+ return {definition,locked,c,branches,state,rows};
 }
+
+it.each(['ok','style','row','sibling','branch'])('checks the saved prefix and other roots without writing (%s)',async mode=>{
+ const {definition,locked,c,branches,state,rows}=fixture(5000);
+ const {table,title}=definition.sections[0].source.fragment.nodes;
+ const fragment={rootIds:['table','title'],nodes:{table:{...table,rowIds:[]},title}};
+ if(mode==='style')locked.header.definition.styles.body.size=21;
+ if(mode==='row')rows[47].body.parts[2].children[0].text='changed';
+ if(mode==='sibling')title.text='changed';
+ if(mode==='branch')branches[0].hashes[0]^=1;
+ c.query.mockResolvedValueOnce({rows:[{fragment}]}).mockResolvedValueOnce({rows:rows.slice(0,48)});
+ const prefix=previewPrefix(c,'id',{...locked,tree:state,header:{...locked.header,templateId:'id'}});
+ if(mode==='ok'){
+  const result=await prefix;
+  const f=result.sections[0].source.fragment;
+  expect(f.nodes.table.rowIds).toEqual(table.rowIds.slice(0,48));
+  expect(f.nodes.title).toEqual(title);
+  expect(f.nodes.r48).toBeUndefined();
+  expect(c.query.mock.calls.filter(([sql])=>sql.startsWith('SELECT slot'))).toHaveLength(3);
+ }else await expect(prefix).rejects.toThrow();
+ expect(c.query.mock.calls.every(([sql])=>sql.startsWith('SELECT')&&!sql.includes('FOR UPDATE'))).toBe(true);
+});
 
 const change=row=>({nodeId:'n'+row,part:'inline:0',before:'ก่อน',text:'แก้ไทย\n"✦"',row});
 for(const [total,targets,pathCount] of [[500,[499],2],[5000,[0],3],[5000,[31,32,4999],6]]){

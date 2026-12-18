@@ -114,36 +114,76 @@ export async function advanceTree(c:PoolClient,scope:Awaited<ReturnType<typeof r
  for(const {pos,body} of rows){
   layer.set(pos,{old:leaf(pos,body.parts),next:leaf(pos,rowParts(fragment.nodes,body.key))});
  }
- const updates:Branch[]=[];
- for(let count=total,level=0;count>1;count=Math.ceil(count/width),level++){
-  const slots=[...new Set(Array.from(layer.keys(),pos=>Math.floor(pos/width)))];
-  const {rows:groups}=await c.query<Branch>(`SELECT slot,hashes FROM trial_row_branches
-   WHERE template=$1 AND level=$2 AND slot=ANY($3::int[]) ORDER BY slot FOR UPDATE`,[id,level,slots]);
-  if(groups.length!==slots.length)damaged();
-  const parents=new Map<number,Pair>();
-  for(const {slot,hashes} of groups){
-   const length=Math.min(width,count-slot*width);
-   if(hashes.length!==length*size)damaged();
-   const next=Buffer.from(hashes);
-   for(let i=0;i<length;i++){
-    const pair=layer.get(slot*width+i);
-    if(!pair)continue;
-    if(!hashes.subarray(i*size,(i+1)*size).equals(pair.old))damaged();
-    pair.next.copy(next,i*size);
-   }
-   updates.push({level,slot,hashes:next});
-   parents.set(slot,{old:branch(level,slot,hashes),next:branch(level,slot,next)});
-  }
-  layer=parents;
- }
- const top=layer.get(0);
- if(!top||root(total,state.shape,projection,top.old)!==state.token)damaged();
+ const {updates,top}=await treePath(c,id,total,layer,true);
+ if(root(total,state.shape,projection,top.old)!==state.token)damaged();
  const token=root(total,state.shape,projection,top.next);
  for(const b of updates){
   await c.query('UPDATE trial_row_branches SET hashes=$4 WHERE template=$1 AND level=$2 AND slot=$3',[id,b.level,b.slot,b.hashes]);
  }
  await c.query('UPDATE trial_row_heads SET tree=$2 WHERE template=$1',[id,{...state,token}]);
  return token;
+}
+
+async function treePath(c:PoolClient,id:string,total:number,layer:Map<number,Pair>,writing:boolean){
+ const updates:Branch[]=[];
+ for(let count=total,level=0;count>1;count=Math.ceil(count/width),level++){
+  const slots=[...new Set(Array.from(layer.keys(),pos=>Math.floor(pos/width)))];
+  const {rows:groups}=await c.query<Branch>(`SELECT slot,hashes FROM trial_row_branches
+   WHERE template=$1 AND level=$2 AND slot=ANY($3::int[]) ORDER BY slot ${writing?'FOR UPDATE':''}`,[id,level,slots]);
+  if(groups.length!==slots.length)damaged();
+  const parents=new Map<number,Pair>();
+  for(const {slot,hashes} of groups){
+   const length=Math.min(width,count-slot*width);
+   if(hashes.length!==length*size)damaged();
+   const next=writing?Buffer.from(hashes):hashes;
+   for(let i=0;i<length;i++){
+    const pair=layer.get(slot*width+i);
+    if(!pair)continue;
+    if(!hashes.subarray(i*size,(i+1)*size).equals(pair.old))damaged();
+    if(writing)pair.next.copy(next,i*size);
+   }
+   if(writing)updates.push({level,slot,hashes:next});
+   const old=branch(level,slot,hashes);
+   parents.set(slot,{old,next:writing?branch(level,slot,next):old});
+  }
+  layer=parents;
+ }
+ const top=layer.get(0);
+ if(!top)damaged();
+ return {updates,top};
+}
+
+// The edit window omits other roots. Reattach them only after checking
+// the skeleton and the first 48 positional leaves against the saved tree.
+// This read-only prefix never issues a canonical fingerprint.
+export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;header:any;tree:State}){
+ const {header,total,tree}=locked;
+ if(!tree||total<100||tree.token!==header.fingerprint||header.templateId!==id)return;
+ const projection=header.definition,section=projection.sections[0];
+ const key=section.source.fragment.rootIds[0];
+ const {rows:[shell]}=await c.query(`SELECT jsonb_set(sec_payload#>'{source,fragment}',
+   ARRAY['nodes',$2::text,'rowIds'],'[]'::jsonb,false) AS fragment FROM sections
+   WHERE sec_template_id=$1 AND sec_source_definition_id=$3`,[id,key,section.id]);
+ const fragment=shell?.fragment;
+ if(fragment?.rootIds?.[0]!==key||fragment.nodes[key]?.rowIds?.length!==0)damaged();
+ const definition={...projection,sections:[{...section,source:{...section.source,fragment}}]};
+ if(digest('shape',canonical(definition)).toString('hex')!==tree.shape)damaged();
+ const {rows}=await c.query('SELECT pos,body FROM trial_row_parts WHERE template=$1 AND pos>=0 AND pos<48 ORDER BY pos',[id]);
+ if(rows.length!==48)damaged();
+ const layer=new Map<number,Pair>();
+ for(const [i,{pos,body}] of rows.entries()){
+  if(pos!==i||body.key!==body.parts[0]?.id)damaged();
+  const hash=leaf(pos,body.parts);
+  layer.set(pos,{old:hash,next:hash});
+  fragment.nodes[key].rowIds.push(body.key);
+  for(const node of body.parts){
+   if(!node.id||node.id==='__proto__'||Object.hasOwn(fragment.nodes,node.id))damaged();
+   fragment.nodes[node.id]=node;
+  }
+ }
+ const {top}=await treePath(c,id,total,layer,false);
+ if(root(total,tree.shape,projection,top.old)!==tree.token)damaged();
+ return definition;
 }
 
 // At a full read boundary retain the canonical Core identity. Only literal

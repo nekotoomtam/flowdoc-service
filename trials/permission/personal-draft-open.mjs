@@ -61,6 +61,23 @@ export async function readPersonalDraft(service,id,headers,trial){
   }
   const match=typeof mode==='string'&&/^rows=([1-9]\d?)$/.exec(mode);
   const acceptsGzip=/(?:^|,)\s*gzip\s*(?:,|$)/i.test(headers['accept-encoding']??'');
+  if(trial&&typeof mode==='string'&&mode.startsWith('preview-rows=')){
+    const args=/^preview-rows=([1-9]\d*),(rows-v1:[a-f0-9]{64})$/.exec(mode);
+    const unavailable={ok:true,previewRows:null};
+    if(!args||!Number.isSafeInteger(Number(args[1])))return unavailable;
+    const {readPreviewPrefix}=await import('./personal-row-trial.mjs');
+    try{
+      const previewRows=await readPreviewPrefix(trial.pool,trial.principal,id,Number(args[1]),args[2]);
+      if(!previewRows)return unavailable;
+      const response={ok:true,previewRows};
+      const bytes=Buffer.from(JSON.stringify(response));
+      if(bytes.length>512*1024)return unavailable;
+      return acceptsGzip?{ok:true,serialized:await compress(bytes,{level:1}),gzip:true}:response;
+    }catch{
+      // The ordinary full read repeats authorization and reports stale data.
+      return unavailable;
+    }
+  }
   if(trial&&typeof mode==='string'&&mode.startsWith('slice=')){
     const args=/^slice=(0|[1-9]\d{0,8}),([1-9]\d?)(?:,([1-9]\d*),((?:rows-v1:)?[a-f0-9]{64}))?$/.exec(mode);
     const stale={ok:false,issues:[{code:'STALE_CURRENT',path:'draft'}]};
@@ -69,7 +86,7 @@ export async function readPersonalDraft(service,id,headers,trial){
     const slice=await readRowTrial(trial.pool,trial.principal,id,Number(args[1]),Number(args[2]),
       Number(args[3]),args[4]);
     if(slice){
-      const response={ok:true,slice};
+      const response={ok:true,slice,...(slice.draft.fingerprint.startsWith('rows-v1:')?{previewRowsEnabled:true}:{})};
       const bytes=Buffer.from(JSON.stringify(response));
       if(bytes.length<=256*1024)return acceptsGzip?
         {ok:true,serialized:await compress(bytes,{level:1}),gzip:true}:response;

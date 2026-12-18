@@ -84,6 +84,22 @@ function runRenderer(command,args,input,env){
   });
 }
 const previewReaders=new WeakMap();
+function browserFonts(snapshot){
+  if(!snapshot||snapshot.legacy.length||!snapshot.bindings.length)return;
+  return [...new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
+    [faceId,{releaseId,weight,style,faceId,sha256}])).values()];
+}
+
+// A saved text edit inherits the immutable style bindings of its checked
+// base. This authorizes a tentative first page only, never a render or export.
+export async function prefixFonts(client,id,definition,tree){
+  if(!bundledWorker||!await bundledWorkerReady())return;
+  const refs=await readReferences(client,id,tree.base);
+  verifyReferences(definition,tree.baseFingerprint,refs);
+  const {snapshot}=await resolveFontReadiness(client,definition,tree.baseFingerprint,refs,undefined,undefined,{deferFiles:true});
+  const workerFonts=browserFonts(snapshot);
+  if(workerFonts)return {workerFonts,engineVersion:rendererIdentity.version};
+}
 export async function readForPreview(service,id,{pool,principal}){
   const read=previewReaders.get(pool);
   if(!read||!bundledWorker||!await bundledWorkerReady())return service.getEditorResponse(id);
@@ -258,9 +274,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
             [id,draft.fingerprint]);
           importLayout=entry?.layout_json;
         }
-        const workerFonts=operation==='preview'&&!snapshot.legacy.length&&snapshot.bindings.length
-          ?[...new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
-            [faceId,{releaseId,weight,style,faceId,sha256}])).values()]:undefined;
+        const workerFonts=operation==='preview'?browserFonts(snapshot):undefined;
         // Optional handshake for a saved, authorized draft. It grants no render
         // or export capability. The full request repeats all access checks.
         if(body.firstPage===true&&workerFonts&&!importLayout){
