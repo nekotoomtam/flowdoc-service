@@ -110,6 +110,36 @@ export function definitionDiff(before:any,after:any){
  };
  visit(before,after,'');return {diff:diff.slice(0,200),diffLimit:200,diffTruncated:diff.length>200};
 }
+
+// Only literal text runs in the first body table may be changed by a
+// windowed client. Keep the original definition intact for audit and diff.
+export function applyTableText(def:any,edits:unknown){
+ const section=def?.sections?.[0],fragment=section?.source?.fragment;
+ const table=fragment?.nodes[fragment.rootIds[0]];
+ if(table?.type!=='table'||!Array.isArray(edits)||!edits.length||edits.length>2048)invalid('edits');
+ const nodes={...fragment.nodes};
+ const targets=new Set<string>();
+ for(const row of table.rowIds){
+  for(const cell of nodes[row].cellIds){
+   for(const id of nodes[cell].childIds)targets.add(id);
+  }
+ }
+ const changed=new Set<string>();
+ for(const item of edits as unknown[]){
+  const {nodeId,part,before,text}=fields(item,['nodeId','part','before','text']);
+  if(!targets.has(nodeId)||typeof part!=='string'||typeof before!=='string'||typeof text!=='string'||!text.trim())invalid('edits');
+  const node=nodes[nodeId],key=JSON.stringify([nodeId,part]);
+  if(node.type!=='text-block'||changed.has(key))invalid('edits');
+  const children=node.children.slice();
+  const index=children.findIndex((run:any,i:number)=>'inline:'+(run.id??i)===part);
+  if(children[index]?.type!=='text'||children[index].text!==before)invalid('edits');
+  changed.add(key);
+  children[index]={...children[index],text};
+  nodes[nodeId]={...node,children};
+ }
+ const updated={...section,source:{...section.source,fragment:{...fragment,nodes}}};
+ return {...def,sections:[updated,...def.sections.slice(1)]};
+}
 async function createIdentity(c:PoolClient, principal:string, name:string, docKey:string){
   // Workspace-scoped databases require the authenticated authoring context on insert.
   await c.query("SELECT set_config('flowdoc.authoring_principal',$1,true)",[principal]);
@@ -214,6 +244,18 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
   })),
   get:(id:string,fullPreview=false)=>getDraft(id,fullPreview,false),
   getEditorResponse:(id:string)=>getDraft(id,false,true),
+  saveTableText:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
+   if(draftAccess)invalid('edits');
+   const input=fields(raw,['edits','fingerprint','expectedRevision','idempotencyKey']);
+   await owned(c,principal,id);
+   return receipt(c,principal,'save',id,input,async()=>{
+    const before=await view(c,id);
+    revision(input.expectedRevision,before.revision);
+    if(!before.definition||!before.fingerprint||before.fingerprint!==input.fingerprint)
+     throw new OperationError('STALE_CURRENT','fingerprint','Reload the draft before saving');
+    return writeDraft(c,id,principal,applyTableText(before.definition,input.edits),before);
+   });
+  })),
   // Metadata only. A miss lets the caller run the ordinary authorized get().
   // Recheck access before reading even a style. Saves bump tc_revision and
   // write the matching reference set in the same transaction.

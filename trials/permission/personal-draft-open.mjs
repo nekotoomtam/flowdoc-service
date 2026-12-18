@@ -4,18 +4,19 @@ import {gzip} from 'node:zlib';
 const compress=promisify(gzip);
 
 // Only plain rows are self-contained. Never return this as an editable draft.
-export function openingWindow(draft,count){
+export function openingWindow(draft,count,start=0){
   const def=draft?.definition,section=def?.sections?.[0],host=section?.source,fragment=host?.fragment;
   if(!Number.isInteger(count)||count<1||count>64||!draft?.fingerprint||!draft.revision||
     def?.schemaVersion!==2||def.nodeModelVersion!==20||!fragment||section.header||section.footer||
     host.repeats?.length||host.rowGroups?.length||host.cellRepeats?.length)return;
   const source=fragment.nodes,table=source[fragment.rootIds[0]];
   if(table?.type!=='table'||table.props?.headerRowCount||table.props?.repeatHeaderRows||
-    table.rowIds.length<Math.max(count+1,96))return;
+    table.rowIds.length<Math.max(count+1,96)||!Number.isSafeInteger(start)||start<0||
+    start+count>table.rowIds.length)return;
   const nodes=Object.create(null),styles=Object.create(null);
   const schema=()=>({type:'object',fields:Object.create(null)});
   const inputSchema=schema(),globalSchema=schema();
-  const rowIds=table.rowIds.slice(0,count);
+  const rowIds=table.rowIds.slice(start,start+count);
   nodes[table.id]={...table,rowIds};
   for(const id of rowIds){
     const row=source[id];
@@ -52,10 +53,26 @@ export function openingWindow(draft,count){
 
 // Two independently authorized reads. The browser checks revision and
 // fingerprint before restoring selection. Keep no snapshot between requests.
-export async function readPersonalDraft(service,id,headers){
+export async function readPersonalDraft(service,id,headers,trial){
   const mode=headers['x-flowdoc-draft-open'];
   const match=typeof mode==='string'&&/^rows=([1-9]\d?)$/.exec(mode);
   const acceptsGzip=/(?:^|,)\s*gzip\s*(?:,|$)/i.test(headers['accept-encoding']??'');
+  if(trial&&typeof mode==='string'&&mode.startsWith('slice=')){
+    const args=/^slice=(0|[1-9]\d{0,8}),([1-9]\d?)(?:,([1-9]\d*),([a-f0-9]{64}))?$/.exec(mode);
+    const stale={ok:false,issues:[{code:'STALE_CURRENT',path:'draft'}]};
+    if(!args||Number(args[2])>64||(!args[3]&&args[1]!=='0'))return stale;
+    const {readRowTrial}=await import('./personal-row-trial.mjs');
+    const slice=await readRowTrial(trial.pool,trial.principal,id,Number(args[1]),Number(args[2]),
+      Number(args[3]),args[4]);
+    if(slice){
+      const response={ok:true,slice};
+      const bytes=Buffer.from(JSON.stringify(response));
+      if(bytes.length<=256*1024)return acceptsGzip?
+        {ok:true,serialized:await compress(bytes,{level:1}),gzip:true}:response;
+    }
+    if(args[3])return stale;
+    return service.getEditorResponse(id);
+  }
   if(match&&Number(match[1])<=64){
     const result=await service.get(id);
     const opening=result.ok&&openingWindow(result.value,Number(match[1]));

@@ -122,7 +122,11 @@ export async function registerLibrary(app,pool,options={}){
     app.route({method,url:api+path,async handler(req,reply){
       const user=await identity(req);if(!user)return reply.code(401).send();
       const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
-      const result=operation==='createInitial'?await service.createInitial(req.body):operation==='get'?await readPersonalDraft(service,req.params.id,req.headers):await service.save(req.params.id,req.body);
+      const trial=process.env.FLOWDOC_PERSONAL_ROW_TRIAL==='1'?{pool,principal:user.principal}:undefined;
+      const result=operation==='createInitial'?await service.createInitial(req.body):
+        operation==='get'?await readPersonalDraft(service,req.params.id,req.headers,trial):
+        trial&&req.body?.edits?await service.saveTableText(req.params.id,req.body):
+        await service.save(req.params.id,req.body);
       if(operation==='get'&&result.ok){
         advertiseColumns(reply);
         reply.header('Cache-Control','private, no-store');

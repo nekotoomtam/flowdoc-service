@@ -39,6 +39,7 @@ COPY \
      trials/permission/permission-identity.mjs \
      trials/permission/personal-library.mjs \
      trials/permission/personal-draft-open.mjs \
+     trials/permission/personal-row-trial.mjs \
      trials/permission/personal-body-columns.mjs \
      trials/permission/scope-editor.mjs \
      trials/permission/tag-management.mjs \

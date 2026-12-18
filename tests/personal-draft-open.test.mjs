@@ -1,6 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import {gunzipSync} from 'node:zlib';
 import {openingWindow,readPersonalDraft} from '../trials/permission/personal-draft-open.mjs';
+import {applyTableText} from '../dist/authoring/service.js';
 
 function fixture(){
   const table={type:'table',id:'table',columns:[{}],rowIds:[]};
@@ -32,6 +33,39 @@ it('sends only the first rows and their dependencies in the read-only window',()
   expect(JSON.stringify(head)).not.toMatch(/offscreen|unused|r99/);
   expect(definition.sections[0].inputSchema.fields.detail.type).toBe('string');
   expect(draft).toEqual(before);
+});
+
+it('extracts a bounded tail for the row index without changing other rows',()=>{
+  const draft=fixture(),tail=openingWindow(draft,2,98);
+  expect(tail.draft.definition.sections[0].source.fragment.nodes.table.rowIds).toEqual(['r98','r99']);
+  for(const start of [-1,1.1,99,100])expect(openingWindow(draft,2,start)).toBeUndefined();
+});
+
+it('applies literal changes to a fresh definition and leaves all other content intact',()=>{
+  const {definition}=fixture(),expected=structuredClone(definition);
+  const edits=[0,99].map(n=>({nodeId:'t'+n,part:'inline:0',before:'แถว\n'+n,text:'แก้ '+n}));
+  const result=applyTableText(definition,edits);
+  expect(definition).toEqual(expected);
+  for(const edit of edits)expected.sections[0].source.fragment.nodes[edit.nodeId].children[0].text=edit.text;
+  expect(result).toEqual(expected);
+});
+
+it('rejects duplicate, stale, non-literal, out-of-table and empty edits',()=>{
+  const {definition}=fixture();
+  const edit={nodeId:'t0',part:'inline:0',before:'แถว\n0',text:'แก้'};
+  for(const edits of [[],[edit,edit],[{...edit,part:'inline:1'}],[{...edit,nodeId:'other',before:'offscreen'}],
+    [{...edit,text:' '}],[{...edit,before:'old'}],[{...edit,arbitrary:1}],[{...edit,nodeId:'__proto__'}]]){
+    expect(()=>applyTableText(definition,edits)).toThrow();
+  }
+});
+
+it('does not let unsupported or malformed continuations read the whole draft',async()=>{
+  const service={getEditorResponse:vi.fn()};
+  for(const header of ['slice=25,16','slice=0,65','slice=0,-1','slice=0,1,0,bad']){
+    const r=await readPersonalDraft(service,'id',{'x-flowdoc-draft-open':header},{});
+    expect(r.issues[0].code).toBe('STALE_CURRENT');
+  }
+  expect(service.getEditorResponse).not.toHaveBeenCalled();
 });
 
 it('falls back for unbounded requests, short tables, spans and dependent content',()=>{
