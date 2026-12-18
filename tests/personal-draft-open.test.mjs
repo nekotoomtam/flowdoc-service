@@ -2,6 +2,7 @@ import {expect,it,vi} from 'vitest';
 import {gunzipSync} from 'node:zlib';
 import {openingWindow,readPersonalDraft} from '../trials/permission/personal-draft-open.mjs';
 import {applyTableText} from '../dist/authoring/service.js';
+import {restoreRowSection,writeTableRows} from '../dist/templates/rowDraft.js';
 
 function fixture(){
   const table={type:'table',id:'table',columns:[{}],rowIds:[]};
@@ -57,6 +58,38 @@ it('rejects duplicate, stale, non-literal, out-of-table and empty edits',()=>{
     [{...edit,text:' '}],[{...edit,before:'old'}],[{...edit,arbitrary:1}],[{...edit,nodeId:'__proto__'}]]){
     expect(()=>applyTableText(definition,edits)).toThrow();
   }
+});
+
+it('writes one physical row for two edits on that row and rejects a missing row',async()=>{
+  const {definition}=fixture(),positions=new Set();
+  definition.sections[0].source.fragment.nodes.t55.children.push({type:'text',text:'คู่'});
+  const edited=applyTableText(definition,[
+    {nodeId:'t55',part:'inline:0',before:'แถว\n55',text:'เปลี่ยน'},
+    {nodeId:'t55',part:'inline:2',before:'คู่',text:'อีกช่อง'}
+  ],positions);
+  expect([...positions]).toEqual([55]);
+  const query=vi.fn().mockResolvedValueOnce({rowCount:1}).mockResolvedValueOnce({rowCount:0});
+  await writeTableRows({query},'id',edited,positions,100);
+  const batch=JSON.parse(query.mock.calls[0][1][1]);
+  expect(batch).toHaveLength(1);
+  expect(batch[0].pos).toBe(55);
+  expect(batch[0].body.parts.map(x=>x.id)).toEqual(['r55','c55','t55']);
+  await expect(writeTableRows({query},'id',edited,positions,100)).rejects.toThrow();
+});
+
+it('bounds full reads and refuses gaps, mismatched keys or duplicate nodes',async()=>{
+  const ids=Array.from({length:520},(_,i)=>'row'+i);
+  const shell=()=>({source:{fragment:{rootIds:['table'],nodes:{table:{rowIds:ids}}}}});
+  const rows=ids.map((key,pos)=>({pos,body:{key,parts:[{id:key}]}}));
+  const query=vi.fn(async(sql,[id,start,end])=>({rows:rows.slice(start,end)}));
+  const got=await restoreRowSection({query},'id',shell(),520);
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(Object.keys(got.source.fragment.nodes)).toHaveLength(521);
+  for(const replacement of [[],[{id:'other'}],[{id:'row0'},{id:'table'}]]){
+    rows[0].body.parts=replacement;
+    await expect(restoreRowSection({query},'id',shell(),520)).rejects.toThrow();
+  }
+  await expect(restoreRowSection({query:async()=>({rows:[]})},'id',shell(),520)).rejects.toThrow();
 });
 
 it('does not let unsupported or malformed continuations read the whole draft',async()=>{

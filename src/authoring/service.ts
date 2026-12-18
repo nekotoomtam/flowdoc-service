@@ -12,6 +12,7 @@ import {transaction} from '../db/connection.js';
 import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
 import {assembleFreshDraft} from '../templates/assembly.js';
+import {advanceTable,lockedTable,splitRowsEnabled,writeTableRows} from '../templates/rowDraft.js';
 import {readEditorResponse,readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
@@ -113,15 +114,15 @@ export function definitionDiff(before:any,after:any){
 
 // Only literal text runs in the first body table may be changed by a
 // windowed client. Keep the original definition intact for audit and diff.
-export function applyTableText(def:any,edits:unknown){
+export function applyTableText(def:any,edits:unknown,positions?:Set<number>){
  const section=def?.sections?.[0],fragment=section?.source?.fragment;
  const table=fragment?.nodes[fragment.rootIds[0]];
  if(table?.type!=='table'||!Array.isArray(edits)||!edits.length||edits.length>2048)invalid('edits');
  const nodes={...fragment.nodes};
- const targets=new Set<string>();
- for(const row of table.rowIds){
+ const targets=new Map<string,number>();
+ for(const [pos,row] of table.rowIds.entries()){
   for(const cell of nodes[row].cellIds){
-   for(const id of nodes[cell].childIds)targets.add(id);
+   for(const id of nodes[cell].childIds)targets.set(id,pos);
   }
  }
  const changed=new Set<string>();
@@ -134,6 +135,7 @@ export function applyTableText(def:any,edits:unknown){
   const index=children.findIndex((run:any,i:number)=>'inline:'+(run.id??i)===part);
   if(children[index]?.type!=='text'||children[index].text!==before)invalid('edits');
   changed.add(key);
+  positions?.add(targets.get(nodeId)!);
   children[index]={...children[index],text};
   nodes[nodeId]={...node,children};
  }
@@ -244,16 +246,41 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
   })),
   get:(id:string,fullPreview=false)=>getDraft(id,fullPreview,false),
   getEditorResponse:(id:string)=>getDraft(id,false,true),
-  saveTableText:(id:string,raw:unknown)=>safe(()=>transaction(pool,async c=>{
+  saveTableText:(id:string,raw:unknown,acknowledgeRows=false)=>safe(()=>transaction(pool,async c=>{
    if(draftAccess)invalid('edits');
    const input=fields(raw,['edits','fingerprint','expectedRevision','idempotencyKey']);
    await owned(c,principal,id);
-   return receipt(c,principal,'save',id,input,async()=>{
+   const compact=acknowledgeRows&&splitRowsEnabled();
+   return receipt(c,principal,compact?'save-table-text':'save',id,input,async()=>{
+    const count=compact?await lockedTable(c,id,principal,input.expectedRevision,input.fingerprint):0;
     const before=await view(c,id);
     revision(input.expectedRevision,before.revision);
     if(!before.definition||!before.fingerprint||before.fingerprint!==input.fingerprint)
      throw new OperationError('STALE_CURRENT','fingerprint','Reload the draft before saving');
-    return writeDraft(c,id,principal,applyTableText(before.definition,input.edits),before);
+    const positions=new Set<number>();
+    const definition=applyTableText(before.definition,input.edits,positions);
+    if(!compact)return writeDraft(c,id,principal,definition,before);
+    const previous=await readReferences(c,id,before.revision);
+    verifyReferences(before.definition,before.fingerprint,previous);
+    const checked=validateTemplate(definition);
+    if(!checked.ok)throw new AuthoringIssues(checked);
+    const {definition:validated,fingerprint}=checked.value;
+    const head=await c.query('UPDATE template_current SET tc_revision=tc_revision+1,tc_updated_at=now() WHERE tc_template_id=$1 AND tc_revision=$2 RETURNING tc_revision AS revision',
+     [id,before.revision]);
+    if(head.rowCount!==1)throw new OperationError('STALE_CURRENT','expectedRevision','Reload draft before saving');
+    const next=head.rows[0].revision;
+    await writeTableRows(c,id,validated,positions,count);
+    await writeReferences(c,validated,fingerprint,next,previous);
+    const ready=await draftFonts(c,id,next,validated,fingerprint);
+    await c.query('UPDATE templates SET tpl_updated_at=now() WHERE tpl_id=$1',[id]);
+    if(ready.status==='ready'||ready.status==='blocked')
+     await c.query('UPDATE template_current SET tc_catalog_check=$2,tc_catalog_checked_revision=$3 WHERE tc_template_id=$1 AND tc_revision=$3',[id,ready.status,next]);
+    await advanceTable(c,id,principal,next,fingerprint);
+    const diff=input.edits.slice(0,200).map((edit:any)=>({
+     path:['sections',validated.sections[0]!.id,'source.fragment.nodes',edit.nodeId,'children',edit.part.slice(7),'text'].join('.'),change:'changed'
+    }));
+    await audit(c,id,principal,next,'save',{diff,diffLimit:200,diffTruncated:input.edits.length>200});
+    return {tableSaved:true,templateId:id,revision:next,fingerprint,changedRows:positions.size};
    });
   })),
   // Metadata only. A miss lets the caller run the ordinary authorized get().

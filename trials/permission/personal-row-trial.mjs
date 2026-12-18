@@ -1,10 +1,44 @@
 import {transaction} from '../../dist/db/connection.js';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {openingWindow} from './personal-draft-open.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
 
-// Opt-in, disposable read model. Only the isolated trial installer runs DDL.
-// The authoritative document and the normal save transaction are unchanged.
+// Install only in the isolated benchmark database. Split mode uses logged
+// rows, since they own the document content instead of a disposable copy.
 export async function installRowTrial(pool){
+  if(splitRowsEnabled())return transaction(pool,c=>c.query(`
+    CREATE TABLE trial_row_heads (
+      template text PRIMARY KEY, stamp jsonb NOT NULL, header jsonb NOT NULL,
+      total integer NOT NULL, section_id uuid NOT NULL UNIQUE, ready boolean NOT NULL DEFAULT false,
+      FOREIGN KEY(section_id,template) REFERENCES sections(sec_id,sec_template_id) ON DELETE CASCADE
+    );
+    CREATE TABLE trial_row_parts (
+      template text REFERENCES trial_row_heads(template) ON DELETE CASCADE,
+      pos integer NOT NULL, body jsonb NOT NULL, PRIMARY KEY(template,pos)
+    );
+    CREATE FUNCTION trial_invalidate_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE trial_row_heads SET stamp='{}'::jsonb WHERE template=OLD.template AND ready AND stamp<>'{}'::jsonb;
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER trial_invalidate AFTER UPDATE OR DELETE ON trial_row_parts
+      FOR EACH ROW EXECUTE FUNCTION trial_invalidate_rows();
+    CREATE FUNCTION trial_materialized_section() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.sec_payload IS DISTINCT FROM OLD.sec_payload AND
+          EXISTS (SELECT 1 FROM trial_row_heads WHERE section_id=OLD.sec_id AND ready) THEN
+        IF EXISTS (SELECT 1 FROM trial_row_parts p WHERE p.template=OLD.sec_template_id
+          AND NOT COALESCE((NEW.sec_payload#>'{source,fragment,nodes}') ? (p.body->>'key'),false)) THEN
+          RAISE EXCEPTION 'Incomplete materialized Section';
+        END IF;
+        DELETE FROM trial_row_heads WHERE section_id=OLD.sec_id;
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER trial_materialize BEFORE UPDATE OF sec_payload ON sections
+      FOR EACH ROW EXECUTE FUNCTION trial_materialized_section();
+  `));
   await transaction(pool,c=>c.query(`
     CREATE UNLOGGED TABLE trial_row_heads (
       template text PRIMARY KEY REFERENCES templates(tpl_id) ON DELETE CASCADE,
@@ -16,25 +50,6 @@ export async function installRowTrial(pool){
     )`));
 }
 
-// Source row versions include same-revision repairs. This is a disposable
-// same-cluster snapshot, never a portable digest or a replacement for validation.
-const source=`SELECT c.tc_revision AS revision,r.frs_definition_fingerprint AS fingerprint,
-  jsonb_build_array(t.xmin::text,t.ctid::text,a.xmin::text,a.ctid::text,
-    c.xmin::text,c.ctid::text,r.xmin::text,r.ctid::text,
-    (SELECT jsonb_agg(ROW(s.sec_id,s.xmin::text,s.ctid::text) ORDER BY s.sec_id)
-       FROM sections s WHERE s.sec_template_id=t.tpl_id),
-    (SELECT jsonb_agg(ROW(f.fm_id,f.xmin::text,f.ctid::text) ORDER BY f.fm_id)
-       FROM formats f WHERE f.fm_template_id=t.tpl_id),
-    (SELECT jsonb_agg(ROW(vs.vs_id,vs.xmin::text,vs.ctid::text) ORDER BY vs.vs_id)
-       FROM variable_schemas vs WHERE vs.vs_template_id=t.tpl_id),
-    (SELECT jsonb_agg(ROW(v.var_id,v.xmin::text,v.ctid::text) ORDER BY v.var_id)
-       FROM variables v JOIN variable_schemas vs ON vs.vs_id=v.var_schema_id
-       WHERE vs.vs_template_id=t.tpl_id)) AS stamp
-  FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id
-  JOIN template_current c ON c.tc_template_id=t.tpl_id
-  JOIN font_reference_sets r ON r.frs_template_id=t.tpl_id AND r.frs_owner_kind='draft_revision'
-    AND r.frs_revision=c.tc_revision
-  WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t`;
 
 function matches(row,draft){
   return row&&row.revision===draft.revision&&row.fingerprint===draft.fingerprint;
@@ -60,8 +75,21 @@ export async function prepareRowTrial(pool,principal,id){
   return transaction(pool,async c=>{
     const latest=(await c.query(source,[id,principal])).rows[0];
     if(!matches(latest,original)||JSON.stringify(before.stamp)!==JSON.stringify(latest.stamp))return false;
-    await c.query('DELETE FROM trial_row_heads WHERE template=$1',[id]);
-    await c.query('INSERT INTO trial_row_heads VALUES ($1,$2,$3,$4)',[id,JSON.stringify(latest.stamp),draft,total]);
+    const split=splitRowsEnabled();
+    let stored;
+    if(split){
+      // Never discard the active rows to rebuild an existing split draft.
+      if((await c.query('SELECT 1 FROM trial_row_heads WHERE template=$1',[id])).rowCount)return false;
+      stored=(await c.query('SELECT sec_id,sec_payload FROM sections WHERE sec_template_id=$1 AND sec_source_definition_id=$2 FOR UPDATE',
+        [id,section.id])).rows[0];
+      if(!stored)return false;
+      await c.query('INSERT INTO trial_row_heads(template,stamp,header,total,section_id) VALUES ($1,$2,$3,$4,$5)',
+        [id,JSON.stringify(latest.stamp),draft,total,stored.sec_id]);
+    }else{
+      await c.query('DELETE FROM trial_row_heads WHERE template=$1',[id]);
+      await c.query('INSERT INTO trial_row_heads VALUES ($1,$2,$3,$4)',[id,JSON.stringify(latest.stamp),draft,total]);
+    }
+    const shell=stored&&structuredClone(stored.sec_payload);
     for(let start=0;start<total;start+=64){
       const page=openingWindow(original,Math.min(64,total-start),start);
       if(!page){
@@ -77,13 +105,21 @@ export async function prepareRowTrial(pool,principal,id){
         for(const cell of row.cellIds){
           parts.push(nodes[cell],...nodes[cell].childIds.map(child=>nodes[child]));
         }
+        if(shell)for(const node of parts)delete shell.source.fragment.nodes[node.id];
         return {key,parts};
       });
       await c.query(`INSERT INTO trial_row_parts(template,pos,body)
         SELECT $1,$2::int+ord-1,body FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS p(body,ord)`,
         [id,start,JSON.stringify(batch)]);
     }
-    await c.query('UPDATE trial_row_heads SET header=$2 WHERE template=$1',[id,draft]);
+    if(stored){
+      await c.query('UPDATE sections SET sec_payload=$2 WHERE sec_id=$1',[stored.sec_id,shell]);
+      const {stamp}=(await c.query(source,[id,principal])).rows[0];
+      await c.query('UPDATE trial_row_heads SET ready=true,header=$2,stamp=$3 WHERE template=$1',[id,draft,JSON.stringify(stamp)]);
+      const check=await c.query('SELECT sec_payload FROM sections WHERE sec_id=$1',[stored.sec_id]);
+      const restored=await restoreRowSection(c,id,check.rows[0].sec_payload,total);
+      if(!isDeepStrictEqual(restored,stored.sec_payload))throw Error('Section round-trip failed');
+    }else await c.query('UPDATE trial_row_heads SET header=$2 WHERE template=$1',[id,draft]);
     return true;
   });
 }

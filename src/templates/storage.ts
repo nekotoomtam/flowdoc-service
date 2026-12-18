@@ -6,6 +6,7 @@ import {validateTemplate} from '@flowdoc/core';
 import {assemble,decompose,checkRecord,schemaScope} from './assembly.js';
 import type {CurrentRecord,Json,PreviewRecord} from './assembly.js';
 import {OperationError} from '../errors.js';
+import {restoreRowSection,splitRowsEnabled} from './rowDraft.js';
 export async function freshRecord(c:PoolClient,t:any):Promise<CurrentRecord>{
  let count=1;const probe=decompose(t,()=>String(count++));
  const ids=(await c.query<{id:string}>('SELECT uuidv7() AS id FROM generate_series(1,$1)',[(probe.sections?.length??0)+probe.formats.length+probe.schemas.length+probe.variables.length])).rows;let i=0;
@@ -89,8 +90,19 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
  const formats=(await query(version?'SELECT fmv_id AS id,fmv_section_version_id AS "sectionId",fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_owner_area_variable_version_id AS "ownerAreaVariableId",fmv_source_definition_id AS "sourceDefinitionId" FROM format_versions WHERE fmv_template_version_id=$1 ORDER BY fmv_position,fmv_id':'SELECT fm_id AS id,fm_section_id AS "sectionId",fm_key AS key,fm_position AS position,fm_payload AS payload,fm_owner_area_variable_id AS "ownerAreaVariableId",fm_source_definition_id AS "sourceDefinitionId" FROM formats WHERE fm_template_id=$1 ORDER BY fm_position,fm_id',[id])).rows;
  const schemas=(await query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
  const variables=(await query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
+ const split=!version&&splitRowsEnabled()?(await c.query(
+  'SELECT section_id,total FROM trial_row_heads WHERE template=$1 AND ready FOR SHARE',[id])).rows[0]:undefined;
+ // A digest of a skeleton alone must never authorize a deferred response.
+ if(split)hash=undefined;
  const body=preview?'sec_payload::text AS "payloadText"':'sec_payload AS payload';
  const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':`SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,${body} FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id`,[id],deferSections)).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
+ if(split){
+  const section=sections.find(s=>s.id===split.section_id);
+  if(!section)throw new OperationError('STORAGE_FAILED','draft','Missing table section');
+  const payload=preview?JSON.parse(section.payloadText):section.payload;
+  await restoreRowSection(c,id,payload,split.total);
+  if(preview)section.payloadText=JSON.stringify(payload);
+ }
  const record={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
  if(stamp&&hash)stamp.digest=hash.digest('hex');
  return record;

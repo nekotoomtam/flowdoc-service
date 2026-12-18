@@ -125,7 +125,7 @@ export async function registerLibrary(app,pool,options={}){
       const trial=process.env.FLOWDOC_PERSONAL_ROW_TRIAL==='1'?{pool,principal:user.principal}:undefined;
       const result=operation==='createInitial'?await service.createInitial(req.body):
         operation==='get'?await readPersonalDraft(service,req.params.id,req.headers,trial):
-        trial&&req.body?.edits?await service.saveTableText(req.params.id,req.body):
+        trial&&req.body?.edits?await service.saveTableText(req.params.id,req.body,req.headers['x-flowdoc-row-ack']==='1'):
         await service.save(req.params.id,req.body);
       if(operation==='get'&&result.ok){
         advertiseColumns(reply);
