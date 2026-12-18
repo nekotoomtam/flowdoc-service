@@ -83,9 +83,48 @@ function runRenderer(command,args,input,env){
     child.stdin.end(JSON.stringify(input));
   });
 }
+const previewReaders=new WeakMap();
+export async function readForPreview(service,id,{pool,principal}){
+  const read=previewReaders.get(pool);
+  if(!read||!bundledWorker||!await bundledWorkerReady())return service.getEditorResponse(id);
+  return read(service,id,principal);
+}
 export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   const companyBase='/api/companies/:company/drafts/:id',runs=new Map();
   let active=0,cacheBytes=0;
+  // At most one of the two renderer slots may wait between a personal
+  // Editor read and Preview. Do not retain the Editor response in the timer.
+  let pending;
+  function release(close=true){
+    if(!pending)return;
+    clearTimeout(pending.timer);
+    if(close)pending.session.close();
+    pending=undefined;
+    active--;
+  }
+  function park(session,id,principal,{revision,fingerprint}){
+    const timer=setTimeout(release,5000);
+    timer.unref();
+    pending={session,id,principal,revision,fingerprint,timer,until:Date.now()+5000};
+  }
+  const prepare=async(service,id,principal)=>{
+    if(active)return service.getEditorResponse(id);
+    active++;
+    const session=new SavedPreview(rendererEnv());
+    try{
+      const result=await service.getEditorResponse(id,session);
+      if(result.ok&&session.waiting&&result.value?.rowFingerprint&&result.value.fontReadiness?.status==='ready')
+        park(session,id,principal,result.value);
+      return result;
+    }finally{
+      if(pending?.session!==session){session.close();active--;}
+    }
+  };
+  previewReaders.set(pool,prepare);
+  app.addHook('onClose',async()=>{
+    if(previewReaders.get(pool)===prepare)previewReaders.delete(pool);
+    release();
+  });
   const scope=req=>JSON.stringify([req.webDigest,req.params.company,req.params.id]);
   const drop=id=>{const entry=runs.get(id);if(entry){cacheBytes-=entry.size;runs.delete(id);clearTimeout(entry.timer);}};
   app.addHook('onClose',async()=>{for(const key of runs.keys())drop(key);});
@@ -133,21 +172,33 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       // operations keep their existing single-command renderer contract.
       if(operation!=='preview'||req.body?.firstPage===true||req.params.id==='unsaved'||
         !bundledWorker||!await bundledWorkerReady())return handle(req,reply);
+      let session,personal;
+      if(pending&&req.params.company===undefined&&pending.id===req.params.id){
+        personal=await personalIdentity?.(req);
+        if(!personal)return reply.code(401).send();
+        // Another request or expiry can win during the identity lookup.
+        if(pending?.id===req.params.id&&pending.principal===personal.principal){
+          if(pending.revision===req.body?.expectedRevision&&pending.fingerprint===req.body?.fingerprint&&
+             pending.until>Date.now()&&pending.session.waiting)session=pending.session;
+          release(!session);
+        }
+      }
+      if(active>=2&&pending)release();
       if(active>=2)return reply.code(429).send({error:'lab_busy'});
       active++;
-      const session=new SavedPreview(rendererEnv());
+      session??=new SavedPreview(rendererEnv());
       const close=()=>session.close();
       reply.raw.once('close',close);
       try{
         if(reply.raw.destroyed)return;
-        return await handle(req,reply,session);
+        return await handle(req,reply,session,true,personal);
       }finally{
         reply.raw.off('close',close);
         session.close();
         active--;
       }
     };
-    async function handle(req,reply,session,allowHead=true){
+    async function handle(req,reply,session,allowHead=true,authenticated){
       const {company,id}=req.params,body=req.body??{};
       let draft,head;
       if(id==='unsaved'){
@@ -156,7 +207,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         draft={templateId:body.definition.templateId,docKey:body.definition.docKey,revision:0,fingerprint:'',definition:body.definition};
       }else{
         if(!uuid.test(id))return reply.code(404).send();
-        const personal=company===undefined?await personalIdentity?.(req):undefined;
+        const personal=company===undefined?authenticated??await personalIdentity?.(req):undefined;
         if(company===undefined&&!personal)return reply.code(401).send();
         const principal=personal?.principal??'company:'+company+':'+req.webDigest;
         const service=createAuthoring(pool,principal,{imagesEnabled:false,maxOutstanding:1},personal?undefined:grant(req,action));
@@ -166,7 +217,10 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         }
         const result=head?.value?head:session?await service.savedPreview(id,session)
           :await service.get(id,operation==='preview'&&body.firstPage!==true);
-        if(!result.ok)return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
+        if(!result.ok){
+          if(result.issues[0]?.code==='STALE_CURRENT')return reply.code(409).send({error:'STALE_CURRENT'});
+          return reply.code(result.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503).send(result);
+        }
         draft=result.value;
       }
       if(body.expectedRevision!==draft.revision||(id!=='unsaved'&&body.fingerprint!==draft.fingerprint))
@@ -196,10 +250,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       }
       const {snapshot}=await resolveFontReadiness(pool,working?draft.definition:savedDefinition,fingerprint,refs,undefined,undefined,{deferFiles:true});
       if(!snapshot)return reply.code(422).send({error:'font_not_ready'});
-      if(!session){
-        if(active>=2)return reply.code(429).send({error:'lab_busy'});
-        active++;
-      }
+      let allocated=false;
       try{
         let importLayout;
         if(company!==undefined&&id!=='unsaved'&&(!working||fingerprint===draft.fingerprint)){
@@ -220,6 +271,12 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         // Imported layouts or unavailable worker bindings need the original
         // full-render path. Never pass the style projection to the renderer.
         if(head?.value)return handle(req,reply,undefined,false);
+        if(!session){
+          if(active>=2&&pending)release();
+          if(active>=2)return reply.code(429).send({error:'lab_busy'});
+          active++;
+          allocated=true;
+        }
         const output=session
           ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout)
           :await render({operation,draft,body,snapshot,importLayout});
@@ -230,7 +287,7 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(workerFonts)return {...output.body,workerFonts};
         return output.body;
       }catch{return reply.code(503).send({error:'renderer_unavailable'});}
-      finally{if(!session)active--;}
+      finally{if(allocated)active--;}
     }
   }
   function registerPreviewRoutes(base,operations){

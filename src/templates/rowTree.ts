@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {validateTemplate} from '@flowdoc/core';
+import {SavedPreview} from '../authoring/savedPreview.js';
 import {OperationError} from '../errors.js';
 import {canonical} from '../fonts/repository.js';
 import {readReferences,verifyReferences,writeReferences} from '../fonts/retention.js';
@@ -148,18 +149,25 @@ export async function advanceTree(c:PoolClient,scope:Awaited<ReturnType<typeof r
 // At a full read boundary retain the canonical Core identity. Only literal
 // edits may inherit the immutable base font bindings. Materialize a normal
 // reference set once the full revision is actually consumed.
-export async function resolveTree(c:PoolClient,record:CurrentRecord,state:State){
+export async function resolveTree(c:PoolClient,record:CurrentRecord,state:State,renderer?:SavedPreview){
  const {templateId:id,revision}=record;
  const current=await readReferences(c,id,revision);
  // A prior full read already bound this immutable revision. Its ordinary
  // Core validation must still match this reference on the way out.
  if(current)return {fingerprint:current.definitionFingerprint,checked:false};
  const definition=assembleFreshDraft(record);
+ // Start Core in the renderer while the API verifies the independent row
+ // tree. The child has no approval to lay out anything at this point.
+ const running=renderer?SavedPreview.start(renderer,{...record,sections:(record.sections??[])
+  .map(({payload,...s})=>({...s,payloadText:JSON.stringify(payload)}))}).checked:undefined;
+ // The tree check can fail before the renderer answers.
+ void running?.catch(()=>{});
  if(buildRowTree(definition).token!==state.token)damaged();
- const checked=validateTemplate(definition);
- if(!checked.ok)damaged();
+ const checked=running?undefined:validateTemplate(definition);
+ const fingerprint=checked?.ok?checked.value.fingerprint:await running;
+ if(!fingerprint)damaged();
  const previous=await readReferences(c,id,state.base);
  verifyReferences(definition,state.baseFingerprint,previous);
- await writeReferences(c,definition,checked.value.fingerprint,revision,previous);
- return {fingerprint:checked.value.fingerprint,checked:true};
+ await writeReferences(c,definition,fingerprint,revision,previous);
+ return {fingerprint,checked:true};
 }

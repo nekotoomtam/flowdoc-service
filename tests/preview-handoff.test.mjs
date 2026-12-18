@@ -15,7 +15,7 @@ vi.mock('../trials/permission/company-library.mjs',()=>({documentAccess:vi.fn()}
 vi.mock('../trials/permission/scope-editor.mjs',()=>({ownerQuery:'test'}));
 const worker=resolve('saved-worker.mjs');
 vi.stubEnv('FLOWDOC_COMPANY_PREVIEW_WORKER',worker);
-const {registerCompanyPreview}=await import('../trials/permission/company-preview.mjs');
+const {registerCompanyPreview,readForPreview}=await import('../trials/permission/company-preview.mjs');
 vi.unstubAllEnvs();
 
 const id='22222222-2222-4222-8222-222222222222';
@@ -23,7 +23,7 @@ const fingerprint='a'.repeat(64),revision=3;
 const record={revision,templateId:id,payload:{schemaVersion:2,styles:{body:{}}},sections:[{payloadText:'{"source":{}}'}]};
 const trial={data:{},sections:[],images:[]};
 const snapshot={definitionFingerprint:fingerprint,bindings:[{faceId:'face'}],legacy:[]};
-let app,child;
+let app,child,pool;
 const ask=(extra={})=>app.inject({url:'/api/editor-phase1/drafts/'+id+'/preview',
   method:'POST',payload:{trial,expectedRevision:revision,fingerprint,...extra}});
 
@@ -55,9 +55,64 @@ beforeEach(()=>{
     return {ok:true,value:{templateId,fontSource,revision,fingerprint:await checked,state:'ready'}};
   });
   app=Fastify();
-  registerCompanyPreview(app,{},undefined,mock.identity);
+  pool={};
+  registerCompanyPreview(app,pool,undefined,mock.identity);
 });
 afterEach(async()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();await app.close();});
+
+async function staged(){
+  let parked;
+  const service={getEditorResponse:async(key,session)=>{
+    parked=session;
+    session.warm(false);
+    expect(child.send).not.toHaveBeenCalled();
+    await SavedPreview.start(session,record).checked;
+    return {ok:true,value:{revision,fingerprint,rowFingerprint:'rows-v1:'+'b'.repeat(64),fontReadiness:{status:'ready'}}};
+  }};
+  await readForPreview(service,id,{pool,principal:'personal:test'});
+  expect(child.stdin.end).not.toHaveBeenCalled();
+  return parked;
+}
+it('claims the same renderer once and rechecks access and fonts before layout',async()=>{
+  const session=await staged();
+  mock.get.mockImplementationOnce(async(key,selected)=>{
+    expect(selected).toBe(session);
+    return {ok:true,value:{revision,fingerprint,state:'ready',fontSource:record.payload}};
+  });
+  expect((await ask()).statusCode).toBe(200);
+  expect(mock.identity).toHaveBeenCalledTimes(1);
+  expect(mock.fonts).toHaveBeenCalledOnce();
+  expect(child.send).toHaveBeenCalledOnce();
+  const other=renderer();
+  mock.fork.mockReturnValueOnce(other);
+  expect((await ask()).statusCode).toBe(200);
+  expect(other.send).toHaveBeenCalledOnce();
+});
+it('expires an abandoned renderer and frees the slot',async()=>{
+  vi.useFakeTimers();
+  await staged();
+  vi.advanceTimersByTime(5001);
+  expect(child.kill).toHaveBeenCalledOnce();
+  expect(child.stdin.end).not.toHaveBeenCalled();
+  child=renderer();
+  mock.fork.mockReturnValueOnce(child);
+  await staged();
+});
+it('does not give a different principal the prepared renderer',async()=>{
+  const session=await staged();
+  mock.identity.mockResolvedValueOnce({principal:'personal:other'});
+  mock.get.mockResolvedValueOnce({ok:false,issues:[{code:'TEMPLATE_NOT_FOUND'}]});
+  expect((await ask()).statusCode).toBe(404);
+  expect(mock.get.mock.calls[0][1]).not.toBe(session);
+  expect(child.stdin.end).not.toHaveBeenCalled();
+});
+it('rejects a changed source even with the same revision and fingerprint',async()=>{
+  await staged();
+  mock.get.mockResolvedValueOnce({ok:false,issues:[{code:'STALE_CURRENT'}]});
+  expect((await ask()).statusCode).toBe(409);
+  expect(child.stdin.end).not.toHaveBeenCalled();
+  expect(child.kill).toHaveBeenCalledOnce();
+});
 
 it('sizes the renderer by combined section length without decoding the bodies',async()=>{
   const session=new SavedPreview({});

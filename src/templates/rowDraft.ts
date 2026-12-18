@@ -58,10 +58,10 @@ const stale=():never=>{throw new OperationError('STALE_CURRENT','draft','Reload 
 export async function lockedTable(c:PoolClient,id:string,principal:string,revision:number,fingerprint:string){
  const current=(await c.query(rowSource,[id,principal])).rows[0];
  if(current?.revision!==revision||current.fingerprint!==fingerprint)stale();
- const {rows}=await c.query(`SELECT total,header${tree?',tree':''} FROM trial_row_heads
+ const {rows}=await c.query(`SELECT total,header${tree?",tree,xmin::text||':'||ctid::text AS generation":''} FROM trial_row_heads
    WHERE template=$1 AND ready AND stamp=$2 FOR UPDATE`,[id,JSON.stringify(current.stamp)]);
  if(rows[0]?.header.revision!==revision||rows[0].header.fingerprint!==fingerprint)stale();
- return {total:rows[0].total as number,header:rows[0].header,tree:rows[0].tree};
+ return {total:rows[0].total as number,header:rows[0].header,tree:rows[0].tree,generation:rows[0].generation as string|undefined};
 }
 
 export async function writeTableRows(c:PoolClient,id:string,def:any,positions:Set<number>,total:number,source?:number[]){

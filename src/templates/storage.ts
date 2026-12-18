@@ -8,12 +8,14 @@ import type {CurrentRecord,Json,PreviewRecord} from './assembly.js';
 import {OperationError} from '../errors.js';
 import {restoreRowSection,splitRowsEnabled} from './rowDraft.js';
 import {resolveTree,rowTreeEnabled} from './rowTree.js';
+import type {SavedPreview} from '../authoring/savedPreview.js';
+export type DraftStamp={digest?:string;rowFingerprint?:string;boundFingerprint?:string;checkedHere?:boolean;renderer?:SavedPreview};
 export async function freshRecord(c:PoolClient,t:any):Promise<CurrentRecord>{
  let count=1;const probe=decompose(t,()=>String(count++));
  const ids=(await c.query<{id:string}>('SELECT uuidv7() AS id FROM generate_series(1,$1)',[(probe.sections?.length??0)+probe.formats.length+probe.schemas.length+probe.variables.length])).rows;let i=0;
  return decompose(t,()=>ids[i++]!.id);
 }
-export async function readRecord(c:PoolClient,id:string,version=false,stamp?:{digest?:string}):Promise<CurrentRecord>{
+export async function readRecord(c:PoolClient,id:string,version=false,stamp?:DraftStamp):Promise<CurrentRecord>{
  const record=await readRows(c,id,version,stamp,false);
  checkRecord(record);
  return record;
@@ -54,7 +56,7 @@ export async function readEditorResponse(c:PoolClient,id:string,stamp:{digest?:s
 // Only Editor reads request a digest. Capture JSONB text during the regular
 // query instead of serializing a second graph. Bind payloads to the ordered
 // scalar columns and row groups, including schemas that have no JSONB column.
-async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:string;rowFingerprint?:string;boundFingerprint?:string;checkedHere?:boolean}|undefined,preview:boolean,deferSections=false){
+async function readRows(c:PoolClient,id:string,version:boolean,stamp:DraftStamp|undefined,preview:boolean,deferSections=false){
  let hash=stamp&&!version?createHash('sha256'):undefined;
  if(stamp)delete stamp.digest;
  async function query(text:string,values:string[],defer=false){
@@ -96,6 +98,11 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
   'SELECT section_id,total FROM trial_row_heads WHERE template=$1 AND ready FOR SHARE',[id])).rows[0]:undefined;
  // A digest of a skeleton alone must never authorize a deferred response.
  if(split)hash=undefined;
+ if(split?.tree&&stamp?.renderer&&!await readReferences(c,id,head.rows[0].revision)){
+  // Only the explicit Editor to Preview transition gets a head start. The
+  // row count is a memory sizing hint, never an identity or validation.
+  stamp.renderer.warm(split.total>=1000);
+ }
  const body=preview?'sec_payload::text AS "payloadText"':'sec_payload AS payload';
  const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':`SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,${body} FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id`,[id],deferSections)).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
  if(split){
@@ -112,7 +119,7 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
  if(split?.tree){
   if(split.tree.token!==split.token||!Array.isArray(split.stamp))
    throw new OperationError('STORAGE_FAILED','draft','Invalidated row fingerprint');
-  const canonical=await resolveTree(c,record,split.tree);
+  const canonical=await resolveTree(c,record,split.tree,stamp?.renderer);
   if(preview)delete sections[0].payload;
   if(stamp){stamp.rowFingerprint=split.tree.token;stamp.boundFingerprint=canonical.fingerprint;stamp.checkedHere=canonical.checked;}
  }

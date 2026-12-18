@@ -15,7 +15,7 @@ import {assembleFreshDraft} from '../templates/assembly.js';
 import {advanceTable,lockedTable,splitRowsEnabled,writeTableRows} from '../templates/rowDraft.js';
 import {advanceRowChecks,readCheckedRows} from '../templates/rowCheck.js';
 import {advanceTree,readTreeRows,rowTreeEnabled} from '../templates/rowTree.js';
-import {readEditorResponse,readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
+import {readEditorResponse,readPreviewRecord,readRecord,writeDraftCurrent,type DraftStamp} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
 import {imageNodes} from '../images/nodes.js';
@@ -29,12 +29,16 @@ export function fields(value:unknown,allowed:string[]){const v=object(value);if(
 function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
 async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
 type ValidationProof={digest:string;validUntil:number};
-type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof;wire?:boolean;sectionJson?:Buffer[]};
+type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof;wire?:boolean;sectionJson?:Buffer[];renderer?:SavedPreview};
+// Only the actual renderer can carry this binding into the next request.
+// Never cache a definition, a database client or an approval to render.
+const prepared=new WeakMap<SavedPreview,{pool:Pool;key:string;revision:number;fingerprint:string;token:string;generation:string}>();
 async function view(c:PoolClient,id:string,fullPreview=false,read?:EditorRead){
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
- const stamp:{digest?:string;rowFingerprint?:string;boundFingerprint?:string;checkedHere?:boolean}|undefined=read?{}:undefined;
+ const stamp:DraftStamp|undefined=read?{}:undefined;
+ if(stamp&&read?.renderer)stamp.renderer=read.renderer;
  const prior=read?.previous;
  const reusable=prior?.revision===current.revision?prior?.proof:undefined;
  const response=read?.wire&&stamp&&reusable&&reusable.validUntil>Date.now()
@@ -215,11 +219,21 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
  const authorizeRead=async(c:PoolClient,id:string)=>draftAccess?draftAccess(c,id,'view'):owned(c,principal,id);
  const readKey=(id:string)=>createHash('sha256').update(JSON.stringify([principal,id])).digest('hex');
- const getDraft=async(id:string,fullPreview:boolean,wire:boolean)=>{
+ const getDraft=async(id:string,fullPreview:boolean,wire:boolean,renderer?:SavedPreview)=>{
   const key=readKey(id);
   const read:EditorRead|undefined=fullPreview?undefined:{previous:previewReads.get(pool)?.get(key),wire};
+  if(read&&renderer)read.renderer=renderer;
   try{
-   const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview,read);});
+   const draft=await transaction(pool,async c=>{
+    await authorizeRead(c,id);
+    const result=await view(c,id,fullPreview,read);
+    if(renderer?.waiting&&result.fingerprint&&result.rowFingerprint){
+     const {revision,fingerprint,rowFingerprint:token}=result;
+     const {generation}=await lockedTable(c,id,principal,revision,token);
+     if(generation)prepared.set(renderer,{pool,key,revision,fingerprint,token,generation});
+    }
+    return result;
+   });
    const result=read?.sectionJson?{ok:true as const,serialized:editorJson(draft,read.sectionJson)}:{ok:true as const,value:draft,warnings:[]};
    if(read)rememberPreview(pool,key,draft,read);
    return result;
@@ -244,6 +258,22 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    await authorizeRead(c,id);
    const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
    if(!current)return {state:'empty',revision:0,fingerprint:null,definition:null};
+   const staged=prepared.get(session);
+   if(staged){
+    prepared.delete(session);
+    if(draftAccess||staged.pool!==pool||staged.key!==readKey(id)||current.revision!==staged.revision)
+     throw new OperationError('STALE_CURRENT','draft','Preview source changed');
+    // Recheck the live source stamp, including same-revision repairs. Row
+    // writes also invalidate/update the locked head, even on an edit-back.
+    const {revision,fingerprint,token}=staged;
+    const {generation}=await lockedTable(c,id,principal,revision,token);
+    if(generation!==staged.generation)throw new OperationError('STALE_CURRENT','draft','Preview source changed');
+    const {rows:[fontSource]}=await c.query(`SELECT tc_payload->'schemaVersion' AS "schemaVersion",tc_payload->'styles' AS styles
+     FROM template_current WHERE tc_template_id=$1 AND tc_revision=$2`,[id,revision]);
+    if(!fontSource)throw new OperationError('STALE_CURRENT','draft','Preview source changed');
+    const readiness=await draftFonts(c,id,revision,fontSource,fingerprint);
+    return {state:'ready',revision,fingerprint,fontSource,fontReadiness:readiness};
+   }
    const {revision,fontSource,checked}=SavedPreview.start(session,await readPreviewRecord(c,id));
    const fingerprint=await checked;
    if(!fingerprint||revision!==current.revision)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');
@@ -251,7 +281,7 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    return {state:'ready',revision,fingerprint,fontSource,fontReadiness};
   })),
   get:(id:string,fullPreview=false)=>getDraft(id,fullPreview,false),
-  getEditorResponse:(id:string)=>getDraft(id,false,true),
+  getEditorResponse:(id:string,renderer?:SavedPreview)=>getDraft(id,false,true,draftAccess?undefined:renderer),
   saveTableText:(id:string,raw:unknown,acknowledgeRows=false)=>safe(()=>transaction(pool,async c=>{
    if(draftAccess)invalid('edits');
    const input=fields(raw,['edits','fingerprint','expectedRevision','idempotencyKey']);

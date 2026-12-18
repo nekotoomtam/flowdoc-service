@@ -2,12 +2,13 @@ import {fork,type ChildProcess} from 'node:child_process';
 import {isAbsolute} from 'node:path';
 import type {PreviewRecord} from '../templates/assembly.js';
 
-// A request owns one bundled renderer. Only Core in that process can issue the
-// fingerprint. No caller-provided validator, DB connection or cross-request key.
+// A saved preview owns one bundled renderer. Only Core in that process can
+// issue the fingerprint. No client-supplied validator, connection or ticket.
 export class SavedPreview {
  #child?:ChildProcess;
  #closed=false;
  #approved=false;
+ #sent=false;
  #timer?:NodeJS.Timeout;
  #fingerprint?:string;
  #checked=Promise.withResolvers<string|undefined>();
@@ -27,12 +28,15 @@ export class SavedPreview {
   return {revision:record.revision,fontSource:{schemaVersion,styles},checked:session.#validate(record)};
  }
 
- async #validate(record:PreviewRecord){
+ get waiting(){
+  return !this.#closed&&!this.#approved&&!!this.#fingerprint;
+ }
+
+ // Only start the executable while the split rows are being restored. It
+ // cannot check a draft until start() supplies the full record exactly once.
+ warm(large:boolean){
   const worker=process.env.FLOWDOC_COMPANY_PREVIEW_WORKER;
   if(!worker||!isAbsolute(worker)||this.#closed||this.#child)throw Error('Renderer unavailable');
-  // Use encoded section length as a sizing hint. Counting table rows here
-  // would require materializing the very graph being handed to the child.
-  const large=record.sections.reduce((size,s)=>size+s.payloadText.length,0)>=2_000_000;
   const child=this.#child=fork(worker,['--saved-preview'],{
    execArgv:large?['--max-semi-space-size=8','--heap-growing-percent=30']:[],
    env:this.#env,stdio:['pipe','pipe','ignore','ipc'],serialization:'advanced'
@@ -58,7 +62,13 @@ export class SavedPreview {
    this.#fingerprint=value;
    this.#checked.resolve(value);
   });
-  child.send(record,error=>{if(error)this.close();});
+ }
+
+ async #validate(record:PreviewRecord){
+  if(this.#closed||this.#sent)throw Error('Renderer unavailable');
+  if(!this.#child)this.warm(record.sections.reduce((size,s)=>size+s.payloadText.length,0)>=2_000_000);
+  this.#sent=true;
+  this.#child!.send(record,error=>{if(error)this.close();});
   return this.#checked.promise;
  }
 

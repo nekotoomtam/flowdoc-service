@@ -52,9 +52,13 @@ export function openingWindow(draft,count,start=0){
 }
 
 // Two independently authorized reads. The browser checks revision and
-// fingerprint before restoring selection. Keep no snapshot between requests.
+// fingerprint before restoring selection.
 export async function readPersonalDraft(service,id,headers,trial){
   const mode=headers['x-flowdoc-draft-open'];
+  if(trial&&mode==='complete-preview'&&process.env.FLOWDOC_PERSONAL_ROW_TREE==='1'){
+    const {readForPreview}=await import('./company-preview.mjs');
+    return readForPreview(service,id,trial);
+  }
   const match=typeof mode==='string'&&/^rows=([1-9]\d?)$/.exec(mode);
   const acceptsGzip=/(?:^|,)\s*gzip\s*(?:,|$)/i.test(headers['accept-encoding']??'');
   if(trial&&typeof mode==='string'&&mode.startsWith('slice=')){
