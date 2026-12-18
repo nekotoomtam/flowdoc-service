@@ -23,13 +23,39 @@ export function readPreviewRecord(c:PoolClient,id:string):Promise<PreviewRecord>
  return readRows(c,id,false,undefined,true);
 }
 
+// A wrapper distinguishes text captured from the JSONB decoder from a
+// payload which happens to be a string. Never return these to object readers.
+class EncodedSection {
+ constructor(readonly bytes:Buffer){}
+}
+
+// Only a verified Editor response can consume a section as wire text.
+// A miss must decode the same rows, without querying a second snapshot.
+export async function readEditorResponse(c:PoolClient,id:string,stamp:{digest?:string},matches:(digest:string)=>boolean){
+ const record:CurrentRecord=await readRows(c,id,false,stamp,false,true);
+ const sections=record.sections!;
+ const bodies=sections.map(s=>s.payload);
+ if(stamp.digest&&matches(stamp.digest)&&
+    !record.schemas.some(s=>s.scope==='header'||s.scope==='footer')&&
+    bodies.every((p):p is EncodedSection=>p instanceof EncodedSection&&p.bytes[0]===0x7b&&p.bytes.at(-1)===0x7d)){
+  // SQL and assembly both order by position. Rebuild keys, labels and
+  // schemas normally. Band schemas require the full nested objects.
+  for(const s of sections)s.payload={};
+  checkRecord(record);
+  return {record,sectionJson:bodies.map(p=>p.bytes)};
+ }
+ for(const s of sections)if(s.payload instanceof EncodedSection)s.payload=JSON.parse(s.payload.bytes.toString('utf8'));
+ checkRecord(record);
+ return {record,sectionJson:undefined};
+}
+
 // Only Editor reads request a digest. Capture JSONB text during the regular
 // query instead of serializing a second graph. Bind payloads to the ordered
 // scalar columns and row groups, including schemas that have no JSONB column.
-async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:string}|undefined,preview:boolean){
+async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:string}|undefined,preview:boolean,deferSections=false){
  let hash=stamp&&!version?createHash('sha256'):undefined;
  if(stamp)delete stamp.digest;
- async function query(text:string,values:string[]){
+ async function query(text:string,values:string[],defer=false){
   if(!hash)return c.query(text,values);
   let captured=0;
   const result=await c.query({text,values,types:{
@@ -38,9 +64,12 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
     if(oid!==types.builtins.JSONB||format!=='text')return parse;
     return (raw:string)=>{
      // NUL cannot occur literally in JSON text. Keep field boundaries unambiguous.
-     hash?.update('j').update(raw).update('\0');
+     // Encode once for the digest and the response. The bytes belong only
+     // to this request, never to the receipt kept across reads.
+     const section=defer?new EncodedSection(Buffer.from(raw,'utf8')):undefined;
+     hash?.update('j').update(section?.bytes??raw).update('\0');
      captured++;
-     return parse(raw);
+     return section??parse(raw);
     };
    }
   }});
@@ -61,7 +90,7 @@ async function readRows(c:PoolClient,id:string,version:boolean,stamp:{digest?:st
  const schemas=(await query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
  const variables=(await query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
  const body=preview?'sec_payload::text AS "payloadText"':'sec_payload AS payload';
- const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':`SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,${body} FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id`,[id])).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
+ const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':`SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,${body} FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id`,[id],deferSections)).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
  const record={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
  if(stamp&&hash)stamp.digest=hash.digest('hex');
  return record;

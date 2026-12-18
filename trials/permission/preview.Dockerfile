@@ -12,8 +12,9 @@ RUN node -e "const f=require('node:fs'); const load=p=>JSON.parse(f.readFileSync
 COPY workspace-web /app/workspace/web/
 COPY editor-dist /app/workspace/editor/
 # Workspace reads allocate large, short-lived PostgreSQL and JSON buffers.
-# Keep glibc's mmap threshold at 128 KiB so later reads can release them.
-ENV MALLOC_MMAP_THRESHOLD_=131072 \
+# Let glibc release 64 KiB read buffers and limit per-thread arena retention.
+ENV MALLOC_MMAP_THRESHOLD_=65536 \
+    MALLOC_ARENA_MAX=2 \
     FLOWDOC_HTTP_SURFACE=workspace \
     FLOWDOC_COMPANY_PREVIEW_WORKER=/app/preview/preview-worker.mjs \
     FLOWDOC_WORKSPACE_WEB_ROOT=/app/workspace/web \

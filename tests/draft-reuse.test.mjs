@@ -8,13 +8,13 @@ const mock=vi.hoisted(()=>({
 }));
 vi.mock('@flowdoc/core',async load=>({...await load(),validateTemplate:mock.validate}));
 
-vi.mock('../dist/templates/assembly.js',()=>({checkRecord:vi.fn(),assembleFreshDraft:record=>({...record.payload,sections:record.sections.map(s=>s.payload)})}));
+vi.mock('../dist/templates/assembly.js',()=>({checkRecord:vi.fn(),assembleFreshDraft:record=>({...record.payload,sections:record.sections.map(s=>s.id?{...s.payload,id:s.id,sectionKey:s.key,inputSchema:{}}:s.payload)})}));
 vi.mock('../dist/fonts/retention.js',()=>({readReferences:mock.refs}));
 vi.mock('../dist/fonts/readiness.js',()=>({checkFontReadiness:mock.fonts}));
 vi.mock('../dist/authoring/previewFingerprint.js',()=>({previewFingerprint:mock.preview}));
 
 const id='test-draft';
-let pool,access,api,definition,revision,commitFails,position,unparsed;
+let pool,access,api,definition,revision,commitFails,position,unparsed,wireRows;
 const make=(db=pool,user='alice')=>createAuthoring(db,user,{maxOutstanding:1,imagesEnabled:false},access);
 const open=async(service=api,key=id)=>{
  const result=await service.get(key);
@@ -26,6 +26,7 @@ beforeEach(()=>{
  revision=1;
  position=1;
  unparsed=false;
+ wireRows=false;
  commitFails=false;
  definition={name:'example',schemaVersion:2,sections:[{body:['text',null]}]};
 
@@ -48,9 +49,12 @@ beforeEach(()=>{
     }
     if(query.text.includes('FROM sections')){
      if(query.text.includes('sec_payload::text'))return {rows:[{label:null,position,payloadText:JSON.stringify(sections[0])}]};
-     const raw=JSON.stringify(sections[0]).replace('"overflow-number"','1e999');
-     return {rows:[{label:null,position,payload:decode(raw)}]};
+     return {rows:sections.map((section,i)=>{
+      const raw=JSON.stringify(section).replace('"overflow-number"','1e999');
+      return {label:null,position:position+i,payload:decode(raw),...(wireRows?{id:String(i),key:'ส่วน "' + i + '"'}:{})};
+     })};
     }
+    if(query.text.includes('FROM variable_schemas')&&sections[0].header)return {rows:[{scope:'header'}]};
     return {rows:[]};
    }
    if(query==='COMMIT'&&commitFails)throw Error('rollback');
@@ -162,4 +166,74 @@ it('binds scalar row metadata and falls back to Core when raw payloads are unava
  await open();
  await open();
  expect(mock.validate).toHaveBeenCalledTimes(4);
+});
+
+it('returns equivalent JSON for multiple verified sections and keeps object reads detached',async()=>{
+ wireRows=true;
+ definition.sections=[{body:['ไทย 🧾 "},\\"sections\\":[{}]',{nested:'\\\n',price:1.25}]},{},{body:[true,null]}];
+ const first=await api.getEditorResponse(id);
+ const again=await make().getEditorResponse(id);
+ expect(again.ok).toBe(true);
+ expect(JSON.parse(again.serialized)).toEqual(first);
+ expect(await api.get(id)).toEqual(first);
+ expect(mock.validate).toHaveBeenCalledTimes(1);
+ for(const fn of [access,mock.read,mock.refs,mock.fonts])expect(fn).toHaveBeenCalledTimes(3);
+ mock.refs.mockResolvedValueOnce(null);
+ const missing=await api.getEditorResponse(id);
+ expect(JSON.parse(missing.serialized).value.fontReadiness.status).toBe('incomplete');
+ expect((await api.previewHead(id)).value).toBeNull();
+});
+
+it('does not serialize stale or unauthorized sections, even on the same revision',async()=>{
+ wireRows=true;
+ await open();
+ definition.sections[0].body[0]='ใหม่';
+ const changed=await api.getEditorResponse(id);
+ expect(changed.value.definition.sections[0].body[0]).toBe('ใหม่');
+ position++;
+ expect((await api.getEditorResponse(id)).value).toBeDefined();
+ expect(mock.validate).toHaveBeenCalledTimes(3);
+ definition.sections[0].body[1]='overflow-number';
+ mock.validate.mockReturnValueOnce({ok:false});
+ expect(await api.getEditorResponse(id)).toMatchObject({ok:false,issues:[{code:'STORAGE_FAILED'}]});
+ expect((await api.previewHead(id)).value).toBeNull();
+ definition.sections[0].body[1]=null;
+ await open();
+ access.mockRejectedValueOnce(new OperationError('TEMPLATE_NOT_FOUND','id','denied'));
+ expect(await api.getEditorResponse(id)).toMatchObject({ok:false,issues:[{code:'TEMPLATE_NOT_FOUND'}]});
+ expect(mock.read).toHaveBeenCalledTimes(5);
+});
+
+it('checks expiry and never ships a partial draft on a missed proof or rollback',async()=>{
+ wireRows=true;
+ let time=100;
+ vi.spyOn(Date,'now').mockImplementation(()=>time);
+ const first=await api.getEditorResponse(id);
+ time+=299999;
+ expect(JSON.parse((await api.getEditorResponse(id)).serialized)).toEqual(first);
+ time++;
+ expect(await api.getEditorResponse(id)).toEqual(first);
+ revision++;
+ expect((await api.getEditorResponse(id)).value.revision).toBe(revision);
+ unparsed=true;
+ expect((await api.getEditorResponse(id)).value).toBeDefined();
+ unparsed=false;
+ await open();
+ commitFails=true;
+ expect((await api.getEditorResponse(id)).ok).toBe(false);
+ commitFails=false;
+ expect((await api.getEditorResponse(id)).value).toBeDefined();
+ expect(mock.validate).toHaveBeenCalledTimes(6);
+});
+
+it('retains normal nested assembly for band schemas and legacy drafts',async()=>{
+ wireRows=true;
+ definition.sections[0].header={name:'ต้องประกอบ schema'};
+ const first=await api.getEditorResponse(id);
+ expect(await api.getEditorResponse(id)).toEqual(first);
+ delete definition.sections[0].header;
+ definition.schemaVersion=1;
+ const legacy=await api.getEditorResponse(id);
+ expect(legacy.value.definition.schemaVersion).toBe(1);
+ expect(await api.getEditorResponse(id)).toEqual(legacy);
 });

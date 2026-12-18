@@ -12,7 +12,7 @@ import {transaction} from '../db/connection.js';
 import {SavedPreview} from './savedPreview.js';
 import {previewFingerprint} from './previewFingerprint.js';
 import {assembleFreshDraft} from '../templates/assembly.js';
-import {readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
+import {readEditorResponse,readPreviewRecord,readRecord,writeDraftCurrent} from '../templates/storage.js';
 import {reconcileDefinition} from './adapter.js';
 import {failure,OperationError} from '../errors.js';
 import {imageNodes} from '../images/nodes.js';
@@ -26,21 +26,32 @@ export function fields(value:unknown,allowed:string[]){const v=object(value);if(
 function canonical(v:any):string{return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
 async function owned(c:PoolClient,principal:string,id:string){const r=await c.query('SELECT t.tpl_doc_key AS doc_key FROM templates t JOIN authoring_templates a ON a.at_template_id=t.tpl_id WHERE t.tpl_id=$1 AND a.at_principal=$2 FOR UPDATE OF t',[id,principal]);if(!r.rows[0])throw new OperationError('TEMPLATE_NOT_FOUND','templateId','Draft not found');return r.rows[0];}
 type ValidationProof={digest:string;validUntil:number};
-type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof};
+type EditorRead={previous:PreviewReceipt|undefined;proof?:ValidationProof;wire?:boolean;sectionJson?:Buffer[]};
 async function view(c:PoolClient,id:string,fullPreview=false,read?:EditorRead){
  const t=(await c.query('SELECT tpl_id AS id,tpl_doc_key AS doc_key,tpl_name AS name FROM templates WHERE tpl_id=$1',[id])).rows[0];
  const current=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id])).rows[0];
  if(!current)return {templateId:id,docKey:t.doc_key,name:t.name,revision:0,state:'empty',definition:null,fingerprint:null};
  const stamp:{digest?:string}|undefined=read?{}:undefined;
- const definition=assembleFreshDraft(await readRecord(c,id,false,stamp));
+ const prior=read?.previous;
+ const reusable=prior?.revision===current.revision?prior?.proof:undefined;
+ const response=read?.wire&&stamp&&reusable&&reusable.validUntil>Date.now()
+  ?await readEditorResponse(c,id,stamp,digest=>digest===reusable.digest&&reusable.validUntil>Date.now())
+  :undefined;
+ const definition=assembleFreshDraft(response?.record??await readRecord(c,id,false,stamp));
  let fingerprint:string|undefined;
  if(fullPreview)fingerprint=await previewFingerprint(definition);
+ else if(response?.sectionJson&&read&&prior&&reusable){
+  // The proof was checked against all current rows before deferring the
+  // section bodies. Only the HTTP serializer may consume this partial view.
+  read.sectionJson=response.sectionJson;
+  read.proof=reusable;
+  fingerprint=prior.fingerprint;
+ }
  else{
   const digest=definition.schemaVersion===2?stamp?.digest:undefined;
-  const prior=read?.previous;
-  if(read&&digest&&prior&&prior.revision===current.revision&&prior.proof?.digest===digest&&prior.proof.validUntil>Date.now()){
+  if(read&&digest&&prior&&reusable?.digest===digest&&reusable.validUntil>Date.now()){
    fingerprint=prior.fingerprint;
-   read.proof=prior.proof; // Reopening a draft never renews the validation lifetime.
+   read.proof=reusable; // Reopening a draft never renews the validation lifetime.
   }else{
    const checked=validateTemplate(definition);
    if(checked.ok){
@@ -144,10 +155,41 @@ function forgetRead(pool:Pool,key:string,read:EditorRead){
  if(reads&&reads.get(key)===read.previous)reads.delete(key);
 }
 
+// Only the captured, digest-matched JSONB object interiors are verbatim.
+// Encode every reconstructed field normally, without marker substitution.
+function editorJson(draft:Awaited<ReturnType<typeof view>>,bodies:Buffer[]){
+ const {definition,...value}=draft;
+ if(!definition||definition.sections.length!==bodies.length)throw new Error('Invalid draft response');
+ const {sections,...root}=definition;
+ const parts:Buffer[]=[Buffer.from('{"ok":true,"value":'+JSON.stringify(value).slice(0,-1)+
+  ',"definition":'+JSON.stringify(root).slice(0,-1)+',"sections":[')];
+ sections.forEach((section,i)=>{
+  if(i)parts.push(Buffer.from(','));
+  const body=bodies[i]!,fields=JSON.stringify(section);
+  if(body.length===2)parts.push(Buffer.from(fields));
+  else parts.push(body.subarray(0,-1),Buffer.from(','+fields.slice(1)));
+ });
+ parts.push(Buffer.from(']}},"warnings":[]}'));
+ return Buffer.concat(parts);
+}
+
 export function createAuthoring(pool:Pool,principal:string,options:{maxOutstanding:number;imagesEnabled:boolean;preflight?:FontPreflightGate}, draftAccess?: (c:PoolClient,id:string,action:"view"|"edit")=>Promise<{doc_key:string}>){
  const safe=async(fn:()=>Promise<any>)=>{try{return {ok:true as const,value:await fn(),warnings:[]};}catch(e){return e instanceof AuthoringIssues?e.result:failure(e);}};
  const authorizeRead=async(c:PoolClient,id:string)=>draftAccess?draftAccess(c,id,'view'):owned(c,principal,id);
  const readKey=(id:string)=>createHash('sha256').update(JSON.stringify([principal,id])).digest('hex');
+ const getDraft=async(id:string,fullPreview:boolean,wire:boolean)=>{
+  const key=readKey(id);
+  const read:EditorRead|undefined=fullPreview?undefined:{previous:previewReads.get(pool)?.get(key),wire};
+  try{
+   const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview,read);});
+   const result=read?.sectionJson?{ok:true as const,serialized:editorJson(draft,read.sectionJson)}:{ok:true as const,value:draft,warnings:[]};
+   if(read)rememberPreview(pool,key,draft,read);
+   return result;
+  }catch(e){
+   if(read)forgetRead(pool,key,read);
+   return e instanceof AuthoringIssues?e.result:failure(e);
+  }
+ };
  return {
   ...createFontHeightAdjustments(pool,principal,{owned,view,receipt,write:writeDraft}),
   create:(raw:unknown)=>safe(()=>transaction(pool,async c=>{
@@ -170,18 +212,8 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
    const fontReadiness=await draftFonts(c,id,revision,fontSource,fingerprint);
    return {state:'ready',revision,fingerprint,fontSource,fontReadiness};
   })),
-  get:(id:string,fullPreview=false)=>safe(async()=>{
-   const key=readKey(id);
-   const read=fullPreview?undefined:{previous:previewReads.get(pool)?.get(key)};
-   try{
-    const draft=await transaction(pool,async c=>{await authorizeRead(c,id);return view(c,id,fullPreview,read);});
-    if(read)rememberPreview(pool,key,draft,read);
-    return draft;
-   }catch(error){
-    if(read)forgetRead(pool,key,read);
-    throw error;
-   }
-  }),
+  get:(id:string,fullPreview=false)=>getDraft(id,fullPreview,false),
+  getEditorResponse:(id:string)=>getDraft(id,false,true),
   // Metadata only. A miss lets the caller run the ordinary authorized get().
   // Recheck access before reading even a style. Saves bump tc_revision and
   // write the matching reference set in the same transaction.

@@ -121,8 +121,11 @@ export async function registerLibrary(app,pool,options={}){
     app.route({method,url:api+path,async handler(req,reply){
       const user=await identity(req);if(!user)return reply.code(401).send();
       const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
-      const result=operation==='createInitial'?await service.createInitial(req.body):await service[operation](req.params.id,req.body);
-      if(operation==='get'&&result.ok)advertiseColumns(reply);
+      const result=operation==='createInitial'?await service.createInitial(req.body):operation==='get'?await service.getEditorResponse(req.params.id):await service.save(req.params.id,req.body);
+      if(operation==='get'&&result.ok){
+        advertiseColumns(reply);
+        if(result.serialized!==undefined)return reply.type('application/json; charset=utf-8').send(result.serialized);
+      }
       const code=result.issues?.[0]?.code;
       return reply.code(result.ok?(method==='POST'?201:200):code==='TEMPLATE_NOT_FOUND'?404:code==='STORAGE_FAILED'?503:code==='STALE_CURRENT'||code==='TEMPLATE_IDENTITY_CONFLICT'?409:422).send(result);
     }});
