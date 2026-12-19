@@ -80,3 +80,19 @@ it('rejects forged positions, altered sibling digests and missing branches befor
  await expect(advanceTree(c,scope,updated)).rejects.toThrow();
  expect(c.query.mock.calls.some(([sql])=>sql.startsWith('UPDATE'))).toBe(false);
 });
+
+it.each(['ok','swapped','changed'])('reads a bounded nonzero range against the original tree (%s)',async mode=>{
+ const {definition,locked,c,state,rows}=fixture(5000);
+ const {table,title}=definition.sections[0].source.fragment.nodes;
+ const fragment={rootIds:['table','title'],nodes:{table:{...table,rowIds:[]},title}};
+ const batch=rows.slice(4960);
+ if(mode==='swapped')batch.reverse();
+ if(mode==='changed')batch[0].body.parts[2].children[0].text='แก้ไข';
+ c.query.mockResolvedValueOnce({rows:[{fragment}]}).mockResolvedValueOnce({rows:batch});
+ const promise=previewPrefix(c,'id',{...locked,tree:state,header:{...locked.header,templateId:'id'}},4960,48);
+ if(mode==='ok'){
+  const page=await promise;
+  expect(page.sections[0].source.fragment.nodes.table.rowIds).toEqual(table.rowIds.slice(4960));
+  expect(c.query.mock.calls[1][1]).toEqual(['id',4960,5000]);
+ }else await expect(promise).rejects.toThrow();
+});

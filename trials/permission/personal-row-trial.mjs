@@ -4,7 +4,7 @@ import {openingWindow} from './personal-draft-open.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {lockedTable,restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
 import {prepareRowChecks,rowChecksEnabled} from '../../dist/templates/rowCheck.js';
-import {prepareRowTree,previewPrefix,rowTreeEnabled} from '../../dist/templates/rowTree.js';
+import {prepareRowTree,previewPrefix,rowTreeEnabled,resumeRowsEnabled} from '../../dist/templates/rowTree.js';
 
 // Install only in the isolated benchmark database. Split mode uses logged
 // rows, since they own the document content instead of a disposable copy.
@@ -161,7 +161,7 @@ export async function readPreviewPrefix(pool,principal,id,revision,token){
     const fonts=await prefixFonts(c,id,definition,locked.tree);
     if(!fonts)return;
     const draft={templateId:id,revision,fingerprint:token,readOnly:true,definition};
-    return {...fonts,draft,start:0,rows:48,total:locked.total};
+    return {...fonts,draft,start:0,rows:48,total:locked.total,...(resumeRowsEnabled()&&locked.tree.resumable?{resume:true}:{})};
   });
 }
 

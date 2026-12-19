@@ -10,7 +10,10 @@ import {assembleFreshDraft, type CurrentRecord} from './assembly.js';
 // A versioned, private edit token. Never use it as a Core fingerprint.
 export const rowTreeEnabled=()=>process.env.FLOWDOC_PERSONAL_ROW_TREE==='1'&&process.env.FLOWDOC_PERSONAL_SPLIT_ROWS==='1';
 const width=32,size=32;
-type State={base:number;baseFingerprint:string;shape:string;token:string};
+export const resumeRowsEnabled=()=>rowTreeEnabled()&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&
+ process.env.FLOWDOC_PERSONAL_VIEWPORT==='1'&&process.env.FLOWDOC_PERSONAL_PAGE_WINDOW==='1'&&
+ process.env.FLOWDOC_PERSONAL_ROW_RESUME==='1';
+type State={resumable?:boolean;base:number;baseFingerprint:string;shape:string;token:string};
 type Pair={old:Buffer;next:Buffer};
 type Branch={level:number;slot:number;hashes:Buffer};
 function invalid():never{throw new OperationError('INVALID_DATA','edits','Invalid row edit');}
@@ -65,7 +68,20 @@ export async function prepareRowTree(c:PoolClient,draft:any){
  const def=draft.definition;
  if(def.sections.length!==1||def.examples.length||Object.keys(def.areaFormats??{}).length)return;
  const {branches,projection,shape,token}=buildRowTree(def);
- const state:State={base:draft.revision,baseFingerprint:draft.fingerprint,shape,token};
+ // Qualify the entire saved shape once, before allowing a reader to skip
+ // any rows. Only literal text edits can advance this tree.
+ const section=def.sections[0],fragment=section.source.fragment;
+ const resumable=resumeRowsEnabled()&&!section.endingArea&&!section.header&&!section.footer&&
+  !section.source.repeats?.length&&!section.source.cellRepeats?.length&&!section.source.rowGroups?.length&&
+  [...Object.values(def.globalSchema.fields),...Object.values(section.inputSchema.fields)].every((f:any)=>f.type==='string'&&!f.formula)&&
+  Object.values(fragment.nodes).every((n:any)=>{
+   if(n.type==='table')return n.id===fragment.rootIds[0]&&!n.props.headerRowCount&&!n.props.repeatHeaderRows;
+   if(n.type==='table-cell')return (n.props.rowSpan??1)===1&&(n.props.colSpan??1)===1&&n.childIds.length===1;
+   if(n.type==='table-row')return true;
+   return n.type==='text-block'&&!n.props.keepTogether&&!n.props.pageFieldLayout&&!n.props.anchorId&&!n.props.toc&&
+    n.children.every((part:any)=>part.type==='text'||part.type==='field-ref');
+  });
+ const state:State={base:draft.revision,baseFingerprint:draft.fingerprint,shape,token,...(resumable?{resumable}:{})};
  await c.query(`INSERT INTO trial_row_branches(template,level,slot,hashes)
    SELECT $1,level,slot,hashes FROM unnest($2::int[],$3::int[],$4::bytea[]) AS b(level,slot,hashes)`,
   [def.templateId,branches.map(x=>x.level),branches.map(x=>x.slot),branches.map(x=>x.hashes)]);
@@ -154,11 +170,13 @@ async function treePath(c:PoolClient,id:string,total:number,layer:Map<number,Pai
 }
 
 // The edit window omits other roots. Reattach them only after checking
-// the skeleton and the first 48 positional leaves against the saved tree.
+// the skeleton and every requested positional leaf against the saved tree.
 // This read-only prefix never issues a canonical fingerprint.
-export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;header:any;tree:State}){
+export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;header:any;tree:State},start=0,count=48){
  const {header,total,tree}=locked;
  if(!tree||total<100||tree.token!==header.fingerprint||header.templateId!==id)return;
+ if(!Number.isSafeInteger(start)||start<0||start>=total||!Number.isInteger(count)||count<1||count>512)return;
+ const end=Math.min(start+count,total);
  const projection=header.definition,section=projection.sections[0];
  const key=section.source.fragment.rootIds[0];
  const {rows:[shell]}=await c.query(`SELECT jsonb_set(sec_payload#>'{source,fragment}',
@@ -168,11 +186,11 @@ export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;
  if(fragment?.rootIds?.[0]!==key||fragment.nodes[key]?.rowIds?.length!==0)damaged();
  const definition={...projection,sections:[{...section,source:{...section.source,fragment}}]};
  if(digest('shape',canonical(definition)).toString('hex')!==tree.shape)damaged();
- const {rows}=await c.query('SELECT pos,body FROM trial_row_parts WHERE template=$1 AND pos>=0 AND pos<48 ORDER BY pos',[id]);
- if(rows.length!==48)damaged();
+ const {rows}=await c.query('SELECT pos,body FROM trial_row_parts WHERE template=$1 AND pos>=$2 AND pos<$3 ORDER BY pos',[id,start,end]);
+ if(rows.length!==end-start)damaged();
  const layer=new Map<number,Pair>();
  for(const [i,{pos,body}] of rows.entries()){
-  if(pos!==i||body.key!==body.parts[0]?.id)damaged();
+  if(pos!==start+i||body.key!==body.parts[0]?.id)damaged();
   const hash=leaf(pos,body.parts);
   layer.set(pos,{old:hash,next:hash});
   fragment.nodes[key].rowIds.push(body.key);

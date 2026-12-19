@@ -6,6 +6,7 @@ import {dirname,isAbsolute,resolve,join} from 'node:path';
 import {validateTemplate} from '@flowdoc/core';
 import {readReferences,verifyReferences} from '../../dist/fonts/retention.js';
 import {resolveFontReadiness} from '../../dist/fonts/readiness.js';
+import {RowPreview} from '../../dist/authoring/rowPreview.js';
 import {SavedPreview} from '../../dist/authoring/savedPreview.js';
 import {createAuthoring} from '../../dist/authoring/service.js';
 import {OperationError} from '../../dist/errors.js';
@@ -183,7 +184,8 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   });
   // At most one entry per active personal saved preview. A hint conveys
   // only a page number, never layout data or permission to start a job.
-  const views=new Map();
+  const views=new Map(),rows=new RowPreview();
+  app.addHook('onClose',async()=>rows.close());
   const viewportEnabled=()=>process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&process.env.FLOWDOC_PERSONAL_VIEWPORT==='1';
   const viewKey=(req,run)=>JSON.stringify([scope(req),run]);
   if(personalIdentity)app.post('/api/editor-phase1/drafts/:id/preview-view',{bodyLimit:512},async(req,reply)=>{
@@ -238,6 +240,20 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
           if(views.has(key))return reply.code(409).send();
           if(session.view(hint.page,0))views.set(key,{session,principal:personal.principal,
             revision:req.body.expectedRevision,fingerprint:req.body.fingerprint});
+        }
+        const {expectedRevision:revision,fingerprint,trial}=req.body??{};
+        if(key&&hint.window===true&&typeof fingerprint==='string'&&fingerprint.startsWith('rows-v1:')){
+          reply.header('Cache-Control','no-store');
+          if(!uuid.test(req.params.id)||!session.requestedPage||req.body.trialPatch)return reply.code(412).send();
+          try{
+            const result=await rows.window(pool,{principal:personal.principal,id:req.params.id,revision,
+              fingerprint,trial,page:session.requestedPage},render,()=>session.cancelled);
+            if(!result)return reply.code(412).send({error:'full_read_required'});
+            return {...result,engineVersion:rendererIdentity.version};
+          }catch(error){
+            if(error.code==='STALE_CURRENT')return reply.code(409).send({error:'STALE_CURRENT'});
+            return reply.code(503).send({error:'renderer_unavailable'});
+          }
         }
         return await handle(req,reply,session,true,personal);
       }finally{

@@ -31,7 +31,12 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot,importLayout},validated,sliced=false,windowIndex){
+async function render({draft,body,operation,snapshot,importLayout,segment},validated,sliced=false,windowIndex){
+  if(segment){
+    if(operation!=='preview'||snapshot.definitionFingerprint!==segment.fontFingerprint)throw Error('Invalid segment');
+    sliced=true;
+    windowIndex=segment.start?.page??0;
+  }
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
     const projectPdfBorders=importLayout?((pages,sections)=>{
@@ -72,12 +77,14 @@ async function render({draft,body,operation,snapshot,importLayout},validated,sli
        !trial.numberBlanks?.length&&definition.sections.length===1&&
        !Object.values(definition.sections[0].inputSchema.fields).some(field=>field.formula)&&
        typeof core.layoutPreviewWindow==='function'){
-      const window=await core.layoutPreviewWindow(resolved,resources,windowIndex,AbortSignal.timeout(105000));
+      const window=await core.layoutPreviewWindow(resolved,resources,windowIndex,AbortSignal.timeout(105000),segment);
+      if(window?.needRows)return {needRows:true};
       if(window){
         engineMs+=performance.now()-start;
         return {result:{ok:true,value:window.draw},window,prepared,resolved,assets};
       }
     }
+    if(segment)throw Error('Unsupported segment');
     const result=schedule
       ?await core.layoutPreviewInSlices(resolved,resources,dimensions,schedule,AbortSignal.timeout(105000))
       :await layoutPreview(resolved,resources,dimensions);
@@ -85,6 +92,7 @@ async function render({draft,body,operation,snapshot,importLayout},validated,sli
     return {result,prepared,resolved,assets};
   }
   let laidOut=await layout(trial.blanks),blankMarkersOmitted=false;
+  if(laidOut.needRows)return {status:200,needRows:true};
   // A label can wrap in a fixed band even when the document's actual blank value fits.
   if(!laidOut.result.ok&&trial.blanks?.length&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
     const fallback=await layout([]);
@@ -109,7 +117,7 @@ async function render({draft,body,operation,snapshot,importLayout},validated,sli
     const vendor=JSON.parse(await readFile(new URL('./vendor.json',import.meta.url),'utf8'));
     // knownPages is a lower bound until the natural end. Never issue an
     // export proof, full-book hash or reusable Preview ID for a window.
-    return {status:200,body:{renderPath:'service-window',paged:true,more,knownPages:draw.pages.length,
+    return {status:200,...(segment?{cursors:laidOut.window.cursors}:{}),body:{renderPath:'service-window',paged:true,more,knownPages:draw.pages.length,
       pageIndex:index,pages:[project(index)],priorityPages,revision:draft.revision,fingerprint:draft.fingerprint,
       engineVersion:vendor.version,blankMarkersOmitted,engineMs,renderMs:performance.now()-started}};
   }

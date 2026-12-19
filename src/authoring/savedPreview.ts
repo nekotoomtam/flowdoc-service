@@ -28,6 +28,9 @@ export class SavedPreview {
   return {revision:record.revision,fontSource:{schemaVersion,styles},checked:session.#validate(record)};
  }
 
+ get requestedPage(){return this.#view?.page;}
+ get cancelled(){return this.#closed;}
+
  get waiting(){
   return !this.#closed&&!this.#approved&&!!this.#fingerprint;
  }
