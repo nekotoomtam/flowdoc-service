@@ -117,15 +117,18 @@ async function checkSavedDraft(){
   return take(checked);
 }
 function createPageSchedule(){
-  let last=0;
+  let last=0,until;
   return async progress=>{
     const pages=progress.closedPages;
-    if(pages<=last||pages>2&&pages%8!==0)return;
+    if(pages<=last||(until===undefined?pages>2&&pages%8!==0:pages<until))return;
     last=pages;
     const resumed=once(process,'message',{signal:AbortSignal.timeout(10000)});
     process.send({kind:'layout-paused',pages});
     const [reply]=await resumed;
     if(reply?.kind!=='layout-resume'||reply.pages!==pages)throw Error('Unexpected layout response');
+    until=reply.until;
+    if(until!==undefined&&(!Number.isSafeInteger(until)||until<=pages||until>Math.min(2000,pages+8)))
+      throw Error('Unexpected layout interval');
   };
 }
 async function savedPreview(){

@@ -152,12 +152,12 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     if(!doc)throw notFound();
     return doc;
   };
-  async function permitted(req,action){
+  async function permitted(req,action,authenticated){
     const {company,id}=req.params;
     if(id==='unsaved')return company!==undefined&&canStart(req);
     if(!uuid.test(req.params.id))return false;
     if(company===undefined){
-      const user=await personalIdentity?.(req);
+      const user=authenticated??await personalIdentity?.(req);
       return !!user&&(await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,id])).rowCount>0;
     }
     try{await grant(req,action)(pool);return true;}catch(error){if(error.code==='TEMPLATE_NOT_FOUND')return false;throw error;}
@@ -179,6 +179,24 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
     if(!await permitted(req,'read'))return reply.code(404).send();
     for(const [id,entry] of runs)if(entry.scope===scope(req))drop(id);
     await clearSample?.(req.params.company,req.webDigest,req.params.id);
+    return reply.code(204).send();
+  });
+  // At most one entry per active personal saved preview. A hint conveys
+  // only a page number, never layout data or permission to start a job.
+  const views=new Map();
+  const viewportEnabled=()=>process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&process.env.FLOWDOC_PERSONAL_VIEWPORT==='1';
+  const viewKey=(req,run)=>JSON.stringify([scope(req),run]);
+  if(personalIdentity)app.post('/api/editor-phase1/drafts/:id/preview-view',{bodyLimit:512},async(req,reply)=>{
+    const {run,page,sequence,expectedRevision,fingerprint}=req.body??{};
+    if(!viewportEnabled()||typeof run!=='string'||!uuid.test(run)||!Number.isSafeInteger(sequence)||sequence<1)
+      return reply.code(404).send();
+    const key=viewKey(req,run),entry=views.get(key);
+    if(entry&&entry.revision===expectedRevision&&entry.fingerprint===fingerprint){
+      const user=await personalIdentity(req);
+      if(user?.principal===entry.principal&&await permitted(req,'read',user)&&views.get(key)===entry)
+        entry.session.view(page,sequence);
+    }
+    // Finished, unknown and obsolete jobs are indistinguishable.
     return reply.code(204).send();
   });
   function renderRequest(operation){
@@ -203,14 +221,28 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       if(active>=2)return reply.code(429).send({error:'lab_busy'});
       active++;
       session??=new SavedPreview(rendererEnv());
-      const close=()=>session.close();
+      let key;
+      const close=()=>{
+        if(key&&views.get(key)?.session===session)views.delete(key);
+        session.close();
+      };
       reply.raw.once('close',close);
       try{
         if(reply.raw.destroyed)return;
+        const hint=req.body?.view;
+        if(hint&&viewportEnabled()&&req.params.company===undefined&&typeof hint.run==='string'&&uuid.test(hint.run)){
+          personal??=await personalIdentity?.(req);
+          if(!personal)return reply.code(401).send();
+          if(reply.raw.destroyed)return;
+          key=viewKey(req,hint.run);
+          if(views.has(key))return reply.code(409).send();
+          if(session.view(hint.page,0))views.set(key,{session,principal:personal.principal,
+            revision:req.body.expectedRevision,fingerprint:req.body.fingerprint});
+        }
         return await handle(req,reply,session,true,personal);
       }finally{
         reply.raw.off('close',close);
-        session.close();
+        close();
         active--;
       }
     };

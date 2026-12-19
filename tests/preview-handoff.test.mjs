@@ -209,3 +209,67 @@ it('fails closed on abort and on a validation timeout',async()=>{
     expect(stalled.stdin.end).not.toHaveBeenCalled();
   }
 });
+
+it('prioritizes the visible page and its neighbor, waking a pending background interval',async()=>{
+  const session=await staged();
+  child.connected=true;
+  child.stdin.end.mockImplementation(()=>{});
+  child.send.mockImplementation(()=>{});
+  vi.useFakeTimers();
+  expect(session.view(1,0)).toBe(true);
+  const done=session.layout(revision,fingerprint,trial,snapshot,undefined,true);
+  const pause=pages=>child.emit('message',{kind:'layout-paused',pages});
+  pause(1);
+  vi.advanceTimersByTime(1);
+  expect(child.send.mock.calls.at(-1)[0]).toEqual({kind:'layout-resume',pages:1,until:2});
+  pause(2);
+  vi.advanceTimersByTime(2);
+  expect(child.send).toHaveBeenCalledTimes(2);
+  expect(session.view(2001,1)).toBe(false);
+  expect(session.view(4,2)).toBe(true);
+  expect(session.view(1,1)).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(child.send.mock.calls.at(-1)[0]).toEqual({kind:'layout-resume',pages:2,until:5});
+  expect(session.view(1,3)).toBe(true);
+  pause(5);
+  vi.advanceTimersByTime(8);
+  expect(child.send.mock.calls.at(-1)[0]).toEqual({kind:'layout-resume',pages:5,until:13});
+  pause(13);
+  session.close();
+  vi.advanceTimersByTime(20);
+  expect(child.send).toHaveBeenCalledTimes(4);
+  expect(session.view(2,4)).toBe(false);
+  await expect(done).rejects.toThrow('Renderer unavailable');
+});
+
+it('routes live hints only to the matching personal draft, revision and renderer',async()=>{
+  vi.stubEnv('FLOWDOC_PERSONAL_LAYOUT_SLICES','1');
+  vi.stubEnv('FLOWDOC_PERSONAL_VIEWPORT','1');
+  const session=await staged(),view=vi.spyOn(session,'view');
+  mock.get.mockImplementationOnce(async(key,selected)=>{
+    expect(selected).toBe(session);
+    return {ok:true,value:{revision,fingerprint,state:'ready',fontSource:record.payload}};
+  });
+  const ready=Promise.withResolvers();
+  child.stdin.end.mockImplementation(()=>ready.resolve());
+  const full=ask({view:{run:id,page:2}}).then(r=>r.statusCode);
+  await ready.promise;
+  expect(view).toHaveBeenCalledWith(2,0);
+  const move=(change={})=>app.inject({method:'POST',url:'/api/editor-phase1/drafts/'+id+'/preview-view',
+    payload:{run:id,expectedRevision:revision,fingerprint,page:4,sequence:1,...change}});
+  pool.query=vi.fn().mockResolvedValue({rowCount:1});
+  await move({run:'33333333-2222-4222-8222-222222222222'});
+  await move({expectedRevision:revision+1});
+  await move({fingerprint:'b'.repeat(64)});
+  mock.identity.mockResolvedValueOnce({principal:'personal:other'});
+  await move();
+  pool.query.mockResolvedValueOnce({rowCount:0});
+  await move();
+  expect(view).toHaveBeenCalledTimes(1);
+  expect((await move()).statusCode).toBe(204);
+  expect(view).toHaveBeenLastCalledWith(4,1);
+  session.close();
+  expect(await full).toBe(503);
+  await move({sequence:2});
+  expect(view).toHaveBeenCalledTimes(2);
+});

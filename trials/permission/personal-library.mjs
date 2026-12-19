@@ -16,7 +16,7 @@ export async function registerLibrary(app,pool,options={}){
     const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
     return user && {accountId:user.account_id,principal:'personal:'+user.account_id,login:user.login};
   }
-  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
+  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|preview-view|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
   app.addHook('preHandler',async(req,reply)=>{
     const expected=req.headers['x-flowdoc-editor-account'];
     if(expected===undefined||!editorRoute.test(req.routeOptions.url))return;

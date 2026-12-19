@@ -87,6 +87,8 @@ export async function readPersonalDraft(service,id,headers,trial){
       Number(args[3]),args[4]);
     if(slice){
       const response={ok:true,slice,...(slice.draft.fingerprint.startsWith('rows-v1:')?{previewRowsEnabled:true}:{})};
+      if(response.previewRowsEnabled&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&process.env.FLOWDOC_PERSONAL_VIEWPORT==='1')
+        response.previewViewEnabled=true;
       const bytes=Buffer.from(JSON.stringify(response));
       if(bytes.length<=256*1024)return acceptsGzip?
         {ok:true,serialized:await compress(bytes,{level:1}),gzip:true}:response;

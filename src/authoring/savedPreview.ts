@@ -72,9 +72,24 @@ export class SavedPreview {
   return this.#checked.promise;
  }
 
- // The child waits on this connection with its own cursor. Never accept
- // continuations from HTTP or move one between requests or renderer jobs.
+ #view?:{page:number;sequence:number};
+ #wake:(()=>void)|undefined;
+ #defer:NodeJS.Timeout|undefined;
+
+ // A page hint can prioritize the next interval but cannot approve layout,
+ // change the requested content, or resume a different child.
+ view(page:number,sequence:number){
+  if(this.#closed||!Number.isSafeInteger(page)||page<1||page>2000||
+     !Number.isSafeInteger(sequence)||sequence<0||
+     (this.#view?sequence<=this.#view.sequence:sequence!==0))return false;
+  this.#view={page,sequence};
+  this.#wake?.();
+  return true;
+ }
+
  #schedule(child:ChildProcess){
+  // Budget the total requested delay independently of page count.
+  let remaining=200;
   let closedPages=0,waiting=false;
   child.on('message',packet=>{
    const step=packet as {kind?:string;pages?:number};
@@ -86,13 +101,28 @@ export class SavedPreview {
    }
    closedPages=pages;
    waiting=true;
-   // Leave an event-loop turn for cancellation and other API work.
-   setImmediate(()=>{
+   const horizon=()=>Math.min(2000,(this.#view?.page??0)+1);
+   const resume=()=>{
+    this.#wake=undefined;
+    this.#defer=undefined;
     if(this.#closed)return;
     if(!child.connected){this.close();return;}
     waiting=false;
-    child.send({kind:'layout-resume',pages},error=>{if(error)this.close();});
-   });
+    // Stop at the read-ahead boundary. Further work is sequential and
+    // bounded to eight pages between opportunities to cancel or reprioritize.
+    const until=pages<horizon()?Math.min(pages+8,horizon()):Math.min(pages+8,2000);
+    child.send({kind:'layout-resume',pages,...(this.#view?{until}:{})},error=>{if(error)this.close();});
+   };
+   if(!this.#view||pages<horizon()||!remaining){setImmediate(resume);return;}
+   const delay=Math.min(8,remaining);
+   remaining-=delay;
+   this.#defer=setTimeout(resume,delay);
+   this.#wake=()=>{
+    if(pages>=horizon())return;
+    clearTimeout(this.#defer);
+    this.#wake=undefined;
+    setImmediate(resume);
+   };
   });
  }
 
@@ -112,6 +142,8 @@ export class SavedPreview {
  close(){
   if(this.#closed)return;
   this.#closed=true;
+  clearTimeout(this.#defer);
+  this.#wake=undefined;
   clearTimeout(this.#timer);
   const error=Error('Renderer unavailable');
   this.#checked.reject(error);
