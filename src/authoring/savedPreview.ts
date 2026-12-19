@@ -72,14 +72,39 @@ export class SavedPreview {
   return this.#checked.promise;
  }
 
- async layout(revision:number,fingerprint:string,trial:unknown,snapshot:unknown,importLayout:unknown){
+ // The child waits on this connection with its own cursor. Never accept
+ // continuations from HTTP or move one between requests or renderer jobs.
+ #schedule(child:ChildProcess){
+  let closedPages=0,waiting=false;
+  child.on('message',packet=>{
+   const step=packet as {kind?:string;pages?:number};
+   const pages=step?.pages;
+   if(this.#closed)return;
+   if(waiting||step?.kind!=='layout-paused'||typeof pages!=='number'||
+      !Number.isSafeInteger(pages)||pages<=closedPages||pages>=2000){
+    this.close();return;
+   }
+   closedPages=pages;
+   waiting=true;
+   // Leave an event-loop turn for cancellation and other API work.
+   setImmediate(()=>{
+    if(this.#closed)return;
+    if(!child.connected){this.close();return;}
+    waiting=false;
+    child.send({kind:'layout-resume',pages},error=>{if(error)this.close();});
+   });
+  });
+ }
+
+ async layout(revision:number,fingerprint:string,trial:unknown,snapshot:unknown,importLayout:unknown,sliced=false){
   if(this.#closed||!this.#child||this.#approved||!this.#fingerprint||this.#fingerprint!==fingerprint)
    throw Error('Unverified preview');
   this.#approved=true;
   clearTimeout(this.#timer);
   this.#timer=setTimeout(()=>this.close(),110000);
   // The template is already in the renderer. Only send the approved inputs.
-  this.#child.stdin!.end(JSON.stringify({revision,fingerprint,trial,snapshot,importLayout}));
+  if(sliced)this.#schedule(this.#child);
+  this.#child.stdin!.end(JSON.stringify({revision,fingerprint,trial,snapshot,importLayout,...(sliced?{sliced:true}:{})}));
   const bytes=await this.#output.promise;
   return JSON.parse(bytes.toString('utf8'));
  }

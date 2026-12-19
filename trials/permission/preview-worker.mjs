@@ -1,4 +1,5 @@
 import {once} from 'node:events';
+import * as core from '@flowdoc/core';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -30,7 +31,7 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot,importLayout},validated){
+async function render({draft,body,operation,snapshot,importLayout},validated,sliced=false){
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
     const projectPdfBorders=importLayout?((pages,sections)=>{
@@ -59,6 +60,7 @@ async function render({draft,body,operation,snapshot,importLayout},validated){
   const sample={docKey:draft.docKey,version:definition.version,data:trial.data,sections:trial.sections};
   const resources=await resourcesFor();
   let engineMs=0;
+  const schedule=sliced&&typeof core.layoutPreviewInSlices==='function'?createPageSchedule():undefined;
   async function layout(blanks){
     const {input,marks}=previewInput(sample,blanks);
     const prepared=take(prepareGeneration(template,input));
@@ -66,7 +68,9 @@ async function render({draft,body,operation,snapshot,importLayout},validated){
     markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
     const {assets,dimensions}=await trialImages(trial.images,resolved);
     const start=performance.now();
-    const result=await layoutPreview(resolved,resources,dimensions);
+    const result=schedule
+      ?await core.layoutPreviewInSlices(resolved,resources,dimensions,schedule,AbortSignal.timeout(105000))
+      :await layoutPreview(resolved,resources,dimensions);
     engineMs+=performance.now()-start;
     return {result,prepared,resolved,assets};
   }
@@ -112,16 +116,28 @@ async function checkSavedDraft(){
   process.send(checked.ok?checked.value.fingerprint:null);
   return take(checked);
 }
+function createPageSchedule(){
+  let last=0;
+  return async progress=>{
+    const pages=progress.closedPages;
+    if(pages<=last||pages>2&&pages%8!==0)return;
+    last=pages;
+    const resumed=once(process,'message',{signal:AbortSignal.timeout(10000)});
+    process.send({kind:'layout-paused',pages});
+    const [reply]=await resumed;
+    if(reply?.kind!=='layout-resume'||reply.pages!==pages)throw Error('Unexpected layout response');
+  };
+}
 async function savedPreview(){
   // The API checks the current revision, reference set and font snapshot
   // before writing to stdin. Keep only Core's validated copy while waiting.
   const template=await checkSavedDraft();
-  const {revision,fingerprint,trial,snapshot,importLayout}=await readInput();
+  const {revision,fingerprint,trial,snapshot,importLayout,sliced}=await readInput();
   if(fingerprint!==template.fingerprint||snapshot?.definitionFingerprint!==fingerprint)
     throw Error('Preview fingerprint changed');
   const {definition}=template;
   const draft={definition,docKey:definition.docKey,templateId:definition.templateId,revision,fingerprint};
-  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template);
+  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template,sliced===true);
 }
 let result;
 try{

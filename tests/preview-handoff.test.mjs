@@ -73,6 +73,32 @@ async function staged(){
   expect(child.stdin.end).not.toHaveBeenCalled();
   return parked;
 }
+it('releases a suspended child only on the next turn and rejects a repeated page',async()=>{
+  const session=await staged();
+  child.connected=true;
+  child.stdin.end.mockImplementation(()=>{});
+  child.send.mockImplementation(()=>{});
+  const done=session.layout(revision,fingerprint,trial,snapshot,undefined,true);
+  expect(JSON.parse(child.stdin.end.mock.calls[0][0]).sliced).toBe(true);
+  child.emit('message',{kind:'layout-paused',pages:1});
+  expect(child.send).toHaveBeenCalledOnce();
+  await new Promise(resolve=>setImmediate(resolve));
+  expect(child.send.mock.calls[1][0]).toEqual({kind:'layout-resume',pages:1});
+  child.emit('message',{kind:'layout-paused',pages:1});
+  await expect(done).rejects.toThrow('Renderer unavailable');
+  expect(child.kill).toHaveBeenCalledOnce();
+});
+it('closing an approved layout while paused prevents any resume',async()=>{
+  const session=await staged();
+  child.connected=true;
+  child.stdin.end.mockImplementation(()=>{});
+  const done=session.layout(revision,fingerprint,trial,snapshot,undefined,true);
+  child.emit('message',{kind:'layout-paused',pages:2});
+  session.close();
+  await expect(done).rejects.toThrow('Renderer unavailable');
+  await new Promise(resolve=>setImmediate(resolve));
+  expect(child.send).toHaveBeenCalledOnce();
+});
 it('claims the same renderer once and rechecks access and fonts before layout',async()=>{
   const session=await staged();
   mock.get.mockImplementationOnce(async(key,selected)=>{

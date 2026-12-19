@@ -292,7 +292,8 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
           allocated=true;
         }
         const output=session
-          ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout)
+          ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout,
+            company===undefined&&!importLayout&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1')
           :await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
         if(output.status!==200)return reply.code(output.status).send(output.body);
