@@ -67,7 +67,8 @@ export async function readPersonalDraft(service,id,headers,trial){
     if(!args||!Number.isSafeInteger(Number(args[1])))return unavailable;
     const {readPreviewPrefix}=await import('./personal-row-trial.mjs');
     try{
-      const previewRows=await readPreviewPrefix(trial.pool,trial.principal,id,Number(args[1]),args[2]);
+      const previewRows=await readPreviewPrefix(trial.pool,trial.principal,id,Number(args[1]),args[2],
+        headers['x-flowdoc-preview-prefix']==='64');
       if(!previewRows)return unavailable;
       const response={ok:true,previewRows};
       const bytes=Buffer.from(JSON.stringify(response));

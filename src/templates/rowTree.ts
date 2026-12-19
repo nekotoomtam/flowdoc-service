@@ -172,7 +172,41 @@ async function treePath(c:PoolClient,id:string,total:number,layer:Map<number,Pai
 // The edit window omits other roots. Reattach them only after checking
 // the skeleton and every requested positional leaf against the saved tree.
 // This read-only prefix never issues a canonical fingerprint.
-export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;header:any;tree:State},start=0,count=48){
+type SourceRow={pos:number;body:any};
+type SourceSlice={start:number;end:number;data:Buffer;timer:NodeJS.Timeout};
+
+// Per Preview host, keep only the last small source window for each reader.
+// Never retain a mutable definition, database connection or permission grant.
+export class PreviewRows {
+ #slices=new Map<string,SourceSlice>();
+ #drop(key:string){
+  clearTimeout(this.#slices.get(key)?.timer);
+  this.#slices.delete(key);
+ }
+ clear(){for(const key of this.#slices.keys())this.#drop(key);}
+ get(key:string,start:number,end:number){
+  const slice=this.#slices.get(key);
+  if(!slice||slice.end<=start||slice.start>=end)return;
+  const rows:SourceRow[]=JSON.parse(slice.data.toString());
+  return rows.slice(Math.max(0,start-slice.start),end-slice.start);
+ }
+ remember(key:string,rows:SourceRow[]){
+  this.#drop(key);
+  if(!rows.length||rows.length>96)return;
+  const data=Buffer.from(JSON.stringify(rows));
+  if(data.length>512*1024)return;
+  if(this.#slices.size>=8)this.#drop(this.#slices.keys().next().value!);
+  const timer=setTimeout(()=>this.#drop(key),10000);
+  timer.unref();
+  const start=rows[0]!.pos;
+  this.#slices.set(key,{start,end:start+rows.length,data,timer});
+ }
+}
+
+export const reuseRowsEnabled=()=>resumeRowsEnabled()&&process.env.FLOWDOC_PERSONAL_ROW_REUSE==='1';
+
+export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;header:any;tree:State;generation?:string|undefined},
+ start=0,count=48,reuse?:{cache:PreviewRows;principal:string}){
  const {header,total,tree}=locked;
  if(!tree||total<100||tree.token!==header.fingerprint||header.templateId!==id)return;
  if(!Number.isSafeInteger(start)||start<0||start>=total||!Number.isInteger(count)||count<1||count>512)return;
@@ -186,7 +220,14 @@ export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;
  if(fragment?.rootIds?.[0]!==key||fragment.nodes[key]?.rowIds?.length!==0)damaged();
  const definition={...projection,sections:[{...section,source:{...section.source,fragment}}]};
  if(digest('shape',canonical(definition)).toString('hex')!==tree.shape)damaged();
- const {rows}=await c.query('SELECT pos,body FROM trial_row_parts WHERE template=$1 AND pos>=$2 AND pos<$3 ORDER BY pos',[id,start,end]);
+ // Callers have locked and authorized this revision in the current transaction.
+ // Verify the combined range against the current tree even on a complete hit.
+ const identity=reuse&&tree.resumable&&locked.generation?digest('preview',JSON.stringify([
+  reuse.principal,id,header.revision,tree.token,locked.generation,total])).toString('hex'):undefined;
+ const cached=identity?reuse?.cache.get(identity,start,end):undefined;
+ const read=async(from:number,to:number):Promise<SourceRow[]>=>from>=to?[]:
+  (await c.query('SELECT pos,body FROM trial_row_parts WHERE template=$1 AND pos>=$2 AND pos<$3 ORDER BY pos',[id,from,to])).rows;
+ const rows=cached?[...await read(start,cached[0]!.pos),...cached,...await read(cached.at(-1)!.pos+1,end)]:await read(start,end);
  if(rows.length!==end-start)damaged();
  const layer=new Map<number,Pair>();
  for(const [i,{pos,body}] of rows.entries()){
@@ -201,6 +242,7 @@ export async function previewPrefix(c:PoolClient,id:string,locked:{total:number;
  }
  const {top}=await treePath(c,id,total,layer,false);
  if(root(total,tree.shape,projection,top.old)!==tree.token)damaged();
+ if(identity)reuse!.cache.remember(identity,rows);
  return definition;
 }
 

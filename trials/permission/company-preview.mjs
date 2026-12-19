@@ -85,6 +85,8 @@ function runRenderer(command,args,input,env){
   });
 }
 const previewReaders=new WeakMap();
+const previewSources=new WeakMap();
+export const previewSource=pool=>previewSources.get(pool);
 function browserFonts(snapshot){
   if(!snapshot||snapshot.legacy.length||!snapshot.bindings.length)return;
   return [...new Map(snapshot.bindings.map(({releaseId,weight,style,faceId,sha256})=>
@@ -185,7 +187,11 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
   // At most one entry per active personal saved preview. A hint conveys
   // only a page number, never layout data or permission to start a job.
   const views=new Map(),rows=new RowPreview();
-  app.addHook('onClose',async()=>rows.close());
+  previewSources.set(pool,rows.source);
+  app.addHook('onClose',async()=>{
+    if(previewSource(pool)===rows.source)previewSources.delete(pool);
+    rows.close();
+  });
   const viewportEnabled=()=>process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&process.env.FLOWDOC_PERSONAL_VIEWPORT==='1';
   const viewKey=(req,run)=>JSON.stringify([scope(req),run]);
   if(personalIdentity)app.post('/api/editor-phase1/drafts/:id/preview-view',{bodyLimit:512},async(req,reply)=>{

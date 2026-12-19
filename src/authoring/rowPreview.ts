@@ -4,7 +4,7 @@ import {transaction} from '../db/connection.js';
 import {readReferences,verifyReferences} from '../fonts/retention.js';
 import {resolveFontReadiness} from '../fonts/readiness.js';
 import {lockedTable} from '../templates/rowDraft.js';
-import {previewPrefix,resumeRowsEnabled} from '../templates/rowTree.js';
+import {previewPrefix,PreviewRows,resumeRowsEnabled,reuseRowsEnabled} from '../templates/rowTree.js';
 
 type Cursor={page:number;row:number;serial:number;rowY:number;from:number;lines:[number,boolean][][]};
 type WindowState={key:string;cuts:Map<number,Cursor>;pages:Map<number,unknown>;total?:number};
@@ -15,12 +15,13 @@ const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value))
 // One bounded most recent window per reader and document. No draft, access
 // grant or live renderer survives the response. Cursors never come from HTTP.
 export class RowPreview {
+ readonly source=new PreviewRows();
  #cache=new Map<string,{state:WindowState;timer:NodeJS.Timeout}>();
  #drop(owner:string){
   clearTimeout(this.#cache.get(owner)?.timer);
   this.#cache.delete(owner);
  }
- close(){for(const owner of this.#cache.keys())this.#drop(owner);}
+ close(){this.source.clear();for(const owner of this.#cache.keys())this.#drop(owner);}
  #remember(owner:string,state:WindowState){
   this.#drop(owner);
   while(state.cuts.size>64)state.cuts.delete(state.cuts.keys().next().value!);
@@ -67,7 +68,8 @@ export class RowPreview {
     if(end-begin>5)return;
     const start=state.cuts.get(begin),offset=start?.row??0;
     const count=Math.min(total-offset,512,(32*(end-begin+1)+8)*scale);
-    const definition=await previewPrefix(c,id,locked,offset,count);
+    const definition=await previewPrefix(c,id,locked,offset,count,
+     reuseRowsEnabled()?{cache:this.source,principal}:undefined);
     if(!definition)return;
     const draft={templateId:id,docKey:definition.docKey,revision,fingerprint,definition};
     return {state,job:{operation:'preview',draft,body:{trial},snapshot,

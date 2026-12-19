@@ -4,7 +4,7 @@ import {openingWindow} from './personal-draft-open.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {lockedTable,restoreRowSection,rowSource as source,splitRowsEnabled} from '../../dist/templates/rowDraft.js';
 import {prepareRowChecks,rowChecksEnabled} from '../../dist/templates/rowCheck.js';
-import {prepareRowTree,previewPrefix,rowTreeEnabled,resumeRowsEnabled} from '../../dist/templates/rowTree.js';
+import {prepareRowTree,previewPrefix,rowTreeEnabled,resumeRowsEnabled,reuseRowsEnabled} from '../../dist/templates/rowTree.js';
 
 // Install only in the isolated benchmark database. Split mode uses logged
 // rows, since they own the document content instead of a disposable copy.
@@ -150,18 +150,20 @@ export async function prepareRowTrial(pool,principal,id){
 export const rangeQuery=`SELECT pos,body FROM trial_row_parts
   WHERE template=$1 AND pos>=$2 AND pos<$3 ORDER BY pos`;
 
-export async function readPreviewPrefix(pool,principal,id,revision,token){
+export async function readPreviewPrefix(pool,principal,id,revision,token,pair=false){
   if(!rowTreeEnabled())return;
-  const {prefixFonts}=await import('./company-preview.mjs');
+  const {prefixFonts,previewSource}=await import('./company-preview.mjs');
   return transaction(pool,async c=>{
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const locked=await lockedTable(c,id,principal,revision,token);
-    const definition=await previewPrefix(c,id,locked);
+    const cache=reuseRowsEnabled()&&locked.tree?.resumable&&locked.generation?previewSource(pool):undefined;
+    const rows=cache&&pair?64:48;
+    const definition=await previewPrefix(c,id,locked,0,rows,cache?{cache,principal}:undefined);
     if(!definition)return;
     const fonts=await prefixFonts(c,id,definition,locked.tree);
     if(!fonts)return;
     const draft={templateId:id,revision,fingerprint:token,readOnly:true,definition};
-    return {...fonts,draft,start:0,rows:48,total:locked.total,...(resumeRowsEnabled()&&locked.tree.resumable?{resume:true}:{})};
+    return {...fonts,draft,start:0,rows,total:locked.total,...(resumeRowsEnabled()&&locked.tree.resumable?{resume:true}:{})};
   });
 }
 

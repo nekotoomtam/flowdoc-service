@@ -1,5 +1,5 @@
 import {it,expect,vi} from 'vitest';
-import {buildRowTree,readTreeRows,advanceTree,previewPrefix} from '../dist/templates/rowTree.js';
+import {buildRowTree,readTreeRows,advanceTree,previewPrefix,PreviewRows} from '../dist/templates/rowTree.js';
 import {applyTableText} from '../dist/authoring/service.js';
 
 function fixture(count){
@@ -95,4 +95,41 @@ it.each(['ok','swapped','changed'])('reads a bounded nonzero range against the o
   expect(page.sections[0].source.fragment.nodes.table.rowIds).toEqual(table.rowIds.slice(4960));
   expect(c.query.mock.calls[1][1]).toEqual(['id',4960,5000]);
  }else await expect(promise).rejects.toThrow();
+});
+
+it('shares only verified overlapping rows within one reader and generation',async()=>{
+ const {definition,locked,c,branches,state,rows}=fixture(500);
+ const {table,title}=definition.sections[0].source.fragment.nodes;
+ const cache=new PreviewRows(),ranges=[];
+ const query=c.query.getMockImplementation();
+ c.query.mockImplementation(async(sql,args)=>{
+  if(sql.startsWith('SELECT jsonb_set'))return {rows:[{fragment:{rootIds:['table','title'],nodes:{table:{...table,rowIds:[]},title}}}]};
+  if(!sql.startsWith('SELECT pos'))return query(sql,args);
+  ranges.push(args.slice(1));
+  return {rows:structuredClone(rows.slice(args[1],args[2]))};
+ });
+ const read=(start,count,principal='a',generation='1',revision=2)=>previewPrefix(c,'id',{
+  ...locked,generation,tree:{...state,resumable:true},header:{...locked.header,templateId:'id',revision}
+ },start,count,{cache,principal});
+ try{
+  const first=await read(0,64);
+  first.sections[0].source.fragment.nodes.n0.children[0].text='changed';
+  expect((await read(0,72)).sections[0].source.fragment.nodes.n0.children[0].text).toBe('ก่อน');
+  await read(58,40);
+  await read(54,48);
+  await read(54,48);
+  expect(ranges.splice(0)).toEqual([[0,64],[64,72],[72,98],[54,58],[98,102]]);
+  await read(54,48,'b');
+  await read(54,48,'a','2');
+  await read(54,48,'a','2',3);
+  expect(ranges.splice(0)).toEqual([[54,102],[54,102],[54,102]]);
+  await read(490,48);
+  await read(491,48);
+  expect(ranges.splice(0)).toEqual([[490,500]]);
+  cache.clear();
+  await read(0,64);
+  branches[0].hashes[0]^=1;
+  await expect(read(0,64)).rejects.toThrow();
+  expect(ranges).toEqual([[0,64]]);
+ }finally{cache.clear();}
 });
