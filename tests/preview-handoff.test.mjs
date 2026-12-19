@@ -273,3 +273,17 @@ it('routes live hints only to the matching personal draft, revision and renderer
   await move({sequence:2});
   expect(view).toHaveBeenCalledTimes(2);
 });
+
+it('pins a zero-based page window only on an approved and opted-in renderer',async()=>{
+  const session=await staged();
+  expect(session.view(1,0)).toBe(true);
+  expect(session.view(3,1)).toBe(true);
+  await session.layout(revision,fingerprint,trial,snapshot,undefined,true,true);
+  expect(JSON.parse(child.stdin.end.mock.calls[0][0])).toMatchObject({sliced:true,windowIndex:2});
+});
+it('ignores a page window request when layout slices are disabled',async()=>{
+  const session=await staged();
+  session.view(3,0);
+  await session.layout(revision,fingerprint,trial,snapshot,undefined,false,true);
+  expect(JSON.parse(child.stdin.end.mock.calls[0][0])).not.toHaveProperty('windowIndex');
+});

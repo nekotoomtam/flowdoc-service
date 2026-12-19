@@ -126,7 +126,7 @@ export class SavedPreview {
   });
  }
 
- async layout(revision:number,fingerprint:string,trial:unknown,snapshot:unknown,importLayout:unknown,sliced=false){
+ async layout(revision:number,fingerprint:string,trial:unknown,snapshot:unknown,importLayout:unknown,sliced=false,windowed=false){
   if(this.#closed||!this.#child||this.#approved||!this.#fingerprint||this.#fingerprint!==fingerprint)
    throw Error('Unverified preview');
   this.#approved=true;
@@ -134,7 +134,11 @@ export class SavedPreview {
   this.#timer=setTimeout(()=>this.close(),110000);
   // The template is already in the renderer. Only send the approved inputs.
   if(sliced)this.#schedule(this.#child);
-  this.#child.stdin!.end(JSON.stringify({revision,fingerprint,trial,snapshot,importLayout,...(sliced?{sliced:true}:{})}));
+  // Pin the target only after revision and font checks. No page cache or
+  // suspended renderer survives the response.
+  const page=sliced&&windowed?this.#view?.page:undefined;
+  this.#child.stdin!.end(JSON.stringify({revision,fingerprint,trial,snapshot,importLayout,
+   ...(sliced?{sliced:true}:{}),...(page?{windowIndex:page-1}:{})}));
   const bytes=await this.#output.promise;
   return JSON.parse(bytes.toString('utf8'));
  }

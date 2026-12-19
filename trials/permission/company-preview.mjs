@@ -325,7 +325,8 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         }
         const output=session
           ?await session.layout(draft.revision,fingerprint,body.trial,snapshot,importLayout,
-            company===undefined&&!importLayout&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1')
+            company===undefined&&!importLayout&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1',
+            viewportEnabled()&&process.env.FLOWDOC_PERSONAL_PAGE_WINDOW==='1'&&body.view?.window===true)
           :await render({operation,draft,body,snapshot,importLayout});
         reply.header('Cache-Control','no-store');
         if(output.status!==200)return reply.code(output.status).send(output.body);

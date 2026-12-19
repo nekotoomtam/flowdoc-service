@@ -31,7 +31,7 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot,importLayout},validated,sliced=false){
+async function render({draft,body,operation,snapshot,importLayout},validated,sliced=false,windowIndex){
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
     const projectPdfBorders=importLayout?((pages,sections)=>{
@@ -68,6 +68,16 @@ async function render({draft,body,operation,snapshot,importLayout},validated,sli
     markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
     const {assets,dimensions}=await trialImages(trial.images,resolved);
     const start=performance.now();
+    if(schedule&&Number.isInteger(windowIndex)&&!importLayout&&!trial.focus&&!trial.images.length&&
+       !trial.numberBlanks?.length&&definition.sections.length===1&&
+       !Object.values(definition.sections[0].inputSchema.fields).some(field=>field.formula)&&
+       typeof core.layoutPreviewWindow==='function'){
+      const window=await core.layoutPreviewWindow(resolved,resources,windowIndex,AbortSignal.timeout(105000));
+      if(window){
+        engineMs+=performance.now()-start;
+        return {result:{ok:true,value:window.draw},window,prepared,resolved,assets};
+      }
+    }
     const result=schedule
       ?await core.layoutPreviewInSlices(resolved,resources,dimensions,schedule,AbortSignal.timeout(105000))
       :await layoutPreview(resolved,resources,dimensions);
@@ -86,6 +96,23 @@ async function render({draft,body,operation,snapshot,importLayout},validated,sli
   if(projected)draw.pages=projected.pages;
   const paths=await glyphPaths(draw,resources),bindings=trialBindings(definition,resolved,sample,draw);
   const projection={draw,bindings,paths,fonts:Object.keys(paths)};
+  if(laidOut.window){
+    const {index,first,more}=laidOut.window;
+    const definitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
+    const project=i=>{
+      const page=projectOriginalPage(projection,i);
+      page.sectionDefinitionId=definitions.get(page.sectionId);
+      return page;
+    };
+    const priorityPages=[];
+    for(let i=first;i<draw.pages.length;i++)if(i!==index)priorityPages.push([i,project(i)]);
+    const vendor=JSON.parse(await readFile(new URL('./vendor.json',import.meta.url),'utf8'));
+    // knownPages is a lower bound until the natural end. Never issue an
+    // export proof, full-book hash or reusable Preview ID for a window.
+    return {status:200,body:{renderPath:'service-window',paged:true,more,knownPages:draw.pages.length,
+      pageIndex:index,pages:[project(index)],priorityPages,revision:draft.revision,fingerprint:draft.fingerprint,
+      engineVersion:vendor.version,blankMarkersOmitted,engineMs,renderMs:performance.now()-started}};
+  }
   const pages=draw.pages.map((_,index)=>projectOriginalPage(projection,index));
   const layoutHash=hashPages(pages);
   const sectionDefinitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
@@ -135,12 +162,12 @@ async function savedPreview(){
   // The API checks the current revision, reference set and font snapshot
   // before writing to stdin. Keep only Core's validated copy while waiting.
   const template=await checkSavedDraft();
-  const {revision,fingerprint,trial,snapshot,importLayout,sliced}=await readInput();
+  const {revision,fingerprint,trial,snapshot,importLayout,sliced,windowIndex}=await readInput();
   if(fingerprint!==template.fingerprint||snapshot?.definitionFingerprint!==fingerprint)
     throw Error('Preview fingerprint changed');
   const {definition}=template;
   const draft={definition,docKey:definition.docKey,templateId:definition.templateId,revision,fingerprint};
-  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template,sliced===true);
+  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template,sliced===true,windowIndex);
 }
 let result;
 try{
