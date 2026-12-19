@@ -1,3 +1,4 @@
+import {cachePreviewAsset} from './preview-static-cache.mjs';
 import {personalLayoutCapabilities} from './personal-body-columns.mjs';
 import {readPersonalDraft} from './personal-draft-open.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
@@ -82,7 +83,11 @@ export async function registerLibrary(app,pool,options={}){
     app.get('/'+folder+'/:file',async(req,reply)=>{
       const file=req.params.file,ext=file.split('.').pop();
       if(!/^[A-Za-z0-9._-]+$/.test(file)||!Object.hasOwn(types,ext))return reply.code(404).send();
-      try{return reply.type(types[ext]).send(await readFile(join(dist,folder,file)));}catch{return reply.code(404).send();}
+      try{
+        const bytes=await readFile(join(dist,folder,file));
+        if(folder==='assets')cachePreviewAsset(req,reply,bytes);
+        return reply.type(types[ext]).send(bytes);
+      }catch{return reply.code(404).send();}
     });
   }
   const workerAssets=new Map([
@@ -92,7 +97,11 @@ export async function registerLibrary(app,pool,options={}){
   app.get('/worker-engine/:file',async(req,reply)=>{
     const type=workerAssets.get(req.params.file);
     if(!type)return reply.code(404).send();
-    try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
+    try{
+      const bytes=await readFile(join(dist,'worker-engine',req.params.file));
+      cachePreviewAsset(req,reply,bytes);
+      return reply.type(type).send(bytes);
+    }
     catch{return reply.code(404).send();}
   });
   for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf','flowdoc-sample.png']){
