@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {access,readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
 import {rendererIdentity} from '../../dist/fonts/snapshot.js';
@@ -82,6 +82,48 @@ function runRenderer(command,args,input,env){
     });
     child.stdin.on('error',no);
     child.stdin.end(JSON.stringify(input));
+  });
+}
+// Only the verified Linux worker handles row windows. Its glyph helper
+// inherits this per-request process group. Keep the slot until stdio closes.
+function renderWindow(input,signal){
+  signal.throwIfAborted();
+  const payload=JSON.stringify(input);
+  return new Promise((yes,no)=>{
+    const child=spawn(process.execPath,[bundledWorker],{
+      env:rendererEnv(),detached:true,stdio:['pipe','pipe','ignore'],
+    });
+    let failure,size=0;
+    const chunks=[];
+    function stop(error){
+      if(failure)return;
+      failure=error;
+      chunks.length=0;
+      if(child.pid>1&&child.exitCode===null&&child.signalCode===null){
+        try{process.kill(-child.pid,'SIGKILL');}
+        catch(e){if(e.code!=='ESRCH')child.kill('SIGKILL');}
+      }
+    }
+    const abort=()=>stop(signal.reason);
+    const timer=setTimeout(()=>stop(Error('Window renderer timed out')),110000);
+    signal.addEventListener('abort',abort,{once:true});
+    child.on('error',stop);
+    child.stdin.on('error',stop);
+    child.stdout.on('error',stop);
+    child.stdout.on('data',chunk=>{
+      if(failure)return;
+      size+=chunk.length;
+      if(size>48*1024*1024)return stop(Error('Window renderer output too large'));
+      chunks.push(chunk);
+    });
+    child.once('close',code=>{
+      clearTimeout(timer);
+      signal.removeEventListener('abort',abort);
+      if(failure)return no(failure);
+      if(code!==0)return no(Error('Window renderer failed'));
+      try{yes(JSON.parse(Buffer.concat(chunks,size).toString('utf8')));}catch(e){no(e);}
+    });
+    child.stdin.end(payload);
   });
 }
 const previewReaders=new WeakMap();
@@ -229,8 +271,9 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
       if(active>=2)return reply.code(429).send({error:'lab_busy'});
       active++;
       session??=new SavedPreview(rendererEnv());
-      let key;
+      let key,windowJob;
       const close=()=>{
+        windowJob?.abort();
         if(key&&views.get(key)?.session===session)views.delete(key);
         session.close();
       };
@@ -251,12 +294,15 @@ export function registerCompanyPreview(app,pool,clearSample,personalIdentity){
         if(key&&hint.window===true&&typeof fingerprint==='string'&&fingerprint.startsWith('rows-v1:')){
           reply.header('Cache-Control','no-store');
           if(!uuid.test(req.params.id)||!session.requestedPage||req.body.trialPatch)return reply.code(412).send();
+          windowJob=new AbortController();
           try{
             const result=await rows.window(pool,{principal:personal.principal,id:req.params.id,revision,
-              fingerprint,trial,page:session.requestedPage},render,()=>session.cancelled);
+              fingerprint,trial,page:session.requestedPage},job=>renderWindow(job,windowJob.signal),()=>session.cancelled);
+            if(windowJob.signal.aborted)return reply.hijack();
             if(!result)return reply.code(412).send({error:'full_read_required'});
             return {...result,engineVersion:rendererIdentity.version};
           }catch(error){
+            if(windowJob.signal.aborted)return reply.hijack();
             if(error.code==='STALE_CURRENT')return reply.code(409).send({error:'STALE_CURRENT'});
             return reply.code(503).send({error:'renderer_unavailable'});
           }

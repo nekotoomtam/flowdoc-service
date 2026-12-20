@@ -2,10 +2,11 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {EventEmitter} from 'node:events';
 import {resolve} from 'node:path';
 import Fastify from 'fastify';
+import {RowPreview} from '../dist/authoring/rowPreview.js';
 import {SavedPreview} from '../dist/authoring/savedPreview.js';
 
-const mock=vi.hoisted(()=>({fork:vi.fn(),get:vi.fn(),fonts:vi.fn(),identity:vi.fn()}));
-vi.mock('node:child_process',async load=>({...await load(),fork:mock.fork}));
+const mock=vi.hoisted(()=>({spawn:vi.fn(),fork:vi.fn(),get:vi.fn(),fonts:vi.fn(),identity:vi.fn()}));
+vi.mock('node:child_process',async load=>({...await load(),spawn:mock.spawn,fork:mock.fork}));
 vi.mock('node:fs/promises',async load=>({...await load(),access:async()=>{},readFile:async()=>'{"sha256":"pin"}'}));
 vi.mock('../dist/authoring/service.js',()=>({createAuthoring:()=>({savedPreview:mock.get})}));
 vi.mock('../dist/fonts/snapshot.js',()=>({rendererIdentity:{version:'test',sha256:'pin'}}));
@@ -286,4 +287,73 @@ it('ignores a page window request when layout slices are disabled',async()=>{
   session.view(3,0);
   await session.layout(revision,fingerprint,trial,snapshot,undefined,false,true);
   expect(JSON.parse(child.stdin.end.mock.calls[0][0])).not.toHaveProperty('windowIndex');
+});
+
+function windowRequests(){
+  vi.stubEnv('FLOWDOC_PERSONAL_LAYOUT_SLICES','1');
+  vi.stubEnv('FLOWDOC_PERSONAL_VIEWPORT','1');
+  const kill=vi.fn();
+  vi.stubGlobal('process',Object.create(process,{kill:{value:kill}}));
+  const jobs=[];
+  mock.spawn.mockImplementation(()=>{
+    const job=renderer();
+    job.stdin.end.mockImplementation(()=>{});
+    job.pid=4100+jobs.length;
+    jobs.push(job);
+    return job;
+  });
+  const render=vi.spyOn(RowPreview.prototype,'window').mockImplementation((_pool,_owner,run)=>run({segment:{}}));
+  let handler;
+  registerCompanyPreview({addHook(){},delete(){},get(){},post(url,_options,fn){
+    if(url==='/api/editor-phase1/drafts/:id/preview')handler=fn;
+  }},{},undefined,mock.identity);
+  function start(run){
+    const reply={raw:new EventEmitter(),header:vi.fn(),hijack:vi.fn(),code:vi.fn().mockReturnThis(),send:vi.fn()};
+    const done=handler({params:{id},body:{trial,expectedRevision:revision,fingerprint:'rows-v1:'+fingerprint,
+      view:{run,page:1,window:true}}},reply);
+    return {reply,done};
+  }
+  return {start,jobs,kill,render};
+}
+it('stops only the disconnected window group and keeps its slot until close',async()=>{
+  const {start,jobs,kill,render}=windowRequests();
+  try{
+    const a=start(id),b=start('a'+id.slice(1));
+    await vi.waitFor(()=>expect(jobs).toHaveLength(2));
+    expect(mock.spawn).toHaveBeenCalledWith(process.execPath,[worker],expect.objectContaining({detached:true}));
+    a.reply.raw.emit('close');
+    jobs[0].stdin.emit('error',Error('EPIPE'));
+    expect(kill).toHaveBeenCalledExactlyOnceWith(-jobs[0].pid,'SIGKILL');
+    const busy=start('b'+id.slice(1));
+    await busy.done;
+    expect(busy.reply.code).toHaveBeenCalledWith(429);
+    jobs[0].emit('close',null,'SIGKILL');
+    await a.done;
+    expect(a.reply.hijack).toHaveBeenCalledOnce();
+    expect(a.reply.send).not.toHaveBeenCalled();
+    const again=start(id);
+    await vi.waitFor(()=>expect(jobs).toHaveLength(3));
+    jobs[1].stdout.emit('data',Buffer.from('{"pages":[1]}'));
+    jobs[1].emit('close',0);
+    expect(await b.done).toMatchObject({pages:[1]});
+    expect(b.reply.raw.listenerCount('close')).toBe(0);
+    jobs[2].emit('close',1);
+    await again.done;
+    expect(again.reply.code).toHaveBeenCalledWith(503);
+    expect(kill).toHaveBeenCalledOnce();
+  }finally{render.mockRestore();}
+});
+it('does not launch a window after disconnect during the row read',async()=>{
+  const {start,render}=windowRequests();
+  try{
+    const gate=Promise.withResolvers();
+    render.mockImplementationOnce(async(_pool,_owner,run)=>{await gate.promise;return run({});});
+    const a=start(id);
+    await vi.waitFor(()=>expect(render).toHaveBeenCalledOnce());
+    a.reply.raw.emit('close');
+    gate.resolve();
+    await a.done;
+    expect(mock.spawn).not.toHaveBeenCalled();
+    expect(a.reply.hijack).toHaveBeenCalledOnce();
+  }finally{render.mockRestore();}
 });
