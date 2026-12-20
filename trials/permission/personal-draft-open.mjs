@@ -85,7 +85,7 @@ export async function readPersonalDraft(service,id,headers,trial){
     if(!args||Number(args[2])>64||(!args[3]&&args[1]!=='0'))return stale;
     const {readRowTrial}=await import('./personal-row-trial.mjs');
     const slice=await readRowTrial(trial.pool,trial.principal,id,Number(args[1]),Number(args[2]),
-      Number(args[3]),args[4]);
+      Number(args[3]),args[4],!args[3]&&headers['x-flowdoc-shared-text']==='1');
     if(slice){
       const response={ok:true,slice,...(slice.draft.fingerprint.startsWith('rows-v1:')?{previewRowsEnabled:true}:{})};
       if(response.previewRowsEnabled&&process.env.FLOWDOC_PERSONAL_LAYOUT_SLICES==='1'&&process.env.FLOWDOC_PERSONAL_VIEWPORT==='1')

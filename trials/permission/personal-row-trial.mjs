@@ -167,13 +167,14 @@ export async function readPreviewPrefix(pool,principal,id,revision,token,pair=fa
   });
 }
 
-export async function readRowTrial(pool,principal,id,start,count,revision,fingerprint){
+export async function readRowTrial(pool,principal,id,start,count,revision,fingerprint,sharedText=false){
   if(!Number.isSafeInteger(start)||start<0||start>2147483583||!Number.isInteger(count)||count<1||count>64)return;
   return transaction(pool,async c=>{
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const current=(await c.query(source,[id,principal])).rows[0];
     if(!current||((start||revision)&&!matches(current,{revision,fingerprint})))return;
-    const record=(await c.query('SELECT header,total FROM trial_row_heads WHERE template=$1 AND stamp=$2',
+    const withFonts=sharedText&&!start&&!revision&&rowTreeEnabled()&&resumeRowsEnabled()&&reuseRowsEnabled();
+    const record=(await c.query(`SELECT header,total${withFonts?',tree':''} FROM trial_row_heads WHERE template=$1 AND stamp=$2`,
       [id,JSON.stringify(current.stamp)])).rows[0];
     if(!record||!matches(current,record.header)||start>=record.total)return;
     const draft=record.header,fragment=draft.definition.sections[0].source.fragment;
@@ -186,6 +187,18 @@ export async function readRowTrial(pool,principal,id,start,count,revision,finger
       table.rowIds.push(body.key);
       for(const node of body.parts)fragment.nodes[node.id]=node;
     }
-    return {draft,total:record.total,rows:rows.length,start};
+    const slice={draft,total:record.total,rows:rows.length,start};
+    // Use the same immutable references as Preview, in the authorized
+    // snapshot. Never infer asset identity from a display family name.
+    if(withFonts&&record.tree?.resumable&&record.tree.token===draft.fingerprint){
+      try{
+        const {prefixFonts}=await import('./company-preview.mjs');
+        const fonts=await prefixFonts(c,id,draft.definition,record.tree);
+        if(fonts?.workerFonts.length===1)slice.textBinding=fonts;
+      }catch{
+        // An unavailable font must not block opening a plain row slice.
+      }
+    }
+    return slice;
   });
 }
