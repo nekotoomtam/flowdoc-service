@@ -1,30 +1,137 @@
 import {readReferences,writeReferences,verifyReferences,type ReferenceSet} from '../fonts/retention.js';
 import {isDeepStrictEqual} from 'node:util';
-import type {PoolClient} from 'pg';
+import {types,type PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
 import {validateTemplate} from '@flowdoc/core';
 import {assemble,decompose,checkRecord,schemaScope} from './assembly.js';
-import type {CurrentRecord,Json} from './assembly.js';
+import type {CurrentRecord,Json,PreviewRecord} from './assembly.js';
 import {OperationError} from '../errors.js';
+import {restoreRowSection,splitRowsEnabled} from './rowDraft.js';
+import {resolveTree,rowTreeEnabled} from './rowTree.js';
+import type {SavedPreview} from '../authoring/savedPreview.js';
+export type DraftStamp={digest?:string;rowFingerprint?:string;boundFingerprint?:string;checkedHere?:boolean;renderer?:SavedPreview};
 export async function freshRecord(c:PoolClient,t:any):Promise<CurrentRecord>{
  let count=1;const probe=decompose(t,()=>String(count++));
  const ids=(await c.query<{id:string}>('SELECT uuidv7() AS id FROM generate_series(1,$1)',[(probe.sections?.length??0)+probe.formats.length+probe.schemas.length+probe.variables.length])).rows;let i=0;
  return decompose(t,()=>ids[i++]!.id);
 }
-export async function readRecord(c:PoolClient,id:string,version=false):Promise<CurrentRecord>{
- const head=await c.query(version?'SELECT ts_payload AS payload,0 AS revision FROM template_snapshots WHERE ts_version_id=$1':'SELECT tc_payload AS payload,tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id]);
+export async function readRecord(c:PoolClient,id:string,version=false,stamp?:DraftStamp):Promise<CurrentRecord>{
+ const record=await readRows(c,id,version,stamp,false);
+ checkRecord(record);
+ return record;
+}
+
+// This record must go straight to the bundled renderer for assembly and
+// validation. It is neither a validated template nor an Editor read receipt.
+export function readPreviewRecord(c:PoolClient,id:string):Promise<PreviewRecord>{
+ return readRows(c,id,false,undefined,true);
+}
+
+// A wrapper distinguishes text captured from the JSONB decoder from a
+// payload which happens to be a string. Never return these to object readers.
+class EncodedSection {
+ constructor(readonly bytes:Buffer){}
+}
+
+// Only a verified Editor response can consume a section as wire text.
+// A miss must decode the same rows, without querying a second snapshot.
+export async function readEditorResponse(c:PoolClient,id:string,stamp:{digest?:string},matches:(digest:string)=>boolean){
+ const record:CurrentRecord=await readRows(c,id,false,stamp,false,true);
+ const sections=record.sections!;
+ const bodies=sections.map(s=>s.payload);
+ if(stamp.digest&&matches(stamp.digest)&&
+    !record.schemas.some(s=>s.scope==='header'||s.scope==='footer')&&
+    bodies.every((p):p is EncodedSection=>p instanceof EncodedSection&&p.bytes[0]===0x7b&&p.bytes.at(-1)===0x7d)){
+  // SQL and assembly both order by position. Rebuild keys, labels and
+  // schemas normally. Band schemas require the full nested objects.
+  for(const s of sections)s.payload={};
+  checkRecord(record);
+  return {record,sectionJson:bodies.map(p=>p.bytes)};
+ }
+ for(const s of sections)if(s.payload instanceof EncodedSection)s.payload=JSON.parse(s.payload.bytes.toString('utf8'));
+ checkRecord(record);
+ return {record,sectionJson:undefined};
+}
+
+// Only Editor reads request a digest. Capture JSONB text during the regular
+// query instead of serializing a second graph. Bind payloads to the ordered
+// scalar columns and row groups, including schemas that have no JSONB column.
+async function readRows(c:PoolClient,id:string,version:boolean,stamp:DraftStamp|undefined,preview:boolean,deferSections=false){
+ let hash=stamp&&!version?createHash('sha256'):undefined;
+ if(stamp)delete stamp.digest;
+ async function query(text:string,values:string[],defer=false){
+  if(!hash)return c.query(text,values);
+  let captured=0;
+  const result=await c.query({text,values,types:{
+   getTypeParser(oid,format){
+    const parse=c.getTypeParser(oid,format);
+    if(oid!==types.builtins.JSONB||format!=='text')return parse;
+    return (raw:string)=>{
+     // NUL cannot occur literally in JSON text. Keep field boundaries unambiguous.
+     // Encode once for the digest and the response. The bytes belong only
+     // to this request, never to the receipt kept across reads.
+     const section=defer?new EncodedSection(Buffer.from(raw,'utf8')):undefined;
+     hash?.update('j').update(section?.bytes??raw).update('\0');
+     captured++;
+     return section??parse(raw);
+    };
+   }
+  }});
+  hash.update('m');
+  let expected=0;
+  for(const row of result.rows){
+   const {payload,...columns}=row;
+   if(Object.hasOwn(row,'payload'))expected++;
+   hash.update(JSON.stringify(columns)).update('\0');
+  }
+  hash.update('end\0');
+  if(captured!==expected)hash=undefined; // Missing raw values force a full validation.
+  return result;
+ }
+ const head=await query(version?'SELECT ts_payload AS payload,0 AS revision FROM template_snapshots WHERE ts_version_id=$1':'SELECT tc_payload AS payload,tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[id]);
  if(!head.rows.length)throw new OperationError('TEMPLATE_NOT_FOUND','template','Current or snapshot not found');
- const formats=(await c.query(version?'SELECT fmv_id AS id,fmv_section_version_id AS "sectionId",fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_owner_area_variable_version_id AS "ownerAreaVariableId",fmv_source_definition_id AS "sourceDefinitionId" FROM format_versions WHERE fmv_template_version_id=$1 ORDER BY fmv_position,fmv_id':'SELECT fm_id AS id,fm_section_id AS "sectionId",fm_key AS key,fm_position AS position,fm_payload AS payload,fm_owner_area_variable_id AS "ownerAreaVariableId",fm_source_definition_id AS "sourceDefinitionId" FROM formats WHERE fm_template_id=$1 ORDER BY fm_position,fm_id',[id])).rows;
- const schemas=(await c.query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
- const variables=(await c.query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
- const sections=(await c.query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':'SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,sec_payload AS payload FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id',[id])).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
- const record:CurrentRecord={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
- checkRecord(record);return record;
+ const formats=(await query(version?'SELECT fmv_id AS id,fmv_section_version_id AS "sectionId",fmv_key AS key,fmv_position AS position,fmv_payload AS payload,fmv_owner_area_variable_version_id AS "ownerAreaVariableId",fmv_source_definition_id AS "sourceDefinitionId" FROM format_versions WHERE fmv_template_version_id=$1 ORDER BY fmv_position,fmv_id':'SELECT fm_id AS id,fm_section_id AS "sectionId",fm_key AS key,fm_position AS position,fm_payload AS payload,fm_owner_area_variable_id AS "ownerAreaVariableId",fm_source_definition_id AS "sourceDefinitionId" FROM formats WHERE fm_template_id=$1 ORDER BY fm_position,fm_id',[id])).rows;
+ const schemas=(await query(version?'SELECT vsv_id AS id,vsv_section_version_id AS "sectionId",vsv_scope AS scope,vsv_format_version_id AS "formatId" FROM variable_schema_versions WHERE vsv_template_version_id=$1 ORDER BY vsv_id':'SELECT vs_id AS id,vs_section_id AS "sectionId",vs_scope AS scope,vs_format_id AS "formatId" FROM variable_schemas WHERE vs_template_id=$1 ORDER BY vs_id',[id])).rows;
+ const variables=(await query(version?'SELECT v.vv_id AS id,v.vv_schema_version_id AS "schemaId",v.vv_parent_version_id AS "parentId",v.vv_key AS key,v.vv_type_id AS "typeId",v.vv_position AS position,v.vv_payload AS payload FROM variable_versions v JOIN variable_schema_versions s ON s.vsv_id=v.vv_schema_version_id WHERE s.vsv_template_version_id=$1 ORDER BY v.vv_position,v.vv_id':'SELECT v.var_id AS id,v.var_schema_id AS "schemaId",v.var_parent_id AS "parentId",v.var_key AS key,v.var_type_id AS "typeId",v.var_position AS position,v.var_payload AS payload FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1 ORDER BY v.var_position,v.var_id',[id])).rows;
+ const split=!version&&splitRowsEnabled()?(await c.query(
+  rowTreeEnabled()?"SELECT section_id,total,tree,header->>'fingerprint' AS token,stamp FROM trial_row_heads WHERE template=$1 AND ready FOR UPDATE":
+  'SELECT section_id,total FROM trial_row_heads WHERE template=$1 AND ready FOR SHARE',[id])).rows[0]:undefined;
+ // A digest of a skeleton alone must never authorize a deferred response.
+ if(split)hash=undefined;
+ if(split?.tree&&stamp?.renderer&&!await readReferences(c,id,head.rows[0].revision)){
+  // Only the explicit Editor to Preview transition gets a head start. The
+  // row count is a memory sizing hint, never an identity or validation.
+  stamp.renderer.warm(split.total>=1000);
+ }
+ const body=preview?'sec_payload::text AS "payloadText"':'sec_payload AS payload';
+ const sections=(await query(version?'SELECT sv_id AS id,sv_source_definition_id AS "sourceDefinitionId",sv_key AS key,sv_label AS label,sv_position AS position,sv_payload AS payload FROM section_versions WHERE sv_template_version_id=$1 ORDER BY sv_position,sv_id':`SELECT sec_id AS id,sec_source_definition_id AS "sourceDefinitionId",sec_key AS key,sec_label AS label,sec_position AS position,${body} FROM sections WHERE sec_template_id=$1 ORDER BY sec_position,sec_id`,[id],deferSections)).rows.map(({label,...s}:any)=>({...s,...(label===null?{}:{label})}));
+ if(split){
+  const section=sections.find(s=>s.id===split.section_id);
+  if(!section)throw new OperationError('STORAGE_FAILED','draft','Missing table section');
+  const payload=preview?JSON.parse(section.payloadText):section.payload;
+  await restoreRowSection(c,id,payload,split.total);
+  if(preview){
+   section.payloadText=JSON.stringify(payload);
+   if(split.tree)section.payload=payload;
+  }
+ }
+ const record={sections,templateId:head.rows[0].payload.templateId,revision:head.rows[0].revision,payload:head.rows[0].payload,formats,schemas,variables};
+ if(split?.tree){
+  if(split.tree.token!==split.token||!Array.isArray(split.stamp))
+   throw new OperationError('STORAGE_FAILED','draft','Invalidated row fingerprint');
+  const canonical=await resolveTree(c,record,split.tree,stamp?.renderer);
+  if(preview)delete sections[0].payload;
+  if(stamp){stamp.rowFingerprint=split.tree.token;stamp.boundFingerprint=canonical.fingerprint;stamp.checkedHere=canonical.checked;}
+ }
+ if(stamp&&hash)stamp.digest=hash.digest('hex');
+ return record;
 }
 export async function writeCurrent(c:PoolClient,r:CurrentRecord,inherited:ReferenceSet|null=null,additionalInherited:ReferenceSet[]=[]):Promise<void>{
  checkRecord(r);
  const prior=(await c.query('SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[r.templateId])).rows[0];
+ const oldRecord=prior?await readRecord(c,r.templateId):undefined;
  const previous=prior?await readReferences(c,r.templateId,prior.revision):inherited;
- if(prior){const old=validateTemplate(assemble(await readRecord(c,r.templateId),1));if(!old.ok)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');verifyReferences(old.value.definition,old.value.fingerprint,previous);}
+ if(oldRecord){const old=validateTemplate(assemble(oldRecord,1));if(!old.ok)throw new OperationError('STORAGE_FAILED','draft','Stored draft failed validation');verifyReferences(old.value.definition,old.value.fingerprint,previous);}
  // Retain original creation times when replacing an ID-bearing current graph.
  const times=new Map<string,Date>();for(const row of (await c.query('SELECT sec_id AS id,sec_created_at AS created_at FROM sections WHERE sec_template_id=$1 UNION ALL SELECT fm_id AS id,fm_created_at AS created_at FROM formats WHERE fm_template_id=$1 UNION ALL SELECT vs_id AS id,vs_created_at AS created_at FROM variable_schemas WHERE vs_template_id=$1 UNION ALL SELECT v.var_id AS id,v.var_created_at AS created_at FROM variables v JOIN variable_schemas s ON s.vs_id=v.var_schema_id WHERE s.vs_template_id=$1',[r.templateId])).rows)times.set(row.id,row.created_at);
  await c.query('INSERT INTO template_current(tc_template_id,tc_payload) VALUES($1,$2) ON CONFLICT(tc_template_id) DO UPDATE SET tc_payload=$2,tc_revision=template_current.tc_revision+1,tc_updated_at=now()',[r.templateId,JSON.stringify(r.payload)]);

@@ -1,7 +1,7 @@
 # FlowDoc Service
 
-This Service `0.6.2` development checkout pins Core `0.6.1` source `77de5af`
-for date fields. Build the Preview image with the Frontend Browser Worker
+This Service `0.6.2` development checkout pins Core `0.6.1` source `56859e0`
+for date fields, body columns and incremental table layout. Build the Preview image with the Frontend Browser Worker
 generated from the same Core source.
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check `vendor/manifest.json` at that archived ref when rebuilding an existing installation.
@@ -429,7 +429,7 @@ ordinary operations; admins disabling triggers are outside this guarantee.
 ## Package boundary
 
 This model20 development checkout installs Core `0.6.1` from
-`vendor/flowdoc-core-0.6.1-77de5af.tgz`. Its SHA-256 is in `vendor/manifest.json`.
+`vendor/flowdoc-core-0.6.1-56859e0.tgz`. Its SHA-256 is in `vendor/manifest.json`.
 The old SDK is retained in offline evidence/Git, not as an active runtime archive.
 Exact SHA256 and Core source commit are recorded in `vendor/manifest.json` and
 the lockfile; earlier candidate archives remain immutable. Service0.5.0 uses

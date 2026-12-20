@@ -1,5 +1,16 @@
 import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+
+// Same JSON array bytes as the original layout hash, one plain page at a time.
+export function hashPages(pages){
+  const hash=createHash('sha256').update('[');
+  for(let i=0;i<pages.length;i++){
+    if(i)hash.update(',');
+    hash.update(JSON.stringify(pages[i])??'null');
+  }
+  return hash.update(']').digest('hex');
+}
 
 // A worker handles one render, so only request outlines used by that document.
 export function glyphPaths(draw,resources){
@@ -20,4 +31,3 @@ export function glyphPaths(draw,resources){
     proc.stdin.end(JSON.stringify(faces));
   });
 }
-export {projectTrialPage as projectOriginalPage} from './trial-preview-projection.mjs';

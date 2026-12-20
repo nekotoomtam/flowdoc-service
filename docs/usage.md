@@ -1,6 +1,6 @@
 # คู่มือใช้งาน FlowDoc Service 0.6.2
 
-สาขาพัฒนาของ Service `0.6.2` ใช้ Core `0.6.1` จาก `77de5af` สำหรับช่องวันที่
+สาขาพัฒนาของ Service `0.6.2` ใช้ Core `0.6.1` จาก `56859e0` สำหรับช่องวันที่ คอลัมน์ในเนื้อหา และการจัดหน้าตารางเป็นช่วง
 ให้ build กับ Frontend ที่สร้าง Browser Worker จาก Core commit เดียวกัน
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check `vendor/manifest.json` at that archived ref when rebuilding an existing installation.
@@ -14,7 +14,7 @@ Project Control governs those claims.
 
 ## ชุดส่งมอบ Service 0.6.2
 
-ชุดพัฒนานี้ใช้ Core `77de5af` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
+ชุดพัฒนานี้ใช้ Core `56859e0` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
 ก่อนเปลี่ยนอิมเมจ ให้หยุดรับงานใหม่และให้อิมเมจเดิมทำงานในคิวให้จบ รวมถึงงานตรวจฟอนต์ที่ยังค้าง
 งานเดิมเก็บ checksum ของ Core ตอนรับงานไว้ แม้เลขรุ่น Core ตรงกัน การสลับไปใช้ไฟล์คนละชุดอาจทำให้งานเดิมจบด้วย `RENDERER_PIN_MISMATCH`
 สำรองฐานข้อมูล ไฟล์ และการตั้งค่าไว้ด้วยกัน เมื่อติดตั้งให้ตรวจ checksum กับอิมเมจที่ใช้จริงแล้วลอง Preview และออก PDF จากโครงเดียวกัน
@@ -1222,7 +1222,7 @@ Control ไม่ใช่คำสั่งติดตั้ง release. ใ�
 DOCX มี pageCount:null และต้องอัปเดตฟิลด์/สารบัญใน Word; ห้ามอนุมานว่าตรวจ Word แล้ว
 จากการสร้างไฟล์สำเร็จ. ตัวเขียนเก็บข้อมูลระหว่างสร้างและจำกัดไฟล์32MiB.
 บางความสัมพันธ์ข้อความ/ภาพที่เกินกรอบยังเป็นข้อจำกัดชัดเจน. Candidate ที่ตรึง
-`flowdoc-core-0.6.1-77de5af.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
+`flowdoc-core-0.6.1-56859e0.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
 ใช้ไม่ได้แล้ว: บันทึก diagnostics ก่อนส่งตำแหน่งภาพให้ Core ผ่านสัญญา
 `docx-image-omissions/1` แล้วสร้าง DOCX ที่ส่งสำเร็จแต่ completeness เป็น partial.
 คงกรอบภาพเดิม ข้อความและภาพตำแหน่งอื่น ไม่มีภาพสมมติหรือ PDF fallback.
