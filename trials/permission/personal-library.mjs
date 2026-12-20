@@ -1,4 +1,4 @@
-import {cachePreviewAsset} from './preview-static-cache.mjs';
+import {cachePreviewAsset,previewEngineType} from './preview-static-cache.mjs';
 import {personalLayoutCapabilities} from './personal-body-columns.mjs';
 import {readPersonalDraft} from './personal-draft-open.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
@@ -90,12 +90,8 @@ export async function registerLibrary(app,pool,options={}){
       }catch{return reply.code(404).send();}
     });
   }
-  const workerAssets=new Map([
-    ['THIRD-PARTY-NOTICES.txt','text/plain'],['core.mjs','text/javascript'],['flowdoc_text_engine.js','text/javascript'],
-    ['flowdoc_text_engine_bg.wasm','application/wasm'],['outlines.json','application/json'],
-  ]);
   app.get('/worker-engine/:file',async(req,reply)=>{
-    const type=workerAssets.get(req.params.file);
+    const type=req.params.file==='THIRD-PARTY-NOTICES.txt'?'text/plain':previewEngineType(req.params.file);
     if(!type)return reply.code(404).send();
     try{
       const bytes=await readFile(join(dist,'worker-engine',req.params.file));
