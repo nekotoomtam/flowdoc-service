@@ -2,7 +2,7 @@ import {generationJobsRead} from '../jobs/column-projection.js';
 import {fontReleasesRead} from '../fonts/column-projections.js';
 import {defaultFontPreflightGate,type FontPreflightGate} from '../fonts/preflight-gate.js';
 import {checkFontReadiness,resolveFontReadiness} from '../fonts/readiness.js';
-import {readReferences,verifyReferences,writeReferences} from '../fonts/retention.js';
+import {readReferences,verifyReferences,writeReferences,type ReferenceSet} from '../fonts/retention.js';
 import {persistJobFonts} from '../fonts/snapshot.js';
 import {createFontHeightAdjustments} from '../fonts/heightProposals.js';
 import {randomUUID,createHash} from 'node:crypto';
@@ -75,9 +75,9 @@ async function view(c:PoolClient,id:string,fullPreview=false,read?:EditorRead){
  return {templateId:id,docKey:t.doc_key,name:definition.name,revision:current.revision,state:'ready',definition,fingerprint,fontReadiness,
   ...(stamp?.rowFingerprint?{rowFingerprint:stamp.rowFingerprint}:{})};
 }
-async function draftFonts(c:PoolClient,id:string,revision:number,definition:{schemaVersion:unknown;styles:unknown},fingerprint:string){
- const refs=await readReferences(c,id,revision);
- const fontReadiness=await checkFontReadiness(c,definition,fingerprint,refs);
+async function draftFonts(c:PoolClient,id:string,revision:number,definition:{schemaVersion:unknown;styles:unknown},fingerprint:string,rowSave?:{references:ReferenceSet|null}){
+ const refs=rowSave?rowSave.references:await readReferences(c,id,revision);
+ const fontReadiness=await checkFontReadiness(c,definition,fingerprint,refs,undefined,undefined,{rowSave:!!rowSave});
  if(definition.schemaVersion===2&&(!refs||refs.definitionFingerprint!==fingerprint)){fontReadiness.status='incomplete';fontReadiness.issues=[{code:'FONT_CHECK_UNAVAILABLE',path:'/font',message:'Reference provenance is unavailable',remedy:'Restore the verified reference set',styleIds:[],occurrences:[],samples:[],total:1,truncated:false}];fontReadiness.total=1;}
  return fontReadiness;
 }
@@ -314,7 +314,8 @@ export function createAuthoring(pool:Pool,principal:string,options:{maxOutstandi
     const next=head.rows[0].revision;
     await writeTableRows(c,id,validated,positions,locked.total,scope?.positions);
     if(!tree)await writeReferences(c,validated,fingerprint,next,previous);
-    const ready=await draftFonts(c,id,tree?refRevision:next,validated,tree?refFingerprint:fingerprint);
+    // Only the row tree retains the verified base revision's font references.
+    const ready=await draftFonts(c,id,tree?refRevision:next,validated,tree?refFingerprint:fingerprint,tree?{references:previous}:undefined);
     await c.query('UPDATE templates SET tpl_updated_at=now() WHERE tpl_id=$1',[id]);
     if(ready.status==='ready'||ready.status==='blocked')
      await c.query('UPDATE template_current SET tc_catalog_check=$2,tc_catalog_checked_revision=$3 WHERE tc_template_id=$1 AND tc_revision=$3',[id,ready.status,next]);

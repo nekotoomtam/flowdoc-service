@@ -37,8 +37,12 @@ export function locateMissingGlyphs(document:any,coverage:Map<string,Set<number>
   for(const x of Object.values(v))if(x&&typeof x==='object')Array.isArray(x)?x.forEach(visit):visit(x);
  };visit(document);return [...issues.values()];
 }
-export async function resolveFontReadiness(c:Pick<PoolClient,'query'>,definition:any,definitionFingerprint:string,refs:ReferenceSet|null=null,actual?:{document:any;input:unknown},root?:string,options:{deferFiles?:boolean;preflight?:FontPreflightGate|undefined;signal?:AbortSignal|undefined}={}):Promise<{readiness:FontReadiness;snapshot?:FontSnapshot}>{
+export async function resolveFontReadiness(c:Pick<PoolClient,'query'>,definition:any,definitionFingerprint:string,refs:ReferenceSet|null=null,actual?:{document:any;input:unknown},root?:string,options:{rowSave?:boolean;deferFiles?:boolean;preflight?:FontPreflightGate|undefined;signal?:AbortSignal|undefined}={}):Promise<{readiness:FontReadiness;snapshot?:FontSnapshot}>{
  const issues:FontIssue[]=[],bindings:SnapshotBinding[]=[],legacy:FontSnapshot['legacy']=[],coverage=new Map<string,Set<number>>();
+ // A row edit changes text only. Reuse bindings within this check, never
+ // across requests or actual-input glyph coverage checks.
+ const rowSave=options.rowSave===true&&!actual&&definition.schemaVersion===2;
+ const seen=rowSave?new Map<string,SnapshotBinding>():undefined;
  const inputFingerprint=fingerprint(actual?.input??null);
  if(refs&&refs.definitionFingerprint!==definitionFingerprint)issues.push(fontIssue('FONT_CHECK_UNAVAILABLE'));
  for(const [styleId,s] of Object.entries(definition.styles) as [string,any][]){
@@ -46,18 +50,22 @@ export async function resolveFontReadiness(c:Pick<PoolClient,'query'>,definition
   try{
    const f=s.font;
    if(f.kind==='unselected'){issues.push(fontIssue('FONT_NOT_SELECTED',styleId));continue;}
+   const same=seen?.get(tupleKey(f));
+   if(same){bindings.push({...same,styleId});continue;}
    const release=(await c.query(`SELECT id,state,ever_activated_at FROM ${fontReleasesRead} AS font_releases WHERE id=$1`,[f.releaseId])).rows[0];
    let code=!release?'FONT_RELEASE_NOT_FOUND':release.state==='retired'?!refs?.bindings.some(t=>tupleKey(t)===tupleKey(f))?'FONT_REFERENCE_NOT_RETAINED':null:release.state!=='active'?'FONT_RELEASE_NOT_ACTIVE':null;
    if(!code&&release&&!release.ever_activated_at)code='FONT_RELEASE_NOT_ACTIVE';
    if(code){issues.push(fontIssue(code,styleId));continue;}
    const face=(await c.query(`SELECT f.id,f.asset_id,a.sha256,a.storage_key,a.parsed_metadata,e.fse_metadata AS metadata FROM ${fontFacesRead} f JOIN ${fontAssetsRead} a ON a.id=f.asset_id JOIN font_source_evidence e ON e.fse_id=f.source_evidence_id WHERE f.release_id=$1 AND f.approved_weight=$2 AND f.style=$3`,[f.releaseId,f.weight,f.style])).rows[0];
    if(!face){issues.push(fontIssue('FONT_FACE_UNAVAILABLE',styleId));continue;}
-   coverage.set(styleId,new Set(face.parsed_metadata.coverage));
+   if(!rowSave)coverage.set(styleId,new Set(face.parsed_metadata.coverage));
    const licenseIds=face.metadata.licenseAssetIds;
    if(!Array.isArray(licenseIds)||!licenseIds.length){issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));continue;}
    const licenses=(await c.query(`SELECT id,sha256,storage_key AS "storageKey" FROM ${fontAssetsRead} AS font_assets WHERE id=ANY($1::uuid[]) AND format='license-text' ORDER BY id`,[licenseIds])).rows;
    if(licenses.length!==licenseIds.length){issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));continue;}
-   bindings.push({styleId,releaseId:f.releaseId,weight:f.weight,style:f.style,faceId:face.id,assetId:face.asset_id,sha256:face.sha256,storageKey:face.storage_key,licenses});
+   const binding={styleId,releaseId:f.releaseId,weight:f.weight,style:f.style,faceId:face.id,assetId:face.asset_id,sha256:face.sha256,storageKey:face.storage_key,licenses};
+   seen?.set(tupleKey(f),binding);
+   bindings.push(binding);
   }catch{issues.push(fontIssue('FONT_CHECK_UNAVAILABLE',styleId));}
  }
  let snapshot:FontSnapshot|undefined;
@@ -69,7 +77,7 @@ export async function resolveFontReadiness(c:Pick<PoolClient,'query'>,definition
     if(expected.length!==4||expected.some(f=>!LEGACY_SARABUN.some(b=>b.id===f.id&&b.sha256===f.sha256)))throw Object.assign(Error(),{code:'FONT_CHECK_UNAVAILABLE'});
     legacy.push(...expected.map(f=>({id:f.id,sha256:f.sha256})));}
    snapshot=makeFontSnapshot(definitionFingerprint,inputFingerprint,bindings,legacy);
-   if(!actual&&!options.deferFiles)await snapshotResources(snapshot,temp!,root);
+   if(!actual&&!options.deferFiles)await snapshotResources(snapshot,temp!,root,rowSave);
    if(actual){const gate=options.preflight??defaultFontPreflightGate;const result=await gate.run(c,options.signal,signal=>(gate.render??renderDocumentJob)({document:fontProbeDocument(actual.document),images:{}},signal,snapshot,root??fontRoot()));
     if(!result.ok)for(const i of result.issues){
      const located=i.code==='FONT_GLYPH_MISSING'?locateMissingGlyphs(actual.document,coverage):[];
