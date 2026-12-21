@@ -39,6 +39,16 @@ async function isLegacyApiTag(db,company,tag){
     WHERE t.pt_provider=$1 AND t.pt_tag=$2 LIMIT 1`,[company,tag])).rowCount>0;
 }
 
+async function hasWorkspaceApiKey(db,company,tag){
+  const result=await db.query(`
+    SELECT FROM perm_tags t
+    JOIN workspace_api_key_tags m ON m.wakt_tag_id=t.pt_public_id
+    JOIN workspace_api_keys k ON k.wak_id=m.wakt_key_id AND k.wak_workspace_id=t.pt_workspace_id
+    WHERE t.pt_provider=$1 AND t.pt_tag=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL
+    LIMIT 1`,[company,tag]);
+  return result.rowCount>0;
+}
+
 export function registerScopeEditor(app,pool,cleanName){
   registerPermissionAudit(app,pool);
   const path='/api/companies/:company/tag-scopes';
@@ -106,7 +116,8 @@ export function registerScopeEditor(app,pool,cleanName){
       if(create&&(await c.query(tagIdentity,args)).rowCount)return 'TAG_NAME_TAKEN';
       const rows=create?[]:(await c.query(stateQuery,args)).rows;
       if(revision(existing?.public_id,rows)!==expected)return 'TAG_RULES_CHANGED';
-      if(restoredIds.size&&(create||!(await isLegacyApiTag(c,company,tag))))return 400;
+      if(restoredIds.size&&(create||
+        !(await isLegacyApiTag(c,company,tag))&&!await hasWorkspaceApiKey(c,company,tag)))return 400;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
       if(rows.some(row=>!rules.some(rule=>rule.action===row.action)))return 'TAG_RULES_CHANGED';
       if(rules.some(rule=>rule.action==='schema') && !(await c.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount)return 400;
@@ -123,7 +134,7 @@ export function registerScopeEditor(app,pool,cleanName){
       await c.query('DELETE FROM scope_bindings WHERE sb_company=$1 AND sb_issuer=$1 AND sb_tag=$2',args);
       for(const rule of active){
         const {rows:[scope]}=await c.query('INSERT INTO scope_sets(ss_company,ss_all_docs) VALUES ($1,$2) RETURNING ss_id AS id',[company,rule.all]);
-        // Explicit rows on a broad rule reauthorize restored documents for the legacy API.
+        // Explicit rows on a broad rule reauthorize restored documents for API access.
         // Retain them when a client edits other actions without sending this field.
         const prior=rows.find(row=>row.action===rule.action&&row.all);
         const selected=rule.all?(rule.apiRestoredDocs??prior?.docs??[]):rule.docs;

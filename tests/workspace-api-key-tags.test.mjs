@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {it} from 'vitest';
+import {isolatedDatabase} from './isolatedDatabase.mjs';
+import {migrate} from '../dist/db/migrate.js';
+import {createWorkspaceAccount} from '../dist/db/workspace-account.js';
+import {createServer} from '../dist/http/server.js';
+
+const scopes=w=>'/api/companies/'+encodeURIComponent(w.company)+'/tag-scopes';
+const keys=w=>'/api/workspaces/'+w.workspaceId+'/api-keys';
+async function setTag(call,w,name,byAction,create=true){
+  const path=scopes(w);
+  const revision=create?'':(await call('GET',path+'?tag='+name,200)).revision;
+  const rules=['list','read','review','edit','versions','publish','schema'].map(action=>{
+    const value=byAction[action]??[];
+    return Array.isArray(value)?{action,all:false,docs:value}:{action,all:true,docs:[],...value};
+  });
+  await call('PUT',path,204,{name,create,revision,rules});
+  return (await call('GET',keys(w),200)).tags.find(t=>t.name===name).id;
+}
+
+async function checkTagAccess(call,api,w,a,b){
+  const base=keys(w);
+  const full={list:[a],read:[a],versions:[a],schema:[a]};
+  const first=await setTag(call,w,'Full',full);
+  const second=await setTag(call,w,'Limited',{list:[a,b],versions:[b]});
+  const other=await call('POST','/api/companies',201,{name:'Second workspace',requestId:randomUUID()});
+  const foreign=await setTag(call,other,'Full',{list:{}});
+  const tagged={mode:'tag',name:'Tag client',tagIds:[second,first,first]};
+  const direct={name:'Direct client',actions:['list'],templateIds:[a]};
+  await call('POST',base,400,{...tagged,tagIds:[first,foreign]});
+  await call('POST',base,400,{...tagged,actions:['read']});
+  await call('POST',base,400,{...direct,tagIds:[first]});
+  const {item,key}=await call('POST',base,201,tagged);
+  assert.deepEqual(item.tagIds,[first,second].sort());
+  assert.equal(item.mode,'tag');
+  const path=base+'/'+item.id;
+  const patch=(code,revision,tagIds)=>call('PATCH',path,code,{...tagged,tagIds,expectedRevision:revision});
+  await call('PATCH',path,409,{...direct,expectedRevision:item.revision});
+  await patch(400,item.revision,[foreign]);
+  await api(key,a,[200,200,200,200,200],[a,b]);
+  await api(key,b,[200,200,403,200,403],[a,b]);
+  await api(key,a,[403,403,403,403,403],[],other.workspaceId);
+  const changed=await patch(200,item.revision,[second]);
+  await patch(409,item.revision,[first]);
+  await api(key,a,[200,200,403,403,403],[a,b]);
+  await setTag(call,w,'Limited',{list:[b],schema:[b]},false);
+  await api(key,b,[200,200,403,403,200],[b]);
+  await api(key,a,[200,200,404,404,404],[b]);
+  const empty=await patch(200,changed.item.revision,[]);
+  await api(key,b,[200,200,404,404,404],[]);
+  const rebound=await patch(200,empty.item.revision,[first]);
+  await call('DELETE',scopes(w)+'/Full',204);
+  assert.notEqual(await setTag(call,w,'Full',full),first);
+  await patch(409,rebound.item.revision,[second]);
+  await api(key,a,[200,200,404,404,404],[]);
+  const current=await call('GET',base,200);
+  assert.deepEqual(current.items.find(i=>i.id===item.id).tagIds,[]);
+  assert.ok(!JSON.stringify(current).includes(key));
+  await patch(200,current.items.find(i=>i.id===item.id).revision,[second]);
+  await call('DELETE',path,204);
+  await api(key,b,[401,401,401,401,401],[]);
+  return {first,foreign,other,keyId:item.id};
+}
+
+function catalog(call){
+  return async (key,id,expected,visible,workspaceId)=>{
+    const path='/flowdoc/v1/templates/';
+    const paths=[path+'search','/flowdoc/v1/template-catalog/summary',path+id,path+id+'/versions',path+id+'/schema'];
+    const responses=[];
+    for(const [i,url] of paths.entries()){
+      const body=await call(i?'GET':'POST',url+(workspaceId?'?workspaceId='+workspaceId:''),expected[i],i?undefined:{limit:25},key);
+      if(workspaceId)assert.equal(body.code,'WORKSPACE_MISMATCH');
+      if(expected[i]===200){
+        if(i===0)assert.deepEqual(body.items.map(item=>item.templateId).sort(),[...visible].sort());
+        if(i===1)assert.equal(body.total,visible.length);
+        if(i===2||i===3)assert.equal(body.templateId,id);
+      }
+      responses.push(body);
+    }
+    return responses;
+  };
+}
+
+it('resolves per-document Tag grants for workspace keys at request time',async()=>{
+  const db=isolatedDatabase(),{pool}=db;
+  await db.setup();
+  const origin='https://workspace.example.test';
+  const app=createServer({pool,outputs:{},isReady:()=>true,workspace:{origin,webRoot:'.',editorDist:'.'}});
+  const dir=await mkdtemp(join(tmpdir(),'key-membership-'));
+  const file=join(dir,'password'),password=randomBytes(24).toString('hex');
+  try{
+    assert.ok((await migrate(pool)).ok);
+    await writeFile(file,password,{mode:0o600});
+    const user=await createWorkspaceAccount(pool,'tag-owner',file);
+    const headers={host:new URL(origin).host,origin};
+    const login=await app.inject({method:'POST',url:'/login',headers,payload:{login:user.login,password}});
+    assert.equal(login.statusCode,204);
+    const cookie=login.headers['set-cookie'].split(';',1)[0];
+    // Node supplies headersDistinct on a real HTTP request, unlike inject.
+    const endpoint=await app.listen({host:'127.0.0.1',port:0});
+    const call=async(method,url,status,payload,key)=>{
+      if(key){
+        const res=await fetch(endpoint+url,{method,headers:{authorization:'Bearer '+key,
+          ...(payload?{'content-type':'application/json'}:{})},body:JSON.stringify(payload)});
+        assert.equal(res.status,status,method+' '+url+' '+res.status);
+        return res.json();
+      }
+      const res=await app.inject({method,url,payload,headers:{...headers,cookie}});
+      assert.equal(res.statusCode,status,method+' '+url+' '+res.statusCode);
+      return res.body?res.json():null;
+    };
+    const api=catalog(call);
+    const w=await call('POST','/api/companies',201,{name:'Key workspace',requestId:randomUUID()});
+    const base='/api/companies/'+w.company+'/drafts';
+    async function draft(docKey,publish=true){
+      const source=JSON.parse(await readFile('examples/contents-sections-template.json','utf8'));
+      const definition={...source,name:docKey,docKey,examples:[]};
+      const {value}=await call('POST',base,201,{definition,expectedRevision:0,idempotencyKey:randomUUID()});
+      const {revision,fingerprint,templateId}=value;
+      if(publish)await call('POST',base+'/'+templateId+'/publish-baseline',201,{revision,fingerprint,latest:0,requestId:randomUUID()});
+      return templateId;
+    }
+    const a=await draft('editor-draft-first'),b=await draft('editor-draft-second');
+    const {foreign,keyId}=await checkTagAccess(call,api,w,a,b);
+    await assert.rejects(pool.query('INSERT INTO workspace_api_key_tags(wakt_workspace_id,wakt_key_id,wakt_tag_id) VALUES ($1,$2,$3)',
+      [w.workspaceId,keyId,foreign]),{code:'23503'});
+    const unpublished=await draft('editor-draft-unpublished',false);
+    const id=await setTag(call,w,'Wide',{list:{},read:{}});
+    const {key}=await call('POST',keys(w),201,{name:'Broad',mode:'tag',tagIds:[id]});
+    await api(key,unpublished,[200,200,404,404,404],[a,b]);
+    await pool.query('UPDATE perm_owners SET po_trashed_at=now(),po_trashed_by=$2 WHERE po_template_id=$1',[a,user.accountId]);
+    await api(key,a,[200,200,404,404,404],[b]);
+    await pool.query('UPDATE perm_owners SET po_trashed_at=NULL,po_trashed_by=NULL WHERE po_template_id=$1',[a]);
+    await api(key,a,[200,200,404,404,404],[b]);
+    await setTag(call,w,'Wide',{list:{apiRestoredDocs:[a]},read:{}},false);
+    await api(key,a,[200,200,403,403,403],[a,b]);
+  }finally{
+    await app.close();
+    await db.close();
+    await unlink(file);
+    await rmdir(dir);
+  }
+},30000);
