@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {companyAccess,permissionAccounts,workspaceActions} from './permission-identity.mjs';
+import {assignedTagManager,companyAccess,permissionAccounts,workspaceActions} from './permission-identity.mjs';
 import {registerCompanyOffboarding} from './company-offboarding.mjs';
 import {beginPermissionAudit} from './permission-audit.mjs';
 import {registerDocumentAccessSummary,registerDirectImpact,verifyDirectRemoval} from './document-access-summary.mjs';
@@ -239,7 +239,12 @@ export async function listWorkspaces(pool,digest,scoped) {
         ARRAY(SELECT json_build_object('action',action,'kind',kind,'issuer',issuer,'tag',tag)
               FROM sources WHERE company=c.company ORDER BY action,kind,issuer,tag) AS sources
       FROM companies c JOIN workspaces w ON w.ws_legacy_workspace_key=c.company ORDER BY w.ws_display_name,c.company`, [digest]);
-    const {rows:[person]}=await pool.query(`SELECT w.ws_id AS workspace_id FROM workspaces w JOIN ${permissionAccounts} a ON a.account_id=w.ws_personal_account_id WHERE a.key_digest=$1`,[digest]);
-    return {items:[...(person?[{kind:'personal',workspaceId:person.workspace_id}]:[]),
+    const {rows:[person]}=await pool.query(`
+      SELECT w.ws_id AS workspace_id,
+        ${scoped ? `(SELECT pk_customer FROM (${assignedTagManager}) manager)` : 'NULL'} AS assigned_tags_customer
+      FROM ${permissionAccounts} a LEFT JOIN workspaces w ON w.ws_personal_account_id=a.account_id
+      WHERE a.key_digest=$1`,[digest]);
+    return {...(person?.assigned_tags_customer ? {assignedTagsCustomer:person.assigned_tags_customer} : {}),
+      items:[...(person?.workspace_id?[{kind:'personal',workspaceId:person.workspace_id}]:[]),
       ...rows.map(row => ({kind:'company',...row}))]};
   }

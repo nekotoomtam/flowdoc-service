@@ -1,4 +1,4 @@
-import {permissionAccounts} from './permission-identity.mjs';
+import {assignedTagManager,permissionAccounts} from './permission-identity.mjs';
 import {createHash} from 'node:crypto';
 import {beginPermissionAudit} from './permission-audit.mjs';
 import {memberRemovalImpact} from './document-access-summary.mjs';
@@ -21,9 +21,7 @@ export function registerTagManagement(app, pool, identify = bearerDigest) {
         AND NOT EXISTS(SELECT FROM perm_assignable_actions c
           WHERE (c.paa_provider,c.paa_customer,c.paa_actor,c.paa_action)=(k.pk_provider,k.pk_customer,k.pk_actor,t.pta_action)))
       ORDER BY a.pas_actor,a.pas_tag) AS items
-      FROM perm_keys k JOIN perm_management_keys m ON m.pmk_digest=k.pk_digest
-      WHERE k.pk_digest=$1 AND m.pmk_assign_tags
-      AND EXISTS(SELECT FROM perm_assignable_actions c WHERE (c.paa_provider,c.paa_customer,c.paa_actor)=(k.pk_provider,k.pk_customer,k.pk_actor))`,[digest]);
+      FROM (${assignedTagManager}) k`,[digest]);
     if(!roster)return reply.code(403).send();
     return roster;
   });
