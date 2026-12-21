@@ -32,24 +32,24 @@ function mergedPageCounterSupported(validateTemplate){
   }).ok;
 }
 
-async function pageCounterInstructions(){
-  const {validateTemplate}=await import('@flowdoc/core');
+function pageCounterInstructions(validateTemplate){
   const capability='Page counter capability of the installed Core: ';
-  const fields='For a confirmed running page counter use a text-block with props.pageFieldLayout:"compact" and ordered inline text and {id,type:"system-page-field",field:"current"|"total"|"sectionTotal",width:{value:n,unit:"pt"}} children. The compact block must fit one line after substituting digits. Keep the literal label and punctuation around field runs, and reserve enough digit width. Page counter values come from Core after pagination. Omit them from inputSchema and sampleRequest.';
+  const fields='Only in a supported position, use a text-block with props.pageFieldLayout:"compact" and ordered inline text and {id,type:"system-page-field",field:"current"|"total"|"sectionTotal",width:{value:n,unit:"pt"}} children. The compact block must fit one line after substituting digits. Keep the literal label and punctuation around field runs, and reserve enough digit width. Page counter values come from Core after pagination. Omit native counter values from inputSchema and sampleRequest.';
   const placement=mergedPageCounterSupported(validateTemplate)
-    ? 'Compact counters are supported in page bands and in a direct text-block child of a band table cell, including a merged cell. Keep the counter in the observed cell with its measured left/top inset or alignment. For a vertical merge use rowSpan on the origin and omit covered cells in later rows. In a band grid use headerRowCount:0 for that merge. Never move the counter to the band edge or a root paragraph merely to encode it.'
-    : 'Compact counters are supported in the running band, but not inside this Core build’s band table cells. For a counter inside a cell keep the position as editable source text and report the native counter limitation. Do not move it outside its cell.';
+    ? 'Use compact counters in band root text blocks and direct text-block children of band table cells, including a merged cell. Keep the counter in the observed cell with its measured left/top inset or alignment. For a vertical merge use rowSpan on the origin and omit covered cells in later rows. In a band grid use headerRowCount:0 for that merge. Never move the counter to the band edge or a root paragraph merely to encode it.'
+    : 'Use compact counters only in band root text blocks. Never put a system-page-field or compact pageFieldLayout in a band table cell or frame, including merged cells. For a counter inside a cell keep the position as editable source text and report the native counter limitation. Use a regular bound string when the observed counter text differs by occurrence. Do not move it outside its cell.';
   return capability+placement+' '+fields;
 }
 
 export function buildRequest(model,identity,pdf,evidence,instructions){
+  const content=[{type:'input_text',text:'Return JSON. '+JSON.stringify({identity,sourceMeasurements:evidence})}];
+  if(pdf!==undefined)content.push({
+    type:'input_file',filename:'selected-pages.pdf',file_data:'data:application/pdf;base64,'+pdf.toString('base64'),detail:'high',
+  });
   return {
     model, store:false, max_output_tokens:19000,
     instructions,
-    input:[{role:'user',content:[
-      {type:'input_text',text:'Return JSON. '+JSON.stringify({identity,sourceMeasurements:evidence})},
-      {type:'input_file',filename:'selected-pages.pdf',file_data:'data:application/pdf;base64,'+pdf.toString('base64'),detail:'high'},
-    ]}],
+    input:[{role:'user',content}],
     text:{format:{type:'json_object'}},
   };
 }
@@ -94,6 +94,11 @@ export function openAiResult(answer,identity){
   return importResult(raw,identity);
 }
 
+function checkedCoreValue(result,stage){
+  if(!result.ok)throw new Error('Generated draft failed Core '+stage+': '+result.issues.map(({code,path})=>code+' '+path).join(', '));
+  return result.value;
+}
+
 export async function generateDraft({pdf,evidence,identity,model,key,receiptPath,fontReleases}){
   const instructions=(await Promise.all([contract,rules,guide].map(path=>readFile(path,'utf8')))).join('\n\n');
   let fontProfile="Host font profile: schemaVersion 1. Use fontFamilyKey:'sarabun', fontWeight:'normal' or 'bold'.";
@@ -108,7 +113,8 @@ export async function generateDraft({pdf,evidence,identity,model,key,receiptPath
     });
     fontProfile='Host font profile: schemaVersion 2. Use font:{kind:"library",releaseId,weight,style} in every named text style. Match source family and face to this available catalog: '+JSON.stringify(releases);
   }
-  const counterProfile=await pageCounterInstructions();
+  const {validateTemplate,prepareGeneration,composeDocument}=await import('@flowdoc/core');
+  const counterProfile=pageCounterInstructions(validateTemplate);
   const request=buildRequest(model,identity,pdf,evidence,instructions+'\n\n'+counterProfile+'\n\n'+fontProfile);
   const response=await fetch('https://api.openai.com/v1/responses',{
     method:'POST',redirect:'error',
@@ -119,7 +125,11 @@ export async function generateDraft({pdf,evidence,identity,model,key,receiptPath
   if(!response.ok)throw new Error('OpenAI request failed with HTTP '+response.status);
   const answer=await response.json();
   await writeFile(receiptPath,JSON.stringify({status:answer.status,model:answer.model,usage:answer.usage,requestId:response.headers.get('x-request-id')},null,2)+'\n');
-  return openAiResult(answer,identity);
+  const draft=openAiResult(answer,identity);
+  const template=checkedCoreValue(validateTemplate(draft.definition),'definition');
+  const input=checkedCoreValue(prepareGeneration(template,draft.sampleRequest),'sample data');
+  checkedCoreValue(composeDocument(template,input),'composition');
+  return draft;
 }
 
 export async function submitDraft({url,token,result,manifest,readAsset}){

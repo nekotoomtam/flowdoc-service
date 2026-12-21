@@ -7,8 +7,12 @@ export interface SchemaRow {sectionId?:string|null;id:string;formatId:string|nul
 export const schemaScope=(s:SchemaRow)=>s.scope??(s.formatId===null?'global':'format');
 export interface VariableRow {id:string;schemaId:string;parentId:string|null;key:string;typeId:number;position:number;payload:Json}
 export interface CurrentRecord {sections?:SectionRow[];templateId:string;revision:number;payload:Json;formats:FormatRow[];schemas:SchemaRow[];variables:VariableRow[]}
-const codes:Record<number,string>={110001:'string',110002:'object',110003:'array',110004:'image',110005:'link',110006:'area',110007:'number'};
-const typeIds:Record<string,number>={string:110001,array:110003,image:110004,link:110005,area:110006,number:110007};
+// The bundled renderer is the only reader of these unparsed section bodies.
+export type PreviewRecord=Omit<CurrentRecord,'sections'>&{
+ sections:(Omit<SectionRow,'payload'>&{payloadText:string})[];
+};
+const codes:Record<number,string>={110001:'string',110002:'object',110003:'array',110004:'image',110005:'link',110006:'area',110007:'number',110008:'date'};
+const typeIds:Record<string,number>={string:110001,array:110003,image:110004,link:110005,area:110006,number:110007,date:110008};
 const invalid=(path:string):never=>{throw new OperationError('INVALID_DATA',path,'Invalid current record structure');};
 export function decompose(input:TemplateDefinition,id:()=>string):CurrentRecord {
  if(input.nodeModelVersion!==20)invalid('nodeModelVersion');
@@ -55,7 +59,7 @@ export function checkRecord(r:CurrentRecord):void {
   {
    let parent=v.parentId,depth=0;
    while(parent!==null){const p=vars.get(parent);if(!p||p.schemaId!==v.schemaId||p.typeId!==110003||++depth>2)invalid('parent');parent=p!.parentId;}
-   if(depth>0&&![110001,110004,110005,110003,110007].includes(v.typeId)||v.typeId===110003&&depth>=2)invalid('parent');
+   if(depth>0&&![110001,110004,110005,110003,110007,110008].includes(v.typeId)||v.typeId===110003&&depth>=2)invalid('parent');
   }
   const seen=new Set([v.id]);let p=v.parentId;while(p!==null){if(seen.has(p))invalid('cycle');seen.add(p);p=vars.get(p)?.parentId??null;}
   for(const reserved of ['id','key','type','items','fields','schemaId','parentId'])if(Object.hasOwn(v.payload,reserved))invalid('payload');
@@ -68,6 +72,26 @@ export function checkRecord(r:CurrentRecord):void {
  for(const f of r.formats)if(['inputSchema','key','ownerAreaId'].some(k=>Object.hasOwn(f.payload,k)))invalid('formats');
 }
 export function assemble(r:CurrentRecord,version:number):TemplateDefinition {
+ return assembleRecord(r,version,'detached');
+}
+
+// Only consume a fresh database read whose record is discarded immediately.
+// Transfer the section graph to the draft. Callers retaining their input must
+// use assemble(), which still returns a fully detached definition.
+export function assembleFreshDraft(r:CurrentRecord):TemplateDefinition {
+ return assembleRecord(r,1,'consume');
+}
+
+export function assemblePreviewRecord(record:PreviewRecord):TemplateDefinition {
+ const sections=record.sections.map(({payloadText,...row})=>{
+  if(typeof payloadText!=='string')invalid('sections');
+  return {...row,payload:JSON.parse(payloadText)};
+ });
+ // Run the same record and ownership checks after decoding, before Core.
+ return assembleFreshDraft({...record,sections});
+}
+
+function assembleRecord(r:CurrentRecord,version:number,mode:'detached'|'consume'):TemplateDefinition {
  checkRecord(r);
  const schemasByFormat=new Map(r.schemas.filter(s=>s.formatId!==null).map(s=>[s.formatId,s])),varsById=new Map(r.variables.map(v=>[v.id,v]));
  const groups=new Map<string,VariableRow[]>();for(const v of r.variables){const k=JSON.stringify([v.schemaId,v.parentId]),g=groups.get(k)??[];g.push(v);groups.set(k,g);}for(const g of groups.values())g.sort((a,b)=>a.position-b.position);
@@ -77,7 +101,16 @@ export function assemble(r:CurrentRecord,version:number):TemplateDefinition {
  const payload=structuredClone(r.payload);
  // Examples belong to the published envelope, not to an earlier draft import.
  if(Array.isArray(payload.examples))for(const e of payload.examples)if(e?.request&&typeof e.request==='object')e.request.version=version;
- payload.sections=[...(r.sections??[])].sort((a,b)=>a.position-b.position).map(s=>{const p=structuredClone(s.payload);for(const k of ['header','footer'])if(p[k])p[k].inputSchema=schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)===k)!);return {...p,id:s.sourceDefinitionId,sectionKey:s.key,...(s.label===undefined?{}:{label:s.label}),inputSchema:schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)==='section')!)};});
+ payload.sections=[...(r.sections??[])].sort((a,b)=>a.position-b.position).map(s=>{
+  const p=mode==='consume'?{...s.payload}:structuredClone(s.payload);
+  for(const k of ['header','footer'])if(p[k]){
+   // Band schemas are reconstructed below. Never attach them to the DB row.
+   if(mode==='consume')p[k]=structuredClone(p[k]);
+   p[k].inputSchema=schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)===k)!);
+  }
+  return {...p,id:s.sourceDefinitionId,sectionKey:s.key,...(s.label===undefined?{}:{label:s.label}),
+   inputSchema:schema(r.schemas.find(v=>v.sectionId===s.id&&schemaScope(v)==='section')!)};
+ });
  return {...payload,templateId:r.templateId,version,globalSchema:schema(r.schemas.find(s=>schemaScope(s)==='global')!),...(Object.keys(areaFormats).length?{areaFormats}:{})} as TemplateDefinition;
 }
 

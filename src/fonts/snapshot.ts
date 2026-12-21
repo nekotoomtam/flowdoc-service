@@ -1,3 +1,4 @@
+import {rowSaveRuntime} from './rowSaveRuntime.js';
 import type {PoolClient} from 'pg';
 import {loadBundledResources,loadLibraryFonts} from '@flowdoc/core';
 import type {LibraryFontInput} from '@flowdoc/core';
@@ -19,8 +20,9 @@ export function validateFontSnapshot(raw:FontSnapshot|undefined,definitionFinger
  if(!raw||raw.version!==1||raw.definitionFingerprint!==definitionFingerprint||raw.inputFingerprint!==inputFingerprint||fingerprint(raw.rendererIdentity)!==fingerprint(rendererIdentity)||!Array.isArray(raw.bindings)||!Array.isArray(raw.legacy))return fontError('FONT_CHECK_UNAVAILABLE');
  const {manifestDigest,...body}=raw;if(fingerprint(body)!==manifestDigest)return fontError('FONT_CHECK_UNAVAILABLE');return raw;
 }
-export async function snapshotResources(snapshot:FontSnapshot,tempRoot:string,root=fontRoot()){
- const base=await loadBundledResources({pythonExecutable:process.env.PYTHON_EXECUTABLE??'python',tempRoot});if(!base.ok){
+export async function snapshotResources(snapshot:FontSnapshot,tempRoot:string,root=fontRoot(),rowSave=false){
+ const load=rowSave?rowSaveRuntime:loadBundledResources;
+ const base=await load({pythonExecutable:process.env.PYTHON_EXECUTABLE??'python',tempRoot});if(!base.ok){
   const issue=base.issues[0];if(issue?.code==='RESOURCE_UNAVAILABLE'&&issue.path==='tempRoot')throw new OperationError('STORAGE_IO','tempRoot','Temporary storage is not writable');
   return fontError('FONT_CHECK_UNAVAILABLE');
  }

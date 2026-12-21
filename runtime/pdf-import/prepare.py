@@ -13,7 +13,7 @@ from pathlib import Path
 import pdfplumber
 import pymupdf
 from cell_geometry import page_tables
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 30
@@ -86,14 +86,41 @@ def text_observations(page):
     return observations
 
 
-def image_observations(page, width, height, assets, scratch):
+def is_scan_carrier(box, width, height):
+    x, y, w, h = box
+    visible_width = max(0, min(width, x + w) - max(0, x))
+    visible_height = max(0, min(height, y + h) - max(0, y))
+    return visible_width * visible_height >= .75 * width * height
+
+
+def trim_embedded_padding(raster, box):
+    x, y, width, height = box
+    white = Image.new('RGBA', raster.size, 'white')
+    white.alpha_composite(raster)
+    difference = ImageChops.difference(white.convert('RGB'), Image.new('RGB', raster.size, 'white'))
+    red, green, blue = difference.split()
+    ink = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    bounds = ink.point(lambda value: 255 if value > 24 else 0).getbbox()
+    if not bounds:
+        return raster, box
+    sx, sy = width / raster.width, height / raster.height
+    left, top, right, bottom = bounds
+    pad_x, pad_y = max(1, round(1.25 / sx)), max(1, round(1.25 / sy))
+    crop = (max(0, left-pad_x), max(0, top-pad_y), min(raster.width, right+pad_x), min(raster.height, bottom+pad_y))
+    l, t, r, b = crop
+    return raster.crop(crop), (x+l*sx, y+t*sy, (r-l)*sx, (b-t)*sy)
+
+
+def image_observations(page, width, height, assets, scratch, *, scanned, local_form=False):
     observations = []
     for image in page.findall("image"):
         x, y, w, h = (round(float(image.attrib[k]), 3) for k in ("left", "top", "width", "height"))
         if w <= 0 or h <= 0:
             continue
         info = {"pdf_drawn_box_xywh_pt": [x, y, w, h]}
-        if w > .95 * width and h > .95 * height:
+        if scanned and is_scan_carrier((x, y, w, h), width, height):
+            info["role_candidate"] = "scan carrier; match independent cropped graphics in scan evidence"
+        elif w > .95 * width and h > .95 * height:
             info["role_candidate"] = "page-sized raster; verify whether background or scanned page"
         else:
             source = Path(image.attrib["src"])
@@ -107,6 +134,9 @@ def image_observations(page, width, height, assets, scratch):
                 # Preserve the drawn aspect ratio, including anisotropic PDF image transforms.
                 scale = min(max(raster.width / w, raster.height / h), 2400 / max(w, h))
                 img = raster.convert("RGBA").resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
+                if local_form:
+                    img, content_box = trim_embedded_padding(img, (x, y, w, h))
+                    info['content_drawn_box_xywh_pt'] = [round(value, 3) for value in content_box]
                 key = assets.add(img)
             if key:
                 info["prepared_asset_key"] = key
@@ -139,11 +169,9 @@ def source_outlines(page, observations, assets, original_page):
 
 
 def scan_image_page(page, text, native_page):
-    area = page.width * page.height
     for image in page.images:
-        width = max(0, min(page.width, image["x1"]) - max(0, image["x0"]))
-        height = max(0, min(page.height, image["bottom"]) - max(0, image["top"]))
-        if width * height >= .75 * area:
+        box = (image["x0"], image["top"], image["x1"] - image["x0"], image["bottom"] - image["top"])
+        if is_scan_carrier(box, page.width, page.height):
             if not text:
                 return True
             # OCR added by a scanner may be in an invisible text layer.
@@ -181,25 +209,26 @@ def scan_runtime():
     return (read_scan, tesseract, language), None
 
 
-def evidence_for(selected, original_pages, assets, scratch, common=None, *, layout_only=False):
+def evidence_for(selected, original_pages, assets, scratch, common=None, *, layout_only=False, local_form=False):
     geometry = scratch / "positions.xml"
     poppler("pdftohtml", "-xml", "-noroundcoord", "-zoom", "1", "-fmt", "png", selected, geometry)
     shapes = ElementTree.parse(geometry).getroot().findall("page")
     canvases = []
-    if not layout_only:
+    if not layout_only and not local_form:
         poppler("pdftoppm", "-gray", "-r", "288", selected, scratch / "page")
         canvases = sorted(scratch.glob("page-*.pgm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
         if len(canvases) != len(original_pages):
             raise ValueError("PDF raster count does not match selected pages")
     result = []
-    scans, unread = [], []
+    scans, unread, local_native = [], [], []
+    legacy_scans = not layout_only or local_form
     runtime = None
     with pdfplumber.open(selected) as pdf, pymupdf.open(selected) as native:
         for page, shape, original in zip(pdf.pages, shapes, original_pages, strict=True):
             text = text_observations(page)
             native_page = native[page.page_number - 1]
             scan_only = scan_image_page(page, text, native_page)
-            mixed = common is not None and not scan_only and any(
+            mixed = (common is not None or local_form) and not scan_only and any(
                 (image['x1'] - image['x0']) * (image['bottom'] - image['top']) >= .15 * page.width * page.height
                 for image in page.images
             )
@@ -208,7 +237,7 @@ def evidence_for(selected, original_pages, assets, scratch, common=None, *, layo
                 runtime = runtime if runtime is not None else scan_runtime()
                 config, unavailable = runtime
                 if unavailable:
-                    if scan_only and not layout_only:
+                    if scan_only and legacy_scans:
                         unread.append({"originalPage": original, "reason": unavailable})
                     if common is not None:
                         common.warnings.append({"pageNumber": original, "reason": unavailable})
@@ -216,18 +245,30 @@ def evidence_for(selected, original_pages, assets, scratch, common=None, *, layo
                     read_scan, tesseract, language = config
                     try:
                         scan = read_scan(native_page, original, scratch, tesseract, language,
-                                         evidence_assets=common.raster_assets if common is not None else None)
-                        if scan_only and not layout_only:
-                            scans.append({key: value for key, value in scan.items() if key not in ("deskewedToRenderedPt", "dashed", "graphics", "textInk")})
+                                         evidence_assets=common.raster_assets if common is not None else None,
+                                         form_assets=assets if scan_only and legacy_scans else None)
+                        if scan_only and legacy_scans:
+                            legacy_scan = {key: value for key, value in scan.items()
+                                           if key not in ("deskewedToRenderedPt", "dashed", "graphics", "textInk", "formGraphics")}
+                            legacy_scan["graphics"] = scan.get("formGraphics", [])
+                            scans.append(legacy_scan)
                     except (OSError, ValueError, subprocess.SubprocessError):
-                        if scan_only and not layout_only:
+                        if scan_only and legacy_scans:
                             unread.append({"originalPage": original, "reason": "scan-read-failed"})
                         if common is not None:
                             common.warnings.append({"pageNumber": original, "reason": "scan-read-failed"})
             observed = {"originalPage": original, "page_size_pt": [page.width, page.height]}
-            if layout_only:
-                observed["images"] = image_observations(shape, page.width, page.height, assets, scratch)
-                common.append_page(page, native_page, observed, scan, scan_only, mixed)
+            if local_form and not (scan_only or mixed):
+                from native_form import observe_native_form
+                images = image_observations(shape, page.width, page.height, assets, scratch,
+                                            scanned=False, local_form=True)
+                observation = observe_native_form(page, native_page, images)
+                if observation:
+                    local_native.append({"originalPage": original, **observation})
+            if layout_only or local_form:
+                if common is not None:
+                    observed["images"] = image_observations(shape, page.width, page.height, assets, scratch, scanned=scan_only)
+                    common.append_page(page, native_page, observed, scan, scan_only, mixed)
                 page.close()
                 continue
             with Image.open(canvases[page.page_number - 1]) as bitmap:
@@ -242,16 +283,18 @@ def evidence_for(selected, original_pages, assets, scratch, common=None, *, layo
                     {**drawing(rect), "fill": bool(rect.get("fill")), "stroke": bool(rect.get("stroke"))}
                     for rect in page.rects
                 ],
-                "images": image_observations(shape, page.width, page.height, assets, scratch),
+                "images": image_observations(shape, page.width, page.height, assets, scratch, scanned=scan_only),
                 "source_writing_rules": rules,
                 "asset_candidates": source_outlines(page, text, assets, original),
             })
             if common is not None:
                 common.append_page(page, native_page, result[-1], scan, scan_only, mixed)
             result[-1]["table_observations"] = page_tables(native_page)
-    if layout_only:
+    if layout_only and not local_form:
         return None
     evidence = {"coordinates": "PDF points from the top left", "pages": result}
+    if local_native:
+        evidence["localNativePages"] = local_native
     if scans or unread:
         from scan_layout import group_scanned_pages
         evidence["scanLayouts"] = {
@@ -302,6 +345,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--evidence-v02", action="store_true")
     mode.add_argument("--layout-evidence-only", action="store_true")
+    parser.add_argument("--local-form", action="store_true")
     args = parser.parse_args()
     if args.source.stat().st_size > MAX_BYTES:
         raise ValueError("Source PDF exceeds the import size limit")
@@ -325,12 +369,13 @@ def main():
                 common = EvidenceDocument(digest.hexdigest(),
                                           Assets(args.output, prefix="ocr-asset"),
                                           Assets(args.output, prefix="pdf-asset"))
-            evidence = evidence_for(selected, pages, assets, Path(temp), common, layout_only=args.layout_evidence_only)
+            evidence = evidence_for(selected, pages, assets, Path(temp), common,
+                                    layout_only=args.layout_evidence_only, local_form=args.local_form)
             if common is not None:
                 with (args.output / "evidence-v02.json").open("w", encoding="utf8") as file:
                     json.dump(common.as_dict(), file, ensure_ascii=False)
         metadata = {"sourcePageCount": count, "selectedPages": pages, "assets": list(assets.files.values())}
-        if not args.layout_evidence_only:
+        if not args.layout_evidence_only or args.local_form:
             metadata["evidence"] = evidence
         if common is not None:
             metadata["evidenceV02"] = {"version": "0.2", "file": "evidence-v02.json", "warnings": common.warnings}

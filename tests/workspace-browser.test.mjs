@@ -31,6 +31,40 @@ function fixturePool() {
   return { query };
 }
 
+it('advertises delegated team access separately from ownership and checks it again on roster access', async () => {
+  const app = Fastify();
+  const pool = fixturePool();
+  try {
+    app.register(registerWorkspaceBrowser, { pool, origin, webRoot: '.', editorDist: '.' });
+    const login = await app.inject({ method: 'POST', url: '/login', headers: { host, origin },
+      payload: { login: account.login, password: account.password } });
+    expect(login.statusCode).toBe(204);
+    const headers = { host, cookie: login.headers['set-cookie'].split(';', 1)[0] };
+    const get = url => app.inject({ url, headers });
+    let delegated = false;
+    pool.query.mockImplementation(async (sql, params) => {
+      expect(params).toEqual([account.keyDigest]);
+      if (sql.includes('WITH sources AS')) return { rows: [{ company: 'own', isOwner: true }] };
+      if (sql.includes('AS assigned_tags_customer')) {
+        return { rows: [{ workspace_id: 'personal', assigned_tags_customer: delegated ? 'customer' : null }] };
+      }
+      if (sql.includes('FROM perm_assignments')) {
+        return { rows: delegated ? [{ customer: 'customer', items: [] }] : [] };
+      }
+      throw new Error('Unexpected fixture query');
+    });
+    const initial = (await get('/api/workspaces')).json();
+    expect(initial.items).toContainEqual({ kind: 'company', company: 'own', isOwner: true });
+    expect(initial).not.toHaveProperty('assignedTagsCustomer');
+    expect((await get('/management/assigned-tags')).statusCode).toBe(403);
+    delegated = true;
+    expect((await get('/api/workspaces')).json().assignedTagsCustomer).toBe('customer');
+    expect((await get('/management/assigned-tags')).json()).toEqual({ customer: 'customer', items: [] });
+    delegated = false;
+    expect((await get('/management/assigned-tags')).statusCode).toBe(403);
+  } finally { await app.close(); }
+});
+
 it('isolates the authenticated browser surface and protects Workspace sessions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'flowdoc-workspace-browser-'));
   const appScript = join(root, 'personal.js');
@@ -91,6 +125,44 @@ it('isolates the authenticated browser surface and protects Workspace sessions',
     await app.close();
     await unlink(appScript).catch(error => { if (error.code !== 'ENOENT') throw error; });
     await rmdir(root);
+  }
+});
+
+it('keeps Workspace sessions separate on two HTTPS ports when a suffix is configured', async () => {
+  const qa = Fastify();
+  const live = Fastify();
+  const liveOrigin = 'https://workspace.example.test:5000';
+  const liveHost = new URL(liveOrigin).host;
+  const config = { webRoot: '.', editorDist: '.' };
+  const login = { method: 'POST', url: '/login', payload: { login: account.login, password: account.password } };
+  try {
+    qa.register(registerWorkspaceBrowser, { ...config, pool: fixturePool(), origin });
+    live.register(registerWorkspaceBrowser, { ...config, pool: fixturePool(), origin: liveOrigin, sessionCookieSuffix: '5000' });
+    const qaLogin = await qa.inject({ ...login, headers: { host, origin } });
+    const liveLogin = await live.inject({ ...login, headers: { host: liveHost, origin: liveOrigin } });
+    expect(qaLogin.statusCode).toBe(204);
+    expect(liveLogin.statusCode).toBe(204);
+    expect(liveLogin.headers['set-cookie']).toMatch(/^__Host-flowdoc-workspace-5000=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=1800; Secure$/);
+    const qaCookie = qaLogin.headers['set-cookie'].split(';', 1)[0];
+    const liveCookie = liveLogin.headers['set-cookie'].split(';', 1)[0];
+    const combined = `${qaCookie}; ${liveCookie}`;
+    const whoAmI = '/api/personal/me';
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: qaCookie } })).statusCode).toBe(401);
+    expect((await qa.inject({ url: whoAmI, headers: { host, cookie: liveCookie } })).statusCode).toBe(401);
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: combined } })).statusCode).toBe(200);
+    const guide = await live.inject({ url: '/guide.html?company=A', headers: { host: liveHost } });
+    expect(guide.headers['set-cookie']).toMatch(/^__Host-flowdoc-workspace-5000_guide=/);
+    const signout = await live.inject({ method: 'POST', url: '/logout',
+      headers: { host: liveHost, origin: liveOrigin, cookie: combined } });
+    expect(signout.statusCode).toBe(204);
+    expect(signout.headers['set-cookie']).toEqual([
+      '__Host-flowdoc-workspace-5000=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure',
+      '__Host-flowdoc-workspace-5000_guide=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure',
+    ]);
+    expect((await qa.inject({ url: whoAmI, headers: { host, cookie: combined } })).statusCode).toBe(200);
+    expect((await live.inject({ url: whoAmI, headers: { host: liveHost, cookie: combined } })).statusCode).toBe(401);
+  } finally {
+    await Promise.all([qa.close(), live.close()]);
   }
 });
 

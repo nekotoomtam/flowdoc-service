@@ -1,3 +1,6 @@
+import {cachePreviewAsset,previewEngineType} from './preview-static-cache.mjs';
+import {personalLayoutCapabilities} from './personal-body-columns.mjs';
+import {readPersonalDraft} from './personal-draft-open.mjs';
 import {permissionAccounts} from './permission-identity.mjs';
 import {companyPreviewReady} from './company-preview.mjs';
 import {fontCatalog} from '../../dist/fonts/catalog.js';
@@ -14,7 +17,7 @@ export async function registerLibrary(app,pool,options={}){
     const {rows:[user]}=await pool.query(`SELECT account_id,login FROM ${permissionAccounts} WHERE key_digest=$1`,[req.webDigest]);
     return user && {accountId:user.account_id,principal:'personal:'+user.account_id,login:user.login};
   }
-  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
+  const editorRoute=/^\/api\/(?:editor-phase1|companies\/:company)\/drafts(?:\/:id(?:\/(?:structure|access|preview|preview-view|working-preview|export)|\/preview-runs\/:run\/assets\/:asset)?)?$/;
   app.addHook('preHandler',async(req,reply)=>{
     const expected=req.headers['x-flowdoc-editor-account'];
     if(expected===undefined||!editorRoute.test(req.routeOptions.url))return;
@@ -38,9 +41,20 @@ export async function registerLibrary(app,pool,options={}){
         if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1'||(!(await pool.query(ownerQuery,[req.query.company,req.webDigest])).rowCount&&!(await pool.query(createGrant,[req.webDigest,req.query.company])).rowCount))return reply.code(403).send();
       }
       if(page==='phase1-editor.html' && req.query.id!==undefined){
-        const allowed=req.query.company!==undefined
-          ? await pool.query(`SELECT 1 FROM perm_owners WHERE po_template_id=$3 AND po_customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}`,
-            [req.webDigest,req.query.company,req.query.id])
+        const submission=req.query.view==='preview'&&typeof req.query.submission==='string'&&typeof req.query.template==='string';
+        const id=submission?req.query.template:req.query.id;
+        const allowed=submission
+          ? await pool.query(`SELECT 1 FROM editor_embed_review_submissions s
+              JOIN editor_embed_drafts e ON e.draft_id=s.draft_id
+              JOIN workspaces w ON w.ws_id=e.workspace_id
+              JOIN perm_owners o ON o.po_template_id=e.template_id AND o.po_customer=w.ws_legacy_workspace_key
+              WHERE o.po_customer=$2 AND o.po_trashed_at IS NULL AND e.template_id=$3
+                AND s.submission_id::text=$4 AND s.draft_id=$5
+                AND ${documentAccess('read','$3')} AND ${documentAccess('review','$3')}`,
+            [req.webDigest,req.query.company??null,id,req.query.submission,req.query.id])
+          : req.query.company!==undefined
+          ? await pool.query(`SELECT 1 FROM perm_owners WHERE po_template_id=$3 AND po_customer=$2 AND ${documentAccess(req.query.view==='paper'&&req.query.version?'versions':'read','$3')}
+            `,[req.webDigest,req.query.company,id])
           : await pool.query('SELECT 1 FROM authoring_templates WHERE at_principal=$1 AND at_template_id=$2',[user.principal,req.query.id]);
         if(!allowed.rowCount)return reply.code(404).type('text/plain; charset=utf-8').send('ไม่พบโครงเอกสารในพื้นที่นี้');
       }
@@ -80,26 +94,40 @@ export async function registerLibrary(app,pool,options={}){
     app.get('/'+folder+'/:file',async(req,reply)=>{
       const file=req.params.file,ext=file.split('.').pop();
       if(!/^[A-Za-z0-9._-]+$/.test(file)||!Object.hasOwn(types,ext))return reply.code(404).send();
-      try{return reply.type(types[ext]).send(await readFile(join(dist,folder,file)));}catch{return reply.code(404).send();}
+      try{
+        const bytes=await readFile(join(dist,folder,file));
+        if(folder==='assets')cachePreviewAsset(req,reply,bytes);
+        return reply.type(types[ext]).send(bytes);
+      }catch{return reply.code(404).send();}
     });
   }
-  const workerAssets=new Map([
-    ['THIRD-PARTY-NOTICES.txt','text/plain'],['core.mjs','text/javascript'],['flowdoc_text_engine.js','text/javascript'],
-    ['flowdoc_text_engine_bg.wasm','application/wasm'],['outlines.json','application/json'],
-  ]);
   app.get('/worker-engine/:file',async(req,reply)=>{
-    const type=workerAssets.get(req.params.file);
+    const type=req.params.file==='THIRD-PARTY-NOTICES.txt'?'text/plain':previewEngineType(req.params.file);
     if(!type)return reply.code(404).send();
-    try{return reply.type(type).send(await readFile(join(dist,'worker-engine',req.params.file)));}
+    try{
+      const bytes=await readFile(join(dist,'worker-engine',req.params.file));
+      cachePreviewAsset(req,reply,bytes);
+      return reply.type(type).send(bytes);
+    }
     catch{return reply.code(404).send();}
   });
   for(const file of ['ui-colors.css','font-300.ttf','font-400.ttf','flowdoc-sample.png']){
     app.get('/'+file,async(_,reply)=>reply.type(types[file.split('.').pop()]).send(await readFile(join(dist,file))));
   }
   const api='/api/editor-phase1';
-  app.get(api+'/fonts',async(_,reply)=>process.env.PERMISSION_DOCUMENT_SCOPES==='1'
-    ? {ok:true,value:await fontCatalog(pool)}
-    : reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG)));
+  const columns=await personalLayoutCapabilities(dist,companyPreviewReady);
+  function advertiseColumns(reply){
+    if(columns)reply.header('X-FlowDoc-Body-Columns','1');
+    if(columns?.tablePosition)reply.header('X-FlowDoc-Table-Position','1');
+    if(columns?.columnTables)reply.header('X-FlowDoc-Column-Tables','1');
+  }
+  app.get(api+'/fonts',async(_,reply)=>{
+    if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1')
+      return reply.type('application/json').send(await readFile(process.env.PERSONAL_FONT_CATALOG));
+    const value=await fontCatalog(pool);
+    advertiseColumns(reply);
+    return {ok:true,value};
+  });
   app.get(api+'/catalog',async(req,reply)=>{
     const user=await identity(req);if(!user)return reply.code(401).send();
     const {rows}=await pool.query(`SELECT t.tpl_id AS "templateId", t.tpl_doc_key AS "docKey",t.tpl_name AS name,NULL::text AS description,
@@ -111,7 +139,17 @@ export async function registerLibrary(app,pool,options={}){
     app.route({method,url:api+path,async handler(req,reply){
       const user=await identity(req);if(!user)return reply.code(401).send();
       const service=createAuthoring(pool,user.principal,{imagesEnabled:false,maxOutstanding:1});
-      const result=operation==='createInitial'?await service.createInitial(req.body):await service[operation](req.params.id,req.body);
+      const trial=process.env.FLOWDOC_PERSONAL_ROW_TRIAL==='1'?{pool,principal:user.principal}:undefined;
+      const result=operation==='createInitial'?await service.createInitial(req.body):
+        operation==='get'?await readPersonalDraft(service,req.params.id,req.headers,trial):
+        trial&&req.body?.edits?await service.saveTableText(req.params.id,req.body,req.headers['x-flowdoc-row-ack']==='1'):
+        await service.save(req.params.id,req.body);
+      if(operation==='get'&&result.ok){
+        advertiseColumns(reply);
+        reply.header('Cache-Control','private, no-store');
+        if(result.gzip)reply.header('Content-Encoding','gzip');
+        if(result.serialized!==undefined)return reply.type('application/json; charset=utf-8').send(result.serialized);
+      }
       const code=result.issues?.[0]?.code;
       return reply.code(result.ok?(method==='POST'?201:200):code==='TEMPLATE_NOT_FOUND'?404:code==='STORAGE_FAILED'?503:code==='STALE_CURRENT'||code==='TEMPLATE_IDENTITY_CONFLICT'?409:422).send(result);
     }});

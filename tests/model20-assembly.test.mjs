@@ -2,9 +2,21 @@ import {it,expect} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {validateTemplate,prepareGeneration,composeDocument} from '@flowdoc/core';
-import {decompose,assemble,checkRecord} from '../dist/templates/assembly.js';
+import {decompose,assemble,checkRecord,assemblePreviewRecord} from '../dist/templates/assembly.js';
 import {reconcileDefinition} from '../dist/authoring/adapter.js';
 import {model20Fixture} from './helpers/model20.mjs';
+
+it('decodes saved preview sections before checking ownership and preserves the Core fingerprint',()=>{
+ const original=decompose(model20Fixture({rich:true}),randomUUID);
+ const sections=original.sections.map(({payload,...row})=>({...row,payloadText:JSON.stringify(payload)}));
+ const sent={...original,sections};
+ const actual=assemblePreviewRecord(sent),expected=assemble(original,1);
+ expect(actual).toEqual(expected);
+ expect(valid(actual).fingerprint).toBe(valid(expected).fingerprint);
+ expect(()=>assemblePreviewRecord({...sent,sections:[{...sections[0],payloadText:'{'}]})).toThrow();
+ sections[1].id=sections[0].id;
+ expect(()=>assemblePreviewRecord(sent)).toThrow();
+});
 const valid=t=>{const v=validateTemplate(t);expect(v.ok,JSON.stringify(v)).toBe(true);return v.value;};
 it.each([1,2])('roundtrips model20 schema%s without duplicating definition keys or losing owned content',schemaVersion=>{
  const t=model20Fixture({rich:true,schemaVersion}),before=structuredClone(t),v=valid(t),r=decompose(t,randomUUID);
@@ -55,4 +67,19 @@ it('roundtrips numeric field payloads and structured Formula with existing varia
  expect(record.variables.find(v=>v.key==='amount')).toMatchObject({typeId:110007,payload:{default:12.5}});
  expect(record.variables.find(v=>v.key==='total')).toMatchObject({typeId:110007,payload:{formula:fields.total.formula}});
  expect(assemble(record,template.version)).toEqual(template);
+});
+
+it('roundtrips date fields and their metadata in global, header and nested row storage',()=>{
+ const template=model20Fixture();
+ const date={type:'date',timeZone:'Asia/Bangkok',default:'2028-02-29'};
+ template.globalSchema.fields.issueDate=date;
+ template.sections[0].header.inputSchema.fields.shipDate={type:'date'};
+ template.sections[0].inputSchema.fields.rows={type:'array',items:{type:'object',fields:{eta:{type:'date',required:true}}}};
+ const record=decompose(template,randomUUID);
+ const dates=record.variables.filter(v=>v.typeId===110008);
+ expect(dates.map(v=>v.key).sort()).toEqual(['eta','issueDate','shipDate']);
+ expect(dates.find(v=>v.key==='eta').parentId).toBe(record.variables.find(v=>v.key==='rows').id);
+ const restored=assemble(record,template.version);
+ expect(restored).toEqual(template);
+ expect(valid(restored).fingerprint).toBe(valid(template).fingerprint);
 });

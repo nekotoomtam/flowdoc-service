@@ -26,6 +26,8 @@ COPY \
      trials/permission/company-import.mjs \
      trials/permission/company-library.mjs \
      trials/permission/company-measurements.mjs \
+     trials/permission/measurement-render.mjs \
+     trials/permission/measurement-pages.py \
      trials/permission/company-offboarding.mjs \
      trials/permission/company-preview.mjs \
      trials/permission/company-releases.mjs \
@@ -37,7 +39,11 @@ COPY \
      trials/permission/postman-collection.mjs \
      trials/permission/permission-audit.mjs \
      trials/permission/permission-identity.mjs \
+     trials/permission/preview-static-cache.mjs \
      trials/permission/personal-library.mjs \
+     trials/permission/personal-draft-open.mjs \
+     trials/permission/personal-row-trial.mjs \
+     trials/permission/personal-body-columns.mjs \
      trials/permission/scope-editor.mjs \
      trials/permission/tag-management.mjs \
      trials/permission/workspace-api-keys.mjs \
@@ -52,6 +58,13 @@ RUN ln -s /app /candidate && mkdir /app/temp /app/output /app/staging && chown -
 USER 10001:10001
 ENTRYPOINT ["node","dist/cli.js"]
 CMD ["--help"]
+
+FROM runtime AS company-import
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-tha \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r runtime/pdf-import/requirements.txt
+USER 10001:10001
 
 FROM runtime AS verification
 COPY README.md ./README.md

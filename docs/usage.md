@@ -1,6 +1,12 @@
-# คู่มือใช้งาน FlowDoc Service 0.6.2
+# คู่มือใช้งาน FlowDoc Service 0.6.3
 
-Service `0.6.2` pins Core `0.6.1` at `898259a`, the source used by the browser Preview Worker.
+Service `0.6.3` ใช้ Core `0.6.2` จาก `20fd3b9` สำหรับช่องวันที่ ตารางในคอลัมน์เนื้อหา และการจัดหน้าตารางเป็นช่วง
+ให้ build กับ Frontend ที่สร้าง Browser Worker จาก Core commit เดียวกัน
+เมื่อเปิด `FLOWDOC_PERSONAL_BODY_COLUMNS=1` ในพื้นที่ส่วนตัว ให้ตรวจว่า
+การอ่านคลังฟอนต์และร่างส่ง `X-FlowDoc-Column-Tables: 1` เมื่อ Worker และ Service
+ใช้ Core ตรงกัน ตัวจัดหน้าพร้อมทำงาน และแพ็กเกจระบุ `bodyColumnTables`
+ก่อนเปลี่ยนชุดให้สำรองฐานข้อมูล ตรวจการอัปเกรดถึง 059 บนสำเนา แล้วลองบันทึกและเปิดร่างซ้ำ
+การกลับไปใช้รุ่นเก่าต้องใช้ฐานข้อมูลที่มีประวัติการอัปเกรดตรงกับรุ่นนั้น และเก็บงานที่แก้หลังสลับไว้ก่อน
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check `vendor/manifest.json` at that archived ref when rebuilding an existing installation.
 
@@ -11,21 +17,21 @@ experimental resource-profile configuration. This guide does not promote a
 release, installation, shared FlowDoc readiness or cross-repository status;
 Project Control governs those claims.
 
-## ชุดส่งมอบ Service 0.6.2
+## ชุดส่งมอบ Service 0.6.3
 
-ชุดนี้ใช้ Core `898259a` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
+ชุดพัฒนานี้ใช้ Core `20fd3b9` ตามไฟล์และ SHA-256 ใน `vendor/manifest.json`
 ก่อนเปลี่ยนอิมเมจ ให้หยุดรับงานใหม่และให้อิมเมจเดิมทำงานในคิวให้จบ รวมถึงงานตรวจฟอนต์ที่ยังค้าง
 งานเดิมเก็บ checksum ของ Core ตอนรับงานไว้ แม้เลขรุ่น Core ตรงกัน การสลับไปใช้ไฟล์คนละชุดอาจทำให้งานเดิมจบด้วย `RENDERER_PIN_MISMATCH`
 สำรองฐานข้อมูล ไฟล์ และการตั้งค่าไว้ด้วยกัน เมื่อติดตั้งให้ตรวจ checksum กับอิมเมจที่ใช้จริงแล้วลอง Preview และออก PDF จากโครงเดียวกัน
 สำหรับ Editor บริษัทในชุดทดลอง ให้ build อิมเมจ Preview จาก Service และไฟล์ Editor ชุดเดียวกับที่จะเปิด โดยรันจากโฟลเดอร์ Service หลัง build ทั้งสองส่วนแล้ว
 
 ```powershell
-node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:0.6.2 flowdoc-company-preview:service-0.6.2
-$env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.2'
+node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:0.6.3 flowdoc-company-preview:service-0.6.3
+$env:FLOWDOC_COMPANY_PREVIEW_IMAGE = 'flowdoc-company-preview:service-0.6.3'
 ```
 
 เริ่ม Service ชุดทดลองด้วยค่านี้ ตัวระบบตรวจ SHA-256 ของ Core ในอิมเมจ Preview ก่อนเปิดให้แสดงกระดาษหรือส่งออก PDF
-Workspace รุ่นนี้ใช้ migration ถึง 056 ก่อนเริ่มแอป ใช้ Service และ Core ที่ตรึง checksum ไว้เป็นคู่ตาม manifest
+Workspace รุ่นนี้ใช้ migration ถึง 059 ก่อนเริ่มแอป ใช้ Service และ Core ที่ตรึง checksum ไว้เป็นคู่ตาม manifest
 
 ### สร้างอิมเมจเว็บ Workspace พร้อม Preview
 
@@ -38,12 +44,14 @@ node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:work
 
 อิมเมจ `flowdoc-service:workspace` รวมหน้าเข้าสู่ระบบ คลังบัญชี Editor ตัวจัดหน้า Preview และชุดส่งออก PDF/Word จาก checkout ที่ใช้ build ตรวจ pin ของ Core ระหว่างประกอบอิมเมจ ทางรันเดิมที่ใช้ตัวจัดหน้าเป็นอิมเมจแยกยังใช้เป้าหมาย `worker` ได้
 
-ก่อนเริ่ม Service ให้ใช้ CLI จากอิมเมจเดียวกันรัน `migrate` กับฐาน Workspace ที่จะใช้ ชุดนี้มี migration ถึง 056 บัญชีและข้อมูลเดิมต้องมาจากการกู้ฐานที่ตรงกัน ใช้ `DATABASE_URL` จากไฟล์ค่าตั้งเครื่องและระบุ `FLOWDOC_WORKSPACE_ORIGIN` เป็น URL ที่เบราว์เซอร์ใช้จริง ตัวอย่างรันพอร์ตทดลองบนเครื่องโดยใช้เครือข่ายที่เข้าถึงฐานได้
+ก่อนเริ่ม Service ให้ใช้ CLI จากอิมเมจเดียวกันรัน `migrate` กับฐาน Workspace ที่จะใช้ ชุดนี้มี migration ถึง 059 บัญชีและข้อมูลเดิมต้องมาจากการกู้ฐานที่ตรงกัน ใช้ `DATABASE_URL` จากไฟล์ค่าตั้งเครื่องและระบุ `FLOWDOC_WORKSPACE_ORIGIN` เป็น URL ที่เบราว์เซอร์ใช้จริง ตัวอย่างรันพอร์ตทดลองบนเครื่องโดยใช้เครือข่ายที่เข้าถึงฐานได้
 
 ```powershell
 docker run --rm --network $workspaceNetwork --env-file $workspaceEnv --entrypoint node flowdoc-service:workspace /app/dist/cli.js migrate
 docker run --init --network $workspaceNetwork --env-file $workspaceEnv -p 127.0.0.1:5421:5421 -e HOST=0.0.0.0 -e PORT=5421 -e FLOWDOC_WORKSPACE_ORIGIN=http://127.0.0.1:5421 flowdoc-service:workspace
 ```
+
+ถ้าเปิด Workspace ผ่าน HTTPS หลายชุดบน hostname เดียวกัน ให้ตั้ง `FLOWDOC_WORKSPACE_SESSION_COOKIE_SUFFIX` เป็นค่าต่างกัน ใช้อักษรอังกฤษตัวเล็กหรือตัวเลข 1–32 ตัว ค่า `5000` จะใช้ชื่อคุกกี้ `__Host-flowdoc-workspace-5000` และตั้งชื่อคุกกี้ของหน้า Guide ตามกัน เมื่อเว้นค่าจะใช้ชื่อคุกกี้เดิม
 
 เมื่อนำฐานเดิมมาใช้ ให้ผูกที่เก็บฟอนต์ที่ตรงกับฐานผ่าน `FONT_STORAGE_DIR` และที่เก็บภาพพื้นหลังกระดาษเดิมผ่าน `FLOWDOC_SECTION_BACKGROUND_DIR` ที่เก็บภาพใช้โฟลเดอร์ตาม UUID ของโครง ภายในเก็บ `sections.json` และไฟล์ภาพชื่อ SHA-256 ตามนามสกุลเดิม ข้อมูลทั้งสองส่วนต้องย้ายพร้อมสำเนาฐานและไฟล์ของระบบ
 
@@ -61,15 +69,65 @@ Migration 032–051 เปลี่ยนชื่อคอลัมน์ Postg
 เมื่ออัปเกรดแล้วให้รัน migration ซ้ำและตรวจว่าไม่มีไฟล์ใหม่ให้ใช้ จากนั้นทดสอบส่งออก PDF และ DOCX
 รวมถึงสิทธิ์ของ Workspace หากต้องย้อนกลับ ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจจากจุดสำรองเดียวกัน
 
-## อัปเกรดเป็น migration 056
+## อัปเกรดเป็น migration 057
 
-Service `0.6.1` เผยแพร่ด้วย migration ถึง 055 ส่วน `0.6.2` เพิ่มตารางเก็บผังต้นฉบับของโครงร่างที่นำเข้าจาก PDF ใน migration 056 ใช้รายการตรวจนี้เมื่ออัปเกรดจากฐานรุ่นก่อนหน้า
+Service `0.6.2` เพิ่มตารางเก็บผังต้นฉบับของโครงร่างที่นำเข้าจาก PDF ใน migration 056 ชุดวันที่เพิ่มชนิดตัวแปร `date` ใน migration 057 ขั้นตอนนี้อ้างถึงอิมเมจชุดวันที่ที่ตรึงไว้ สำหรับสาขาพัฒนาปัจจุบันให้ดู [อัปเกรดเป็น migration 059](#อัปเกรดเป็น-migration-059)
 
 1. ตรวจเลข migration ล่าสุดและ SHA-256 ของ Core จากอิมเมจที่รันอยู่ ระงับการรับงานใหม่ก่อนสลับรุ่น แล้วรอให้งานที่ต้องเก็บผลออกจากคิวด้วยอิมเมจเดิม ตรวจคำขอตรวจฟอนต์ที่ยังเปิดอยู่ด้วย
 2. สำรอง PostgreSQL, พื้นที่เก็บเอกสารและอัปโหลด, ฟอนต์, ภาพพื้นหลัง, การตั้งค่า และอิมเมจรุ่นเดิมจากจุดเวลาเดียวกัน กู้เป็นชุดทดสอบแยกก่อน
-3. รัน `migrate` จากอิมเมจ Service 0.6.2 กับฐานที่กู้ไว้ ตรวจว่าได้ถึง 056 และรันซ้ำแล้วไม่มี migration เพิ่ม ตรวจเจ้าของโครงและไฟล์ก่อนกับหลัง สำหรับฐานที่ยังอยู่ที่ 031 ให้ตรวจรายการเดิมที่ไม่มีเจ้าของเข้า A ตาม migration 033
+3. รัน `migrate` จากอิมเมจ Service ชุดพัฒนากับฐานที่กู้ไว้ ตรวจว่าได้ถึง 057 และรันซ้ำแล้วไม่มี migration เพิ่ม ตรวจเจ้าของโครงและไฟล์ก่อนกับหลัง สำหรับฐานที่ยังอยู่ที่ 031 ให้ตรวจรายการเดิมที่ไม่มีเจ้าของเข้า A ตาม migration 033
 4. เปิด Workspace บนชุดทดสอบด้วย Frontend ที่ใช้ Core คู่เดียวกัน ลองเปิดโครงเดิมทั้งพื้นที่บริษัทและพื้นที่ส่วนตัว ออก PDF กับ Word และลอง Summary กับหน้าถัดไปของ List ด้วยกุญแจที่มีสิทธิ์เฉพาะโครงที่เลือก
 5. เมื่อต้องย้อนรุ่น ให้กู้ฐาน ไฟล์ การตั้งค่า และอิมเมจรุ่นเดิมจากชุดสำรองเดียวกัน แล้วตรวจงานเดิมและสิทธิ์อีกครั้ง
+
+## อัปเกรดเป็น migration 059
+
+Service 0.6.3 ใช้ migration `058` สำหรับร่าง Editor ใน iframe และ `059`
+สำหรับ revision ที่ส่งตรวจ เก็บสำรองฐานข้อมูล พื้นที่เก็บไฟล์ การตั้งค่า และ
+อิมเมจตามรายการก่อนหน้า ใช้คำสั่ง `migrate` จากอิมเมจชุดใหม่กับฐานที่กู้มาในแล็บ
+ฐานที่อยู่บน `056` จะเพิ่ม `057` ถึง `059` ส่วนฐานบน `057` จะเพิ่มสองรายการท้าย
+รันซ้ำเพื่อยืนยันว่ารายการที่ต้องเพิ่มว่าง
+จากนั้นเปิด Workspace และลองบันทึกร่าง ส่ง revision ให้ตรวจ และถอนสิทธิ์ขณะที่เปิด iframe
+
+## ตรวจเมนูแท็กที่ทีมมอบ
+
+ใช้ Frontend 0.1.3 คู่กับ Service 0.6.3 ตรวจว่า `GET /api/workspaces` ส่ง
+`assignedTagsCustomer` เฉพาะบัญชีที่จัดการแท็กทีมได้ในบริษัทนั้น เมื่อเปิดคลัง
+ต้องไม่มีคำขอรายชื่อแท็กทีม เปิดเมนูแล้วตรวจขอบเขตรายชื่อด้วยบัญชีที่มีสิทธิ์
+บัญชีไม่มีสิทธิ์ต้องไม่ได้รายชื่อเมื่อเข้าลิงก์ตรง ส่วนการจัดการแท็กของบริษัทใช้สิทธิ์ของตนตามเดิม
+
+## Editor ใน iframe
+
+Workspace เปิดให้สร้างเซสชัน iframe เมื่อกำหนด `FLOWDOC_EDITOR_EMBED_INTEGRATIONS`
+ใน Service เป็น JSON array แต่ละรายการมี `keyId`, `workspaceId`, `parentOrigins`,
+`templateIds` และ `users` ซึ่งจับคู่ external user ID กับ UUID ของบัญชี Workspace
+ให้ backend ของระบบที่ฝัง iframe เรียก `POST /flowdoc/v1/editor-sessions` ด้วย
+Workspace API key ที่มีสิทธิ์ `versions` บนโครงที่อนุญาต และใช้ `launchUrl`
+ที่ได้รับเป็น `src` ของ iframe บัญชีที่จับคู่ต้องมีสิทธิ์แก้ไขโครงนั้น
+
+การบันทึกใน iframe สร้าง revision ของร่างที่แยกจากต้นฉบับที่เผยแพร่ ผู้ตรวจเปิด
+revision ที่ส่งไว้ได้ตามสิทธิ์ หากบันทึกร่างรุ่นใหม่ก่อนตรวจ ให้ส่ง revision ใหม่
+เมื่อถอนสิทธิ์ การเปิดและเรนเดอร์ร่างตรวจสิทธิ์ปัจจุบัน iframe ที่เปิดอยู่ตรวจซ้ำ
+ทุก 5 วินาทีขณะที่มองเห็น และตรวจทันทีเมื่อกลับเข้ามาที่แท็บ
+
+## นำเข้า PDF ใน Workspace
+
+สร้างอิมเมจ Service ด้วย target `company-import` เพื่อรวม Poppler, Tesseract
+ภาษาไทยและอังกฤษ และไลบรารีอ่าน PDF จากนั้นประกอบอิมเมจ Workspace กับ Frontend ที่ build แล้ว
+
+```powershell
+docker build --target company-import -t flowdoc-service:company-import .
+node trials/permission/preview-build.mjs ../flowdoc-fontend flowdoc-service:company-import flowdoc-workspace:company-import workspace
+```
+
+ตั้ง `PDF_IMPORT_LAYOUT_REVIEW=1` เพื่อเปิดเส้นทางตรวจโครงจาก PDF ตั้ง
+`PDF_IMPORT_FORM_CATALOG` เป็นพาธไปยังไฟล์ JSON ที่ผู้ดูแลติดตั้งแบบอ่านอย่างเดียว
+รูปแบบไฟล์ `{ "version": 1, "forms": [...] }` ใช้รูปแบบเดียวกับคำสั่ง `run.mjs local`
+แต่ละรายการระบุขนาดหน้า เส้น ป้ายข้อความ และตำแหน่งรูปที่ใช้จับคู่ พร้อมโครงและขอบเขตฟิลด์ของฟอร์ม
+
+เมื่อหน้าที่เลือกตรงกับฟอร์มจบในหน้าเดียวกันครบทุกหน้า ระบบดึงข้อความและรูปประกอบ
+ลงร่างที่แก้ไขได้ตามลำดับหน้า ใช้ได้กับหน้าที่มีข้อความฝังและหน้าที่ต้องอ่านด้วย OCR
+ในไฟล์เดียวกัน เมื่อข้อมูลหรือภาพในหน้าที่เลือกไม่พอสำหรับจับคู่ ระบบจะแจ้งหน้าที่ต้องตรวจทานก่อนสร้างร่าง
+โครงจากแค็ตตาล็อกใช้การจัดวางของฟอร์มที่ลงทะเบียนไว้ ผู้ใช้ตรวจผลจาก Preview และ PDF ที่ส่งออกได้
 
 ## คลังโครง EzySuite
 
@@ -305,7 +363,7 @@ validation ครบ การจำกัดคอลัมน์ไม่ใ�
 ถ้าต้องบังคับขอบเขตดังกล่าวที่ฐานข้อมูล ต้องทบทวนแบบ write gateway/policy แยก
 ก่อนให้สิทธิ์จริง รอบตรวจสิทธิ์นี้ไม่ได้เพิ่ม gateway หรือเปลี่ยน runtime
 
-Service 0.6.2 ชุดนี้ตรึง Core `0.6.1` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
+Service 0.6.3 ชุดนี้ตรึง Core `0.6.2` ผ่าน vendor/manifest.json ให้ตรวจ checksum ก่อน
 build. รองรับ DOCX เซลล์รวม, border none, Area สุดท้ายชิดล่าง และการปรับ
 ขอบเซลล์ native โดยคง line height. ชุดทดสอบ Service รวมและคู่มือ/plugin ต้อง
 ผ่านก่อนเรียกพร้อม release; ไม่ใช่ผลติดตั้งจริง. ดูข้อจำกัด DOCX ด้านท้าย.
@@ -366,7 +424,7 @@ vendor/source identity ของ candidate นี้ให้ครบถึง0
 รอบเตรียมนี้ตรวจเฉพาะ migration/API ในฐานทดสอบแยก ยังไม่ใช่ผล deploy
 หรือผลการติดตั้งจริง
 
-รุ่นนี้มีทางประมวลผล task (migration024) ใช้ Core0.6.1 จาก
+รุ่นนี้มีทางประมวลผล task (migration024) ใช้ Core0.6.2 จาก
 vendor/manifest.json อ่านข้อมูลที่ normalize แล้วจากไฟล์ เตรียมภาพทีละรายการ
 และส่ง feedback กับ PDF แบบ multipart โดยไม่รวม PDF ทั้งก้อนใน RAM.
 มี `/documents` และ FlowDocMake manage_document_task เมื่อเปิด task credentials
@@ -422,7 +480,7 @@ Owner: flowdoc-service. คู่มือนี้อธิบาย CLI, HTTP 
 `docs/domains/flowdoc-page-system-roadmap-2026-10-10.md`
 รูปแบบแม่แบบเป็นอำนาจของ Core ดู [คู่มือสร้างแม่แบบ](../../flowdoc-core/docs/template-guide.md)
 
-คู่มือนี้ตาม Service 0.6.2/Core 0.6.1 อ้างอิงรุ่นที่เผยแพร่จาก snapshot และ
+คู่มือนี้ตาม Service 0.6.3/Core 0.6.2 อ้างอิงรุ่นที่เผยแพร่จาก snapshot และ
 annotated tag หลังผ่านเกณฑ์ออกรุ่น ไม่อนุมานจากชื่อ image. candidate นี้รองรับ model20 ทั้ง font schemaVersion 1
 (Sarabun เดิม) และ 2 (คลังฟอนต์). เลข schema, รุ่นฟอนต์, รุ่นแม่แบบ และรุ่น Service
 เป็นคนละค่า. คำสั่ง publish ด้านล่างคือเผยแพร่เวอร์ชันแม่แบบ ไม่ใช่ Git release;
@@ -471,12 +529,12 @@ proxy; ไม่เพิ่ม CORS หรือ static route ให้ product
 sectionKey/instanceKey ตาม contract; อ่านค่าที่ประกาศจริง ห้ามเดา key จากชื่อหรือ UUID.
 
 ใช้ Docker Desktop แบบ Linux containers บนเครื่อง x64 และ PowerShell 7
-เปิด terminal ในโฟลเดอร์ flowdoc-service ที่มีโค้ด Service 0.6.2
+เปิด terminal ในโฟลเดอร์ flowdoc-service ที่มีโค้ด Service 0.6.3
 ไม่ต้องติดตั้งฐานข้อมูล Python หรือ Core แยกบนเครื่อง เพราะ image รวมไว้แล้ว
 การ build ครั้งแรกต้องเชื่อมต่ออินเทอร์เน็ต
 
-Compose และ `.env.example` ใช้ `flowdoc-service:0.6.2` สำหรับ registry กับ API
-และ `flowdoc-service-tests:0.6.2` สำหรับการทดสอบ ถ้ามีไฟล์ env เดิม
+Compose และ `.env.example` ใช้ `flowdoc-service:0.6.3` สำหรับ registry กับ API
+และ `flowdoc-service-tests:0.6.3` สำหรับการทดสอบ ถ้ามีไฟล์ env เดิม
 ให้ตรวจ `FLOWDOC_REGISTRY_IMAGE` และ `FLOWDOC_VERIFY_IMAGE` เพราะค่าที่ตั้งไว้มีผลแทนค่าเริ่มต้น
 ตัวอย่างด้านล่างใช้ชื่ออิมเมจแยกสำหรับการทดลอง ให้ตรวจ source, Core pin และ image ID ของชุดที่ build
 ไม่คัดลอกไฟล์ env ใหม่ทับการติดตั้งเดิม และไม่ใช้ขั้นตอนทดลองนี้อัปเกรดข้อมูลจริง
@@ -488,7 +546,7 @@ if (Test-Path .env.manual) { throw '.env.manual มีอยู่แล้ว �
 $manualPassword = [guid]::NewGuid().ToString('N')
 @(
   "FLOWDOC_DB_PASSWORD=$manualPassword"
-  'FLOWDOC_REGISTRY_IMAGE=flowdoc-service:manual-0.6.2'
+  'FLOWDOC_REGISTRY_IMAGE=flowdoc-service:manual-0.6.3'
   'FLOWDOC_API_PORT=4318'
   'EXPORT_RETAIN_FILES=false'
 ) | Set-Content -Encoding utf8 .env.manual
@@ -868,7 +926,7 @@ job ตรึงฟอนต์/ไฟล์/license ที่รับไว้
 ส่วนนี้อธิบายโค้ดช่วง 1 ที่ยังไม่ออก tag/ติดตั้ง; ไม่ใช่คำสั่งของ release 0.4.0 เดิม.
 ข้อตกลงร่วมอยู่ Project Control
 `docs/domains/flowdoc-font-height-adjustment-design-plan-2026-10-16.md` ข้อ 7.
-ชุดพัฒนาปัจจุบันตรึง Core `0.6.1` และใช้ constant วิธีวัดจากแพ็กเกจจริง.
+ชุดพัฒนาปัจจุบันตรึง Core `0.6.2` และใช้ constant วิธีวัดจากแพ็กเกจจริง.
 Core export `calculateFontHeightAdjustment` เป็น pure API รับ pt และ metric ต้นทาง/ปลายทาง
 แล้วคืน pt ที่ปัด half-up หกตำแหน่ง หรือ error; ไม่เขียน draft และไม่เปลี่ยน renderer.
 เครื่องมือ propose/confirm ของช่วง 3 มีแล้วตามข้อ 8.2; ต้องยืนยันก่อนเปลี่ยน pt.
@@ -1031,7 +1089,7 @@ until their original expiry. A minimal credential entry has token (at least32
 characters), ownerKey, principalId, docKeys array and taskRead boolean; supply
 trusted server identities, never caller-claimed identities. Do not commit secrets.
 Use the same override file for migration/start/stop. Check actual Init=true,
-Service/Core versions and archive SHA, migrations through 056, authenticated
+Service/Core versions and archive SHA, migrations through 059, authenticated
 feedback/PDF/hash/closing boundary, denied-owner lookup and interruption cleanup
 in an isolated instance before enabling real requests. Backup task storage and
 credentials consistently with the DB. Roll back using a matching DB/files/image
@@ -1177,14 +1235,14 @@ Control ไม่ใช่คำสั่งติดตั้ง release. ใ�
 DOCX มี pageCount:null และต้องอัปเดตฟิลด์/สารบัญใน Word; ห้ามอนุมานว่าตรวจ Word แล้ว
 จากการสร้างไฟล์สำเร็จ. ตัวเขียนเก็บข้อมูลระหว่างสร้างและจำกัดไฟล์32MiB.
 บางความสัมพันธ์ข้อความ/ภาพที่เกินกรอบยังเป็นข้อจำกัดชัดเจน. Candidate ที่ตรึง
-`flowdoc-core-0.6.1-898259a.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
+`flowdoc-core-0.6.2-20fd3b9.tgz` รองรับภาพใน body ที่ระบบตรวจว่า
 ใช้ไม่ได้แล้ว: บันทึก diagnostics ก่อนส่งตำแหน่งภาพให้ Core ผ่านสัญญา
 `docx-image-omissions/1` แล้วสร้าง DOCX ที่ส่งสำเร็จแต่ completeness เป็น partial.
 คงกรอบภาพเดิม ข้อความและภาพตำแหน่งอื่น ไม่มีภาพสมมติหรือ PDF fallback.
 ไม่มี HTTP field ให้ client เลือกละภาพเอง; ตำแหน่งที่ไม่รองรับยังปฏิเสธตามเดิม.
 การเรียก Core โดยไม่ระบุสัญญานี้ยังเข้มงวดเหมือนเดิม. Startup ปฏิเสธ Core
 ที่ไม่มี capability ตรงรุ่นก่อนเปิด DB pool/listener. ตรวจชื่อ archive/hash ใน
-manifest และ lockfile ให้ตรงกัน; ชุดนี้ไม่เพิ่ม migration หรือเปลี่ยนเพดาน.
+manifest และ lockfile ให้ตรงกัน ใช้ migration ถึง 059 กับสาขาพัฒนา.
 เครื่องมือ FlowDocMake task เดิมอ่านผล PDF; ยังไม่เพิ่ม DOCX UX ให้เครื่องมือนั้น.
 หลังเริ่ม candidate ให้ตรวจ health, authoring contract, Core archive checksum
 และส่งเอกสารเล็กทั้งสองชนิดก่อนใช้งานเพิ่มเติม. ตรวจ Word ของเอกสารเล็กสี่ไฟล์แล้ว;

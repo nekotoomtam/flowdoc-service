@@ -1,13 +1,17 @@
-import {createHash,randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import * as core from '@flowdoc/core';
+import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {validateTemplate,prepareGeneration,composeDocument,loadBundledResources,loadLibraryFonts} from '@flowdoc/core';
 import {layoutPreview} from './trial-engine-layout.mjs';
 import {trialImages} from './trial-preview-images.mjs';
-import {markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
+import {markBlankDates,markBlankNumbers,markBlankRuns,previewInput,trialBindings} from './trial-preview-bindings.mjs';
 import {createTrialExports} from './trial-export.mjs';
-import {glyphPaths,projectOriginalPage} from './preview-page.mjs';
+import {glyphPaths,hashPages} from './preview-page.mjs';
+import {projectTrialPage as projectOriginalPage} from './trial-preview-projection.mjs';
 import {projectImportedLayout} from './layout-strokes.mjs';
+import {assemblePreviewRecord} from '../dist/templates/assembly.js';
 
 class InputError extends Error{
   constructor(result){super('Invalid render input');this.issues=result.issues.slice(0,20).map(({code,path})=>({code,path}));}
@@ -27,7 +31,12 @@ async function loadResources(snapshot){
   const faces=new Map(snapshot.bindings.map(f=>[f.faceId,{...local(f),licenses:f.licenses.map(local)}]));
   return take(await loadLibraryFonts(base,[...faces.values()]));
 }
-async function render({draft,body,operation,snapshot,importLayout}){
+async function render({draft,body,operation,snapshot,importLayout,segment},validated,sliced=false,windowIndex){
+  if(segment){
+    if(operation!=='preview'||snapshot.definitionFingerprint!==segment.fontFingerprint)throw Error('Invalid segment');
+    sliced=true;
+    windowIndex=segment.start?.page??0;
+  }
   const resourcesFor=()=>loadResources(snapshot);
   if(operation==='export'){
     const projectPdfBorders=importLayout?((pages,sections)=>{
@@ -52,25 +61,42 @@ async function render({draft,body,operation,snapshot,importLayout}){
   }
   const started=performance.now();
   const {definition}=draft,{trial}=body;
-  const template=take(validateTemplate(definition));
+  const template=validated??take(validateTemplate(definition));
   const sample={docKey:draft.docKey,version:definition.version,data:trial.data,sections:trial.sections};
   const resources=await resourcesFor();
   let engineMs=0;
-  async function layout(blanks){
-    const {input,marks}=previewInput(sample,blanks);
+  const schedule=sliced&&typeof core.layoutPreviewInSlices==='function'?createPageSchedule():undefined;
+  async function layout(blanks,omitDates=false){
+    const {input,marks}=previewInput(sample,blanks,definition);
     const prepared=take(prepareGeneration(template,input));
     const resolved=take(composeDocument(template,prepared));
     markBlankRuns(resolved,marks);markBlankNumbers(definition,resolved,trial.numberBlanks);
+    markBlankDates(definition,resolved,sample,trial.dateBlanks,omitDates);
     const {assets,dimensions}=await trialImages(trial.images,resolved);
     const start=performance.now();
-    const result=await layoutPreview(resolved,resources,dimensions);
+    if(schedule&&Number.isInteger(windowIndex)&&!importLayout&&!trial.focus&&!trial.images.length&&
+       !trial.numberBlanks?.length&&!trial.dateBlanks?.length&&definition.sections.length===1&&
+       !Object.values(definition.sections[0].inputSchema.fields).some(field=>field.formula)&&
+       typeof core.layoutPreviewWindow==='function'){
+      const window=await core.layoutPreviewWindow(resolved,resources,windowIndex,AbortSignal.timeout(105000),segment);
+      if(window?.needRows)return {needRows:true};
+      if(window){
+        engineMs+=performance.now()-start;
+        return {result:{ok:true,value:window.draw},window,prepared,resolved,assets};
+      }
+    }
+    if(segment)throw Error('Unsupported segment');
+    const result=schedule
+      ?await core.layoutPreviewInSlices(resolved,resources,dimensions,schedule,AbortSignal.timeout(105000))
+      :await layoutPreview(resolved,resources,dimensions);
     engineMs+=performance.now()-start;
     return {result,prepared,resolved,assets};
   }
   let laidOut=await layout(trial.blanks),blankMarkersOmitted=false;
+  if(laidOut.needRows)return {status:200,needRows:true};
   // A label can wrap in a fixed band even when the document's actual blank value fits.
-  if(!laidOut.result.ok&&trial.blanks?.length&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
-    const fallback=await layout([]);
+  if(!laidOut.result.ok&&(trial.blanks?.length||trial.dateBlanks?.length)&&laidOut.result.issues.some(issue=>issue.code==='LAYOUT_FAILED')){
+    const fallback=await layout([],true);
     if(fallback.result.ok){laidOut=fallback;blankMarkersOmitted=true;}
   }
   const {result,prepared,resolved,assets}=laidOut;
@@ -79,8 +105,25 @@ async function render({draft,body,operation,snapshot,importLayout}){
   if(projected)draw.pages=projected.pages;
   const paths=await glyphPaths(draw,resources),bindings=trialBindings(definition,resolved,sample,draw);
   const projection={draw,bindings,paths,fonts:Object.keys(paths)};
+  if(laidOut.window){
+    const {index,first,more}=laidOut.window;
+    const definitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
+    const project=i=>{
+      const page=projectOriginalPage(projection,i);
+      page.sectionDefinitionId=definitions.get(page.sectionId);
+      return page;
+    };
+    const priorityPages=[];
+    for(let i=first;i<draw.pages.length;i++)if(i!==index)priorityPages.push([i,project(i)]);
+    const vendor=JSON.parse(await readFile(new URL('./vendor.json',import.meta.url),'utf8'));
+    // knownPages is a lower bound until the natural end. Never issue an
+    // export proof, full-book hash or reusable Preview ID for a window.
+    return {status:200,...(segment?{cursors:laidOut.window.cursors}:{}),body:{renderPath:'service-window',paged:true,more,knownPages:draw.pages.length,
+      pageIndex:index,pages:[project(index)],priorityPages,revision:draft.revision,fingerprint:draft.fingerprint,
+      engineVersion:vendor.version,blankMarkersOmitted,engineMs,renderMs:performance.now()-started}};
+  }
   const pages=draw.pages.map((_,index)=>projectOriginalPage(projection,index));
-  const layoutHash=createHash('sha256').update(JSON.stringify(pages)).digest('hex');
+  const layoutHash=hashPages(pages);
   const sectionDefinitions=new Map(resolved.sections.map(section=>[section.sectionId,section.definitionId]));
   pages.forEach((page,index)=>{page.sectionDefinitionId=sectionDefinitions.get(draw.pages[index].sectionId);});
   const formulaResults=[];
@@ -98,10 +141,47 @@ async function render({draft,body,operation,snapshot,importLayout}){
     layoutHash,workerFonts,blankMarkersOmitted,...(projected?{importStrokeWarnings:projected.warnings}:{}),renderPath:'engine-layout',engineMs,renderMs:performance.now()-started},
     assets:[...assets].map(([id,asset])=>({id,type:asset.type,bytes:asset.bytes.toString('base64')}))};
 }
+async function readInput(){
+  const chunks=[];for await(const part of process.stdin)chunks.push(part);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+async function checkSavedDraft(){
+  const [record]=await once(process,'message');
+  const definition=assemblePreviewRecord(record);
+  const checked=validateTemplate(definition);
+  process.send(checked.ok?checked.value.fingerprint:null);
+  return take(checked);
+}
+function createPageSchedule(){
+  let last=0,until;
+  return async progress=>{
+    const pages=progress.closedPages;
+    if(pages<=last||(until===undefined?pages>2&&pages%8!==0:pages<until))return;
+    last=pages;
+    const resumed=once(process,'message',{signal:AbortSignal.timeout(10000)});
+    process.send({kind:'layout-paused',pages});
+    const [reply]=await resumed;
+    if(reply?.kind!=='layout-resume'||reply.pages!==pages)throw Error('Unexpected layout response');
+    until=reply.until;
+    if(until!==undefined&&(!Number.isSafeInteger(until)||until<=pages||until>Math.min(2000,pages+8)))
+      throw Error('Unexpected layout interval');
+  };
+}
+async function savedPreview(){
+  // The API checks the current revision, reference set and font snapshot
+  // before writing to stdin. Keep only Core's validated copy while waiting.
+  const template=await checkSavedDraft();
+  const {revision,fingerprint,trial,snapshot,importLayout,sliced,windowIndex}=await readInput();
+  if(fingerprint!==template.fingerprint||snapshot?.definitionFingerprint!==fingerprint)
+    throw Error('Preview fingerprint changed');
+  const {definition}=template;
+  const draft={definition,docKey:definition.docKey,templateId:definition.templateId,revision,fingerprint};
+  return render({draft,body:{trial},operation:'preview',snapshot,importLayout},template,sliced===true,windowIndex);
+}
 let result;
 try{
-  const chunks=[];for await(const part of process.stdin)chunks.push(part);
-  result=await render(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  result=process.send&&process.argv[2]==='--saved-preview'
+    ?await savedPreview():await render(await readInput());
 }catch(error){
   result=error instanceof InputError?{status:422,body:{issues:error.issues}}:
     /^invalid_(image|blank)/.test(error.message)?{status:422,body:{error:error.message}}:

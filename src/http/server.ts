@@ -46,7 +46,7 @@ export function createServer(deps:{pool:Pool;outputs:Outputs;isReady:()=>boolean
  const workspace=deps.workspace;
  if(workspace){
   app.register(async routes=>mountWorkspaceBrowser(routes,deps.pool,workspace));
-  app.register(registerEzySuiteApi,ezysuite);
+  app.register(registerEzySuiteApi,{...ezysuite,workspace});
   return app;
  }
  if(process.env.FLOWDOC_TRIAL_EZYSUITE_TAGS==='1')app.register(registerEzySuiteApi,ezysuite);

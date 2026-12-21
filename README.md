@@ -1,11 +1,16 @@
 # FlowDoc Service
 
-Service `0.6.2` pins Core `0.6.1` at `898259a`, the source used by the browser Preview Worker.
+Service `0.6.3` pins Core `0.6.2` source `20fd3b9`
+for date fields, tables in body columns and incremental table layout. Build the Preview image with the Frontend Browser Worker
+generated from the same Core source. Personal workspaces advertise
+`X-FlowDoc-Column-Tables` on the font catalog and draft reads only when
+body columns are enabled, the renderer is ready, both Core identities match
+and the pinned package declares `bodyColumnTables`.
 
 The first Service v0.6.0 snapshot (352260c, Core 0.5.6 at db89351) is preserved at `archive/service-v0.6.0-first`. Check `vendor/manifest.json` at that archived ref when rebuilding an existing installation.
 
 The exact Linux Core archive and checksum are recorded in `vendor/manifest.json`.
-It accepts model20 only and requires migrations through 056. Models18/19 need
+It accepts model20 only and requires migrations through 059. Models18/19 need
 explicit offline conversion into a new namespace; no automatic rewrite or
 deletion is performed. M1 preserves Menu textboxes while correcting eligible
 merged Module label insets. Native DOCX continuation labels are still not
@@ -23,13 +28,17 @@ namespace, never with old binaries against an upgraded DB. The Oracle-tested
 512MiB worker guarantee requires a separately prepared host broker/cgroup
 deployment and required isolation mode; existing Compose does not provision it.
 For an existing installation, follow the
-[upgrade and rollback checklist](docs/usage.md#อัปเกรดเป็น-migration-056).
+[upgrade and rollback checklist](docs/usage.md#อัปเกรดเป็น-migration-059).
+For the optional embedded Editor, see the
+[Workspace integration settings](docs/usage.md#editor-ใน-iframe).
+For Company PDF Import with local OCR and registered forms, see the
+[Company Import runtime and settings](docs/usage.md#นำเข้า-pdf-ใน-workspace).
 Use the matching Model 20 FlowDocMake profile documented in Project Control.
 Git publication and runtime installation are separate steps.
 
-## Service 0.6.2 and Core 0.6.1
+## Service 0.6.3 and Core 0.6.2
 
-This candidate pins Core `0.6.1` through `vendor/manifest.json`; verify its checksum
+This candidate pins Core `0.6.2` through `vendor/manifest.json`; verify its checksum
 before building. It includes native DOCX vertical merges, borderless tables,
 final-Area alignment and native cell-margin adaptation. Full Service acceptance
 is recorded separately in Project Control, not inferred from Core tests.
@@ -38,10 +47,10 @@ The Git tag identifies the delivery. See the usage guide before changing an inst
 Sections explicitly describing0.5.0 below document the earlier delivery; the
 current candidate package/archive identity is always `vendor/manifest.json`.
 
-For a locally built private candidate use `FLOWDOC_REGISTRY_IMAGE=flowdoc-service:0.6.2`.
+For a locally built private candidate use `FLOWDOC_REGISTRY_IMAGE=flowdoc-service:0.6.3`.
 Set `FLOWDOC_REGISTRY_IMAGE` to the explicitly recorded integration image tag
-or digest. The generic `:0.6.2` tag alone does not identify this candidate.
-Apply migrations through 056 before starting this development candidate. Migration 031 adds per-consumer document version pins. For multipart document requests, an explicit Document-Version takes precedence over the consumer pin. With neither, the Service selects the latest published version.
+or digest. The generic `:0.6.3` tag alone does not identify this candidate.
+Apply migrations through 059 before starting this development candidate. Migration 031 adds per-consumer document version pins. For multipart document requests, an explicit Document-Version takes precedence over the consumer pin. With neither, the Service selects the latest published version.
 Migration029 is candidate-only. It refuses legacy data without rewriting/deleting it; use a newly named model20 namespace for testing. Historical001–028 checksums remain unchanged.
 
 Migrations 032–051 rename PostgreSQL columns in place. The document request,
@@ -58,6 +67,7 @@ DOCX output, and Workspace membership on the resulting schema. To roll back,
 restore the database, storage, configuration and image from the same backup.
 
 For the Workspace web app, follow the [Workspace image build and run instructions](docs/usage.md#สร้างอิมเมจเว็บ-workspace-พร้อม-preview).
+Use the optional Workspace session cookie suffix when multiple HTTPS deployments share a hostname.
 Build the Workspace image using the Service and Frontend checkouts for the same deployment.
 
 The Workspace OpenAPI uses Workspace API keys for search, catalog counts,
@@ -66,9 +76,16 @@ template details, published versions and Schema. Service `0.6.2` retires
 catalog count. Generate files through `POST /documents` with the document token.
 Use `apiVersion` from Schema as `Document-Version` to select the same published template.
 
+Use Frontend 0.1.3 for the embedded Editor and delegated team tags.
+The optional `assignedTagsCustomer` on `GET /api/workspaces` identifies the
+customer whose delegated tags the current account can manage. The roster
+endpoint checks the same grant again. Workspace owners keep their separate
+company tag controls. See [iframe setup](docs/usage.md#editor-ใน-iframe)
+for the optional origin and user mappings.
+
 ### Manual/runtime boundaries before release
 
-| Surface | Service 0.6.2 contract |
+| Surface | Service 0.6.3 contract |
 | --- | --- |
 | Definitions | Model20 only; explicit ordered definition/instance-key calls |
 | Default download base name | definition root defaultFileName, versioned with template |
@@ -81,7 +98,7 @@ Use `apiVersion` from Schema as `Document-Version` to select the same published 
 See the matching usage guide for explicit image selection, development migration029
 (the retained v0.5.2 release used026),
 consistent DB/files backup and separately verified restore/post-install checks.
-This integration pins Core source 898259a for Thai wrapping and retains R1 prefix-fit measurement,
+The earlier Thai wrapping integration used Core `898259a`. The date-field pin retains R1 prefix-fit measurement,
 M1 merged-label inset mapping, and native text-run coalescing within
 authored spans and unchanged XML limits; the exact archive is in manifest/lock.
 Use the matching private model20 FlowDocMake candidate profile for that archive;
@@ -130,7 +147,7 @@ Attachment headers include the extension; Unicode names use `filename*` with an
 ASCII `document` fallback. Clients must support `filename*` to display Thai names.
 Internal UUID storage paths and Core business data/rendering stay unchanged.
 
-Naming was introduced in migration026; this candidate requires migrations through 056. Historical sealed
+Naming was introduced in migration026; this candidate requires migrations through 059. Historical sealed
 tasks keep the old `document` base name. Existing authoring save/read and
 immutable template registration retain the default. Authoring publication and
 installation remain separately authorized operations. This candidate accepts20 only;18/19 require explicit offline conversion into a new namespace.
@@ -162,9 +179,9 @@ remain prohibited. There is no automatic conversion, deployment or release.
 
 Owner: flowdoc-service. Repository-owned commands, storage and local operation.
 Shared scope: ../flowdoc-project-control/docs/domains/flowdoc-export-mvp-r4-api-plan-2026-10-08.md.
-Package version: 0.6.2. A release identity requires an annotated tag on the
+Package version: 0.6.3. A release identity requires an annotated tag on the
 snapshot branch; a package version alone does not establish release acceptance.
-This package pins Core0.6.1 for streamed document tasks, group-label spans,
+This package pins Core0.6.2 for streamed document tasks, group-label spans,
 the bounded segmenter session, and opt-in font-height proposal/confirmation.
 The exact file/checksum/source commit are in vendor/manifest.json. Installation
 is separate from the Git release; this repository does not identify a running server.
@@ -259,10 +276,10 @@ DOCX candidate additionally requires the I6 fixture/output setup below. Tests
 create isolated schemas and temporarily alter constraints; never use shared data.
 
 For a persistent local registry, copy .env.example to .env and choose a random
-URL-safe password. Compose defaults to `flowdoc-service:0.6.2` for the registry and
-API and `flowdoc-service-tests:0.6.2` for verification. To use a custom build,
+URL-safe password. Compose defaults to `flowdoc-service:0.6.3` for the registry and
+API and `flowdoc-service-tests:0.6.3` for verification. To use a custom build,
 set `FLOWDOC_REGISTRY_IMAGE` and `FLOWDOC_VERIFY_IMAGE` to its image tags.
-Apply migrations through 056 before
+Apply migrations through 059 before
 starting this package. For fonts/authoring, add the environment override in the
 usage guide; base Compose does not pass those secrets to the API. Run:
 
@@ -289,7 +306,7 @@ decoded JSON keys in raw template, draft and HTTP request input.
 
 ## Font-aware draft and job candidate
 
-This candidate vendors Core 0.6.1 with its verified checksum in `vendor/manifest.json`.
+This candidate vendors Core 0.6.2 with its verified checksum in `vendor/manifest.json`.
 Schema 1 retains the four verified Sarabun hashes. Schema 2 uses exact library
 release/weight/style references. Save/get/validate return `fontReadiness` separately
 from the saved revision: `ready`, `blocked` or `incomplete`, with `checkedScope`
@@ -313,7 +330,7 @@ checks, queue persistence across DB restart and legacy rendering fixtures. Optio
 Results and local test credentials are separate under `artifacts/<run>`; share only
 the result/PDF files. Shared stage acceptance remains in Project Control.
 
-The administrator HTTP candidate requires migrations through 056 and both
+The administrator HTTP candidate requires migrations through 059 and both
 `FONT_ADMIN_TOKEN` (32–512 characters) and `FONT_ADMIN_PRINCIPAL`. Without them
 admin routes stay disabled; a partial configuration or a token equal to
 `AUTHORING_TOKEN` rejects startup. The authoring token receives 403 on admin
@@ -421,9 +438,8 @@ ordinary operations; admins disabling triggers are outside this guarantee.
 
 ## Package boundary
 
-This candidate vendors Core 0.6.1, installed solely from `vendor/flowdoc-core-0.6.1-898259a.tgz`.
-This model20-only candidate uses `flowdoc-core-0.6.1-898259a.tgz`;
-its exact SHA-256 is recorded in `vendor/manifest.json`.
+This model20 development checkout installs Core `0.6.2` from
+`vendor/flowdoc-core-0.6.2-20fd3b9.tgz`. Its SHA-256 is in `vendor/manifest.json`.
 The old SDK is retained in offline evidence/Git, not as an active runtime archive.
 Exact SHA256 and Core source commit are recorded in `vendor/manifest.json` and
 the lockfile; earlier candidate archives remain immutable. Service0.5.0 uses
@@ -657,7 +673,7 @@ for its one/two/six-request flow and failed-job handling.
 
 Prepared jobs send only the document and required image input to the child.
 Core validation and immutable snapshot integrity checks remain in place.
-Apply migrations through 056 using the matching CLI before starting the API.
+Apply migrations through 059 using the matching CLI before starting the API.
 
 ## Candidate model20 authoring tools
 
@@ -665,7 +681,7 @@ This local setup section describes the candidate implementation only. Shared
 scope and acceptance: ../flowdoc-project-control/docs/domains/flowdoc-template-authoring-tools-plan.md.
 It does not establish a connected AI host or release readiness.
 
-After building and applying migrations through 056 to the intended development
+After building and applying migrations through 059 to the intended development
 database, start the Service with its existing database/output configuration plus
 AUTHORING_TOKEN (a secret of at least 32 characters) and AUTHORING_PRINCIPAL
 (a stable owner name; default local-owner). Authoring stays disabled without a
@@ -800,8 +816,8 @@ installation authorization. The original0.5.0 integration used Core SHA256
 `2bec67cf379d5913cd8d6881b7eeb973b7b4159b95231e07cd04db4faf1c43b1`;
 that is historical evidence, not the current Core pin. Current version/hash/source
 are in `vendor/manifest.json`. Retain old archives and run
-`node scripts/verifyVendor.mjs` before building. Service 0.6.2 requires all
-migrations through 056; the DOCX format addition itself was migration025.
+`node scripts/verifyVendor.mjs` before building. Service 0.6.3 requires all
+migrations through 059; the DOCX format addition itself was migration025.
 
 For `POST /documents`, `Output-Format: DOCX` selects DOCX in both normal and
 `Task-Mode: queue-v1` requests. Explicit `PDF` and an omitted header keep PDF.
