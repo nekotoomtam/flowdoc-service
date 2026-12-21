@@ -119,6 +119,7 @@ export async function registerLibrary(app,pool,options={}){
   function advertiseColumns(reply){
     if(columns)reply.header('X-FlowDoc-Body-Columns','1');
     if(columns?.tablePosition)reply.header('X-FlowDoc-Table-Position','1');
+    if(columns?.columnTables)reply.header('X-FlowDoc-Column-Tables','1');
   }
   app.get(api+'/fonts',async(_,reply)=>{
     if(process.env.PERMISSION_DOCUMENT_SCOPES!=='1')
