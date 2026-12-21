@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import type {Pool} from 'pg';
 import {OperationError} from '../errors.js';
 
-const required='060_workspace_api_key_tags.sql';
+const required='061_workspace_api_tag_preview.sql';
 const directory=fileURLToPath(new URL('../../migrations/',import.meta.url));
 const requiredError=()=>new OperationError('RUNTIME_SCHEMA_REQUIRED','schema','Required database schema is not available');
 const unavailable=()=>new OperationError('RUNTIME_SCHEMA_UNAVAILABLE','schema','Runtime schema verification unavailable');

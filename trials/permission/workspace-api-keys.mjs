@@ -3,7 +3,7 @@ import {transaction} from '../../dist/db/connection.js';
 import {workspaceApiKeyDigest} from '../../dist/http/workspace-api-credential.js';
 import {companyConsumer} from '../../dist/templates/baseline.js';
 import {permissionAccounts} from './permission-identity.mjs';
-import {ownerQuery} from './scope-editor.mjs';
+import {ownerQuery,workspaceApiTags} from './scope-editor.mjs';
 
 const path='/api/workspaces/:workspaceId/api-keys';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -80,6 +80,7 @@ export function registerWorkspaceApiKeys(app,pool){
       const {workspaceId,keyId}=req.params;
       if(!uuid.test(workspaceId)||(keyId!==undefined&&!uuid.test(keyId)))return reply.code(400).send();
       const [status,body]=await transaction(pool,async client=>{
+        if(method==='GET')await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
         const {rows:[workspace]}=await client.query(String.raw`
           SELECT ws_legacy_workspace_key AS company FROM workspaces
           WHERE ws_id=$1 AND ws_kind='company' FOR SHARE`,[workspaceId]);
@@ -93,10 +94,7 @@ export function registerWorkspaceApiKeys(app,pool){
   route('GET','',async(client,workspaceId,company)=>{
     const {rows:items}=await client.query(keysQuery+' ORDER BY k.wak_revoked_at NULLS FIRST,k.wak_created_at DESC,k.wak_id',[workspaceId]);
     const {rows:documents}=await client.query(documentsQuery,[workspaceId,company,companyConsumer(company).ownerKey]);
-    const {rows:tags}=await client.query(`
-      SELECT pt_public_id AS id,pt_tag AS name FROM perm_tags
-      WHERE pt_workspace_id=$1 AND pt_provider=$2 ORDER BY pt_tag`,[workspaceId,company]);
-    return [200,{items:items.map(describeKey),documents,tags}];
+    return [200,{items:items.map(describeKey),documents,...await workspaceApiTags(client,company)}];
   });
 
   route('POST','/:keyId/verify',async(client,workspaceId,_company,req)=>{
@@ -128,6 +126,9 @@ export function registerWorkspaceApiKeys(app,pool){
           WHERE pt_workspace_id=$1 AND pt_provider=$2 AND pt_public_id=ANY($3::uuid[])
           ORDER BY pt_public_id FOR SHARE`,[workspaceId,company,selection.tagIds]);
         if(tags.rowCount!==selection.tagIds.length)return [400,{code:'INVALID_API_KEY_SCOPE'}];
+        if(req.body.expectedTagRevision!==undefined&&req.body.expectedTagRevision!==(await workspaceApiTags(client,company)).tagRevision){
+          return [409,{code:'TAG_RULES_CHANGED'}];
+        }
       }else{
         const docs=await client.query(String.raw`
           SELECT t.tpl_id FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id

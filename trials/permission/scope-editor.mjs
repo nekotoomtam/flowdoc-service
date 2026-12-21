@@ -39,6 +39,31 @@ async function isLegacyApiTag(db,company,tag){
     WHERE t.pt_provider=$1 AND t.pt_tag=$2 LIMIT 1`,[company,tag])).rowCount>0;
 }
 
+// Owner-only. Keep the UUID and action pairs even before a key is assigned.
+// The revision also covers membership so a stale delete cannot silently affect a new key.
+export async function workspaceApiTags(db,company){
+  const {rows:tags}=await db.query(`
+    SELECT t.pt_public_id AS id,t.pt_tag AS name,
+      ARRAY(SELECT b.sb_action FROM scope_bindings b JOIN scope_sets s ON s.ss_id=b.sb_scope_id
+        WHERE b.sb_company=$1 AND b.sb_issuer=$1 AND b.sb_tag=t.pt_tag AND s.ss_all_docs
+          AND b.sb_action IN ('list','read','versions','schema') ORDER BY b.sb_action) AS "allActions",
+      ARRAY(SELECT k.wak_id FROM workspace_api_key_tags m
+        JOIN workspace_api_keys k ON k.wak_id=m.wakt_key_id AND k.wak_workspace_id=t.pt_workspace_id
+        WHERE m.wakt_tag_id=t.pt_public_id AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL
+        ORDER BY k.wak_id) AS "keyIds",
+      COALESCE(grants.by_doc,'{}'::jsonb) AS grants
+    FROM perm_tags t JOIN workspaces w ON w.ws_id=t.pt_workspace_id AND w.ws_legacy_workspace_key=t.pt_provider
+    LEFT JOIN (
+      SELECT tag_id,jsonb_object_agg(template_id,actions) AS by_doc FROM (
+        SELECT g.tag_id,g.template_id,array_agg(DISTINCT g.action ORDER BY g.action) AS actions
+        FROM workspace_api_tag_grants g JOIN workspaces ws ON ws.ws_id=g.workspace_id
+        WHERE ws.ws_legacy_workspace_key=$1 GROUP BY g.tag_id,g.template_id
+      ) pairs GROUP BY tag_id
+    ) grants ON grants.tag_id=t.pt_public_id
+    WHERE t.pt_provider=$1 ORDER BY t.pt_tag,t.pt_public_id`,[company]);
+  return {tags,tagRevision:revision(company,tags)};
+}
+
 async function hasWorkspaceApiKey(db,company,tag){
   const result=await db.query(`
     SELECT FROM perm_tags t
@@ -57,6 +82,7 @@ export function registerScopeEditor(app,pool,cleanName){
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
     const tagId=tag?(await pool.query(tagIdentity,[company,tag])).rows[0]?.public_id:undefined;
     const legacyApi=await isLegacyApiTag(pool,company,tag);
+    const workspaceApi=Boolean(tagId)&&await hasWorkspaceApiKey(pool,company,tag);
     const {rows:docs}=await pool.query(`SELECT t.tpl_id AS id,t.tpl_name AS name,o.po_api_regrant_required AS "apiRegrantRequired"
       FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
       WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL ORDER BY t.tpl_name,t.tpl_id`,[company]);
@@ -65,7 +91,7 @@ export function registerScopeEditor(app,pool,cleanName){
     const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='create'")).rowCount>0;
     const schemaAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount>0;
     const renderAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='render'")).rowCount>0;
-    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[]),...(renderAvailable?['render']:[])],docs,rules:rows,revision:revision(tagId,rows),references,legacyApi};
+    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[]),...(renderAvailable?['render']:[])],docs,rules:rows,revision:revision(tagId,rows),references,legacyApi,workspaceApi};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
     const {company,tag}=req.params;
@@ -73,6 +99,8 @@ export function registerScopeEditor(app,pool,cleanName){
       if(!(await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return 403;
       const args=[company,tag];
       if(!(await c.query('SELECT FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2 FOR UPDATE',args)).rowCount)return 404;
+      const expected=req.headers['if-match'];
+      if(expected!==undefined&&expected!=='"'+(await workspaceApiTags(c,company)).tagRevision+'"')return 'TAG_RULES_CHANGED';
       const shared=await c.query(`SELECT FROM scope_bindings WHERE sb_issuer=$1 AND sb_tag=$2 AND sb_company<>$1
         UNION ALL SELECT FROM perm_assignments WHERE pas_provider=$1 AND pas_tag=$2 AND pas_customer<>$1`,args);
       if(shared.rowCount)return 'TAG_IN_USE';

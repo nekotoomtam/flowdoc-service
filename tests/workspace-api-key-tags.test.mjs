@@ -34,7 +34,18 @@ async function checkTagAccess(call,api,w,a,b){
   await call('POST',base,400,{...tagged,tagIds:[first,foreign]});
   await call('POST',base,400,{...tagged,actions:['read']});
   await call('POST',base,400,{...direct,tagIds:[first]});
-  const {item,key}=await call('POST',base,201,tagged);
+  const preview=await call('GET',base,200);
+  const find=id=>preview.tags.find(t=>t.id===id);
+  assert.deepEqual(find(first).grants,{[a]:['list','read','schema','versions']});
+  assert.deepEqual(find(second).grants,{[a]:['list'],[b]:['list','versions']});
+  assert.ok(!find(foreign));
+  await call('POST',base,409,{...tagged,expectedTagRevision:'stale'});
+  const {item,key}=await call('POST',base,201,{...tagged,expectedTagRevision:preview.tagRevision});
+  const linked=await call('GET',base,200);
+  assert.deepEqual(linked.tags.find(t=>t.id===second).keyIds,[item.id]);
+  assert.notEqual(linked.tagRevision,preview.tagRevision);
+  await call('DELETE',scopes(w)+'/Full',409,undefined,undefined,{'if-match':'"'+preview.tagRevision+'"'});
+  assert.equal((await call('GET',scopes(w)+'?tag=Full',200)).workspaceApi,true);
   assert.deepEqual(item.tagIds,[first,second].sort());
   assert.equal(item.mode,'tag');
   const path=base+'/'+item.id;
@@ -102,14 +113,14 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     const cookie=login.headers['set-cookie'].split(';',1)[0];
     // Node supplies headersDistinct on a real HTTP request, unlike inject.
     const endpoint=await app.listen({host:'127.0.0.1',port:0});
-    const call=async(method,url,status,payload,key)=>{
+    const call=async(method,url,status,payload,key,extra={})=>{
       if(key){
         const res=await fetch(endpoint+url,{method,headers:{authorization:'Bearer '+key,
           ...(payload?{'content-type':'application/json'}:{})},body:JSON.stringify(payload)});
         assert.equal(res.status,status,method+' '+url+' '+res.status);
         return res.json();
       }
-      const res=await app.inject({method,url,payload,headers:{...headers,cookie}});
+      const res=await app.inject({method,url,payload,headers:{...headers,cookie,...extra}});
       assert.equal(res.statusCode,status,method+' '+url+' '+res.statusCode);
       return res.body?res.json():null;
     };
@@ -138,6 +149,9 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     await api(key,a,[200,200,404,404,404],[b]);
     await setTag(call,w,'Wide',{list:{apiRestoredDocs:[a]},read:{}},false);
     await api(key,a,[200,200,403,403,403],[a,b]);
+    const wide=(await call('GET',keys(w),200)).tags.find(t=>t.id===id);
+    assert.deepEqual(wide.grants,{[a]:['list'],[b]:['list','read']});
+    assert.deepEqual(wide.allActions,['list','read']);
   }finally{
     await app.close();
     await db.close();
