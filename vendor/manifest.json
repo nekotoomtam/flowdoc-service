@@ -1,10 +1,10 @@
 {
   "name": "@flowdoc/core",
   "version": "0.6.1",
-  "file": "flowdoc-core-0.6.1-56859e0.tgz",
-  "sha256": "731cb0fd17d1493dafb4f36e3c323b7b6f50613494953d71dd2f58f834790104",
-  "sourceCommit": "56859e066ced8e14383e830f538ed6d71aae9993",
-  "sourceArtifact": "Core 56859e0 with verified Linux resources from the 505030d package",
+  "file": "flowdoc-core-0.6.1-10ff981.tgz",
+  "sha256": "6bdc16e71aab5ab7decbaf0917044e6a78a0dce4c5bd0dfa48fd297d6cb796e4",
+  "sourceCommit": "10ff9816b3fe22d2c643e1fa76fa93d0c99dd030",
+  "sourceArtifact": "Core 10ff981 with matching Linux resources from the verified 56859e0 package",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
   "delivery": "Service development Core pin",
   "capabilities": {
@@ -14,6 +14,7 @@
     ],
     "taskInput": "flowdoc-task-input/2",
     "bodyColumns": 1,
-    "tableOffsetRatio": 1
+    "tableOffsetRatio": 1,
+    "bodyColumnTables": 1
   }
 }

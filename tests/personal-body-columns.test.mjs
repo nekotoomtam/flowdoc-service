@@ -26,7 +26,7 @@ it('keeps personal column authoring off unless the worker and export renderer ma
     expect(await enabled({...env,PERMISSION_DOCUMENT_SCOPES:'0'})).toBe(false);
     expect(await enabled(env,false)).toBe(false);
     expect(await enabled()).toBe(true);
-    expect(await capabilities()).toEqual({tablePosition:true});
+    expect(await capabilities()).toEqual({tablePosition:true,columnTables:true});
   }finally{
     await rm(dist,{recursive:true,force:true});
   }

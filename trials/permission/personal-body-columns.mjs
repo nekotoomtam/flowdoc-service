@@ -15,7 +15,10 @@ export async function personalLayoutCapabilities(dist,previewReady,env=process.e
     ]);
     if(service.capabilities?.bodyColumns!==1||!/^[a-f0-9]{40}$/.test(service.sourceCommit)||
       worker.coreCommit!==service.sourceCommit||worker.coreVersion!==service.version||!await previewReady())return false;
-    return {tablePosition:service.capabilities.tableOffsetRatio===1};
+    return {
+      tablePosition:service.capabilities.tableOffsetRatio===1,
+      columnTables:service.capabilities.bodyColumnTables===1,
+    };
   }catch{
     return false;
   }
