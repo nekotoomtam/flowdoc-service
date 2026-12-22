@@ -10,13 +10,17 @@ export function editorParentOrigin(value: string): boolean {
   }
 }
 
-const integration = z.strictObject({
+const integrationScope = z.strictObject({
   keyId: z.uuid(),
   workspaceId: z.uuid(),
   parentOrigins: z.array(z.string().max(256).refine(editorParentOrigin)).min(1),
-  templateIds: z.array(z.string().min(1).max(128)).min(1),
-  users: z.record(z.string().min(1).max(128), z.uuid())
+  templateIds: z.array(z.string().min(1).max(128)).min(1)
 });
+
+const integration = z.union([
+  integrationScope.extend({users: z.record(z.string().min(1).max(128), z.uuid())}),
+  integrationScope.extend({mode: z.literal('tag')})
+]);
 
 export type EditorEmbedIntegration = z.infer<typeof integration>;
 

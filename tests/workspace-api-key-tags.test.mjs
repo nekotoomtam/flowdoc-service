@@ -4,6 +4,10 @@ import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {it} from 'vitest';
+import Fastify from 'fastify';
+import {request} from 'node:http';
+import {registerEditorEmbed} from '../dist/http/editor-embed.js';
+import {readEditorEmbedConfig} from '../dist/http/editor-embed-config.js';
 import {isolatedDatabase} from './isolatedDatabase.mjs';
 import {migrate} from '../dist/db/migrate.js';
 import {createWorkspaceAccount} from '../dist/db/workspace-account.js';
@@ -139,6 +143,7 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     const {foreign,keyId}=await checkTagAccess(call,api,w,a,b);
     await assert.rejects(pool.query('INSERT INTO workspace_api_key_tags(wakt_workspace_id,wakt_key_id,wakt_tag_id) VALUES ($1,$2,$3)',
       [w.workspaceId,keyId,foreign]),{code:'23503'});
+    await checkKeyDrafts(pool,call,w,a,b,dir);
     const unpublished=await draft('editor-draft-unpublished',false);
     const id=await setTag(call,w,'Wide',{list:{},read:{}});
     const {key}=await call('POST',keys(w),201,{name:'Broad',mode:'tag',tagIds:[id]});
@@ -159,3 +164,81 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     await rmdir(dir);
   }
 },30000);
+
+async function checkKeyDrafts(pool,call,w,a,b,dir){
+  const source=await setTag(call,w,'Source',{read:[a,b],versions:[a,b]});
+  const edit=await setTag(call,w,'Designer',{edit:[a]});
+  const issue=name=>call('POST',keys(w),201,{name,mode:'tag',tagIds:[source,edit]});
+  const one=await issue('First portal'),two=await issue('Second portal');
+  const origin='https://embed.example.test',parentOrigin='https://partner.example.test';
+  const other='https://alternate.example.test';
+  const entries=[one,two].map(({item})=>({mode:'tag',keyId:item.id,workspaceId:w.workspaceId,
+    parentOrigins:[parentOrigin,other],templateIds:[a,b]}));
+  assert.throws(()=>readEditorEmbedConfig(JSON.stringify([{...entries[0],users:{}}])));
+  const embed=readEditorEmbedConfig(JSON.stringify(entries));
+  const html=join(dir,'phase1-editor.html');
+  await writeFile(html,'<html></html>');
+  const app=Fastify();
+  try{
+    await app.register(registerEditorEmbed,{pool,workspace:{origin,editorDist:dir,embed}});
+    const endpoint=await app.listen({host:'127.0.0.1',port:0});
+    async function send(path,status,{token,body,method=body?'POST':'GET'}={}){
+      const headers={host:new URL(origin).host,origin};
+      if(body)headers['content-type']='application/json';
+      if(token)headers.authorization='Bearer '+token;
+      const res=await new Promise((resolve,reject)=>{
+        const req=request(endpoint+path,{method,headers},resolve);
+        req.on('error',reject);
+        req.end(body?JSON.stringify(body):undefined);
+      });
+      let out='';
+      for await(const chunk of res)out+=chunk;
+      assert.equal(res.statusCode,status,method+' '+path+' '+res.statusCode);
+      return out?JSON.parse(out):null;
+    }
+    const launch=async(overrides={},status=201,token=one.key)=>{
+      const body={templateId:a,sourceVersion:1,parentOrigin,externalJobId:'order-1',...overrides};
+      const result=await send('/flowdoc/v1/editor-sessions',status,{token,body});
+      if(status!==201)return;
+      const url=new URL(result.launchUrl);
+      return {launchId:url.pathname.split('/').at(-1),ticket:new URLSearchParams(url.hash.slice(1)).get('ticket')};
+    };
+    const redeem=(body,status=200)=>send('/api/editor/embed/redeem',status,{body});
+    await launch({templateId:b},403);
+    await launch({parentOrigin:'https://unlisted.example.test'},403);
+    await launch({externalJobId:''},400);
+    await launch({externalUserId:'member'},400);
+    await launch({externalJobId:undefined,externalUserId:'member'},403);
+    await launch({sourceVersion:2},403);
+    const ticket=await launch();
+    const [first,again]=await Promise.all([redeem(ticket),redeem(await launch())]);
+    assert.equal(first.draftId,again.draftId);
+    assert.equal(first.canSubmitReview,false);
+    await redeem(ticket,410);
+    const token=first.sessionToken,path='/api/editor/embed/drafts/'+first.draftId;
+    const elsewhere=await redeem(await launch({externalJobId:'order-2'}));
+    const site=await redeem(await launch({parentOrigin:other}));
+    const second=await redeem(await launch({},201,two.key));
+    assert.equal(new Set([first,elsewhere,site,second].map(row=>row.draftId)).size,4);
+    await send(path,404,{token:second.sessionToken});
+    const {value}=await send(path,200,{token});
+    const body={definition:{...value.definition,name:'Edited portal draft'},expectedRevision:value.revision,idempotencyKey:randomUUID()};
+    const saved=await send(path+'/structure',200,{token,method:'PUT',body});
+    assert.equal(saved.value.revision,value.revision+1);
+    const reopened=await redeem(await launch());
+    assert.equal((await send(path,200,{token:reopened.sessionToken})).value.definition.name,body.definition.name);
+    await send(path+'/review-submissions',404,{token,body:{draftRevision:saved.value.revision}});
+    const waiting=await launch();
+    await call('PATCH',keys(w)+'/'+one.item.id,200,{name:one.item.name,mode:'tag',tagIds:[source],expectedRevision:one.item.revision});
+    await redeem(waiting,403);
+    await launch({},403);
+    await send(path,404,{token});
+    await send(path+'/structure',404,{token,method:'PUT',body});
+    await call('DELETE',keys(w)+'/'+two.item.id,204);
+    await launch({},401,two.key);
+    await send('/api/editor/embed/drafts/'+second.draftId,404,{token:second.sessionToken});
+  }finally{
+    await app.close();
+    await unlink(html);
+  }
+}
