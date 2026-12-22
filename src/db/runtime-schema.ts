@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import type {Pool} from 'pg';
 import {OperationError} from '../errors.js';
 
-const required='062_editor_embed_key_drafts.sql';
+const required='063_editor_embed_key_submissions.sql';
 const directory=fileURLToPath(new URL('../../migrations/',import.meta.url));
 const requiredError=()=>new OperationError('RUNTIME_SCHEMA_REQUIRED','schema','Required database schema is not available');
 const unavailable=()=>new OperationError('RUNTIME_SCHEMA_UNAVAILABLE','schema','Runtime schema verification unavailable');

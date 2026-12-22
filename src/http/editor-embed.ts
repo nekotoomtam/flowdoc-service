@@ -213,7 +213,7 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     sessions.set(digest(sessionToken), {...draft, access:launch.access, until:Date.now() + editorAge});
     return {
       sessionToken,
-      canSubmitReview: launch.access.mode==='direct',
+      canSubmitReview: true,
       draftId: draft.draftId,
       sourceVersion: launch.access.sourceVersion,
       templateId: launch.access.templateId
@@ -243,8 +243,6 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
   function authorizeDraft(session: Session) {
     const {access,draftId} = session;
     return async (client:PoolClient) => {
-      const published = await source(client,access);
-      if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       const {table,columns,values}=draftScope(access,session.sourceId);
       const params=values.map((_,index)=>'$'+(index+1)).join(',');
       const {rows:[draft]} = await client.query<{doc_key:string}>(`
@@ -252,6 +250,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
         JOIN (SELECT draft_id FROM ${table} WHERE (${columns})=(${params})) e ON e.draft_id=t.tpl_id
         WHERE t.tpl_id=$${values.length+1} FOR UPDATE OF t`, [...values,draftId]);
       if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+      const published = await source(client,access);
+      if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       return draft;
     };
   }
@@ -284,21 +284,33 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
   const submissions='/api/editor/embed/drafts/:draftId/review-submissions';
   app.get<{Params:{draftId:string}}>(submissions,async (request,reply) => {
     const session=draftSession(request);
-    if (!session || session.access.mode!=='direct' || (await source(pool,session.access))?.id!==session.sourceId)
+    if (!session || (await source(pool,session.access))?.id!==session.sourceId)
       return fail(reply,404,'TEMPLATE_NOT_FOUND');
     return {items:await listEmbedSubmissions(pool,{draftId:session.draftId})};
   });
   app.post<{Params:{draftId:string}}>(submissions,async (request,reply) => {
     const session=draftSession(request);
-    if (!session || session.access.mode!=='direct') return fail(reply,404,'TEMPLATE_NOT_FOUND');
+    if (!session) return fail(reply,404,'TEMPLATE_NOT_FOUND');
     const input=submitRequest.safeParse(request.body);
     if (!input.success) return fail(reply,400,'INVALID_REQUEST');
     const current=await draftAuthoring(session).get(session.draftId);
     if (!current.ok) return fail(reply,current.issues[0]?.code==='TEMPLATE_NOT_FOUND'?404:503,current.issues[0]?.code??'UNAVAILABLE');
     try {
       const submitted=await transaction(pool,async client => {
+        const {access}=session;
+        let sender;
+        if (access.mode==='tag') {
+          // Key updates and revocation take FOR UPDATE. Wait for them before
+          // resolving the current grants and recording the name at submission.
+          const {rows:[key]}=await client.query<{name:string}>(`
+            SELECT wak_name AS name FROM workspace_api_keys
+            WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_mode='tag' AND wak_revoked_at IS NULL
+            FOR SHARE`,[access.workspaceId,access.keyId]);
+          if (!key) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
+          sender={id:access.keyId,name:key.name,parentOrigin:access.parentOrigin,externalJobId:access.externalJobId};
+        }
         await authorizeDraft(session)(client);
-        return submitEmbedDraft(client,session.draftId,input.data.draftRevision,current.value);
+        return submitEmbedDraft(client,session.draftId,input.data.draftRevision,current.value,sender);
       });
       if (!submitted) return fail(reply,409,'STALE_CURRENT');
       return reply.code(submitted.created?201:200).send(submitted.submission);

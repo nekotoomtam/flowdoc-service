@@ -213,7 +213,7 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
     const ticket=await launch();
     const [first,again]=await Promise.all([redeem(ticket),redeem(await launch())]);
     assert.equal(first.draftId,again.draftId);
-    assert.equal(first.canSubmitReview,false);
+    assert.equal(first.canSubmitReview,true);
     await redeem(ticket,410);
     const token=first.sessionToken,path='/api/editor/embed/drafts/'+first.draftId;
     const elsewhere=await redeem(await launch({externalJobId:'order-2'}));
@@ -227,9 +227,29 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
     assert.equal(saved.value.revision,value.revision+1);
     const reopened=await redeem(await launch());
     assert.equal((await send(path,200,{token:reopened.sessionToken})).value.definition.name,body.definition.name);
-    await send(path+'/review-submissions',404,{token,body:{draftRevision:saved.value.revision}});
+    const reviews=path+'/review-submissions',requestBody={draftRevision:saved.value.revision};
+    for(const other of [elsewhere,site,second]){
+      await send(reviews,404,{token:other.sessionToken,body:requestBody});
+      await send(reviews,404,{token:other.sessionToken});
+    }
+    await send(reviews,400,{token,body:{...requestBody,submittedBy:'Someone else'}});
+    await send(reviews,409,{token,body:{draftRevision:value.revision}});
+    const sent=await send(reviews,201,{token,body:requestBody});
+    assert.equal(sent.submittedKeyId,one.item.id);
+    assert.equal(sent.submittedBy,'First portal');
+    assert.equal(sent.parentOrigin,parentOrigin);
+    assert.equal(sent.externalJobId,'order-1');
+    assert.equal(sent.status,'pending_review');
+    const update=(name,tagIds,expectedRevision)=>call('PATCH',keys(w)+'/'+one.item.id,200,{name,mode:'tag',tagIds,expectedRevision});
+    const renamed=await update('New name',[source,edit],one.item.revision);
+    assert.deepEqual(await send(reviews,200,{token:reopened.sessionToken,body:requestBody}),sent);
+    assert.deepEqual((await send(reviews,200,{token})).items,[sent]);
+    await assert.rejects(pool.query('UPDATE editor_embed_review_submissions SET submitted_key_id=$1 WHERE submission_id=$2',
+      [two.item.id,sent.submissionId]),{code:'23503'});
     const waiting=await launch();
-    await call('PATCH',keys(w)+'/'+one.item.id,200,{name:one.item.name,mode:'tag',tagIds:[source],expectedRevision:one.item.revision});
+    await update('New name',[source],renamed.item.revision);
+    await send(reviews,404,{token,body:requestBody});
+    await send(reviews,404,{token});
     await redeem(waiting,403);
     await launch({},403);
     await send(path,404,{token});
@@ -237,6 +257,8 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
     await call('DELETE',keys(w)+'/'+two.item.id,204);
     await launch({},401,two.key);
     await send('/api/editor/embed/drafts/'+second.draftId,404,{token:second.sessionToken});
+    await send('/api/editor/embed/drafts/'+second.draftId+'/review-submissions',404,{token:second.sessionToken,body:{draftRevision:1}});
+    assert.equal((await pool.query('SELECT FROM editor_embed_review_submissions WHERE draft_id=$1',[first.draftId])).rowCount,1);
   }finally{
     await app.close();
     await unlink(html);

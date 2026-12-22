@@ -12,25 +12,29 @@ export type Submission = {
   sourceVersion:number;
   submittedAt:string;
   submittedBy:string;
+  submittedKeyId:string|null;
+  parentOrigin:string|null;
+  externalJobId:string|null;
   status:Status;
 };
-export type ReviewMetadata = Submission & {actorAccountId:string};
+export type ReviewMetadata = Submission & {actorAccountId:string|null};
 export type ReviewSnapshot = ReviewMetadata & {
   definition:TemplateDefinition;
   fingerprint:string;
 };
 
 const metadata = `s.submission_id AS "submissionId",s.draft_id AS "draftId",s.draft_revision AS "draftRevision",
-  v.tv_version AS "sourceVersion",s.submitted_at AS "submittedAt",a.pwa_login AS "submittedBy",
+  v.tv_version AS "sourceVersion",s.submitted_at AS "submittedAt",COALESCE(s.submitted_key_name,a.pwa_login) AS "submittedBy",
+  s.submitted_key_id AS "submittedKeyId",s.submitted_origin AS "parentOrigin",s.submitted_job_id AS "externalJobId",
   CASE WHEN EXISTS(SELECT 1 FROM editor_embed_review_submissions later
       WHERE later.draft_id=s.draft_id AND later.draft_revision>s.draft_revision) THEN 'superseded'
     WHEN c.tc_revision IS DISTINCT FROM s.draft_revision THEN 'needs_resubmission'
     WHEN s.reviewed_at IS NOT NULL THEN 'reviewed'
     ELSE 'pending_review' END AS status`;
 const store = `FROM editor_embed_review_submissions s
-  JOIN editor_embed_drafts e ON e.draft_id=s.draft_id
+  JOIN editor_embed_review_sources e ON e.submission_id=s.submission_id
   JOIN template_versions v ON v.tv_id=e.source_version_id
-  JOIN perm_web_accounts a ON a.pwa_account_id=e.actor_account_id
+  LEFT JOIN perm_web_accounts a ON a.pwa_account_id=e.actor_account_id
   LEFT JOIN template_current c ON c.tc_template_id=s.draft_id`;
 
 export async function listEmbedSubmissions(db:Database,scope:SubmissionScope):Promise<Submission[]> {
@@ -51,7 +55,7 @@ export async function readEmbedSubmission(db:Database,workspaceId:string,templat
 }
 
 // The caller holds the same draft lock as authoring.save.
-export async function submitEmbedDraft(db:PoolClient,draftId:string,revision:number,snapshot?:DraftSnapshot) {
+export async function submitEmbedDraft(db:PoolClient,draftId:string,revision:number,snapshot:DraftSnapshot|undefined,key?:{id:string;name:string;parentOrigin:string;externalJobId:string}) {
   const {rows:[current]} = await db.query<{revision:number}>(
     'SELECT tc_revision AS revision FROM template_current WHERE tc_template_id=$1',[draftId]);
   if (current?.revision !== revision || snapshot?.revision !== revision) return;
@@ -59,8 +63,10 @@ export async function submitEmbedDraft(db:PoolClient,draftId:string,revision:num
     WHERE s.draft_id=$1 AND s.draft_revision=$2`, [draftId,revision]);
   const {rows:[prior]} = await lookup();
   if (prior) return {submission:prior,created:false};
-  await db.query(`INSERT INTO editor_embed_review_submissions(draft_id,draft_revision,definition,fingerprint)
-    VALUES ($1,$2,$3,$4)`,[draftId,revision,snapshot.definition,snapshot.fingerprint]);
+  await db.query(`INSERT INTO editor_embed_review_submissions(
+    draft_id,draft_revision,definition,fingerprint,submitted_key_id,submitted_key_name,submitted_origin,submitted_job_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,[draftId,revision,snapshot.definition,snapshot.fingerprint,
+      key?.id,key?.name,key?.parentOrigin,key?.externalJobId]);
   const {rows:[submission]} = await lookup();
   if (!submission) throw new Error('Missing saved submission');
   return {submission,created:true};
