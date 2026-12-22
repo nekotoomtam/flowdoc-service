@@ -45,7 +45,7 @@ export async function registerLibrary(app,pool,options={}){
         const id=submission?req.query.template:req.query.id;
         const allowed=submission
           ? await pool.query(`SELECT 1 FROM editor_embed_review_submissions s
-              JOIN editor_embed_drafts e ON e.draft_id=s.draft_id
+              JOIN editor_embed_review_sources e ON e.submission_id=s.submission_id
               JOIN workspaces w ON w.ws_id=e.workspace_id
               JOIN perm_owners o ON o.po_template_id=e.template_id AND o.po_customer=w.ws_legacy_workspace_key
               WHERE o.po_customer=$2 AND o.po_trashed_at IS NULL AND e.template_id=$3

@@ -17,7 +17,7 @@ it('distinguishes name collisions and stale scopes without changing the replacem
   if(statement.includes('perm_company_owners'))return result([{account_id:'actor'}]);
   if(statement.includes('SELECT to_regclass'))return result([{relation:null}]);
   if(statement.includes('JOIN perm_owners')||statement.includes('FROM perm_owners')||statement.includes('FROM scope_bindings b JOIN scope_sets')||
-     statement.includes('FROM scope_actions')||statement.includes('permission_audit_facts')||
+     statement.includes('FROM scope_actions')||statement.includes('JOIN workspace_api_key_tags')||statement.includes('permission_audit_facts')||
      statement.includes('pg_advisory_xact_lock'))return result();
   if(statement.includes('SELECT pwa_account_id::text'))return result([{id:'actor',name:'owner'}]);
   if(statement.includes('SELECT FROM perm_tags')||statement.includes('SELECT pt_public_id'))return result([{public_id:tagId}]);

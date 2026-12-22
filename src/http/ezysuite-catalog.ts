@@ -13,11 +13,11 @@ type CatalogRow={templateId:string;docKey:string;name:string;isPublished:boolean
 type SummaryCounts={total:number;published:number;unpublished:number};
 
 export function apiScopeRows(company:string,workspace:string,keyId:string){
-  return `SELECT t.tpl_id AS id,g.wakg_action AS action
-    FROM workspace_api_key_grants g
-    JOIN templates t ON t.tpl_id=g.wakg_template_id
+  return `SELECT t.tpl_id AS id,g.action
+    FROM workspace_api_effective_grants g
+    JOIN templates t ON t.tpl_id=g.template_id AND t.tpl_workspace_id=g.workspace_id
     JOIN perm_owners o ON o.po_template_id=t.tpl_id
-    WHERE g.wakg_key_id=${keyId}
+    WHERE g.key_id=${keyId}
       AND t.tpl_workspace_id=${workspace} AND o.po_customer=${company} AND o.po_trashed_at IS NULL`;
 }
 

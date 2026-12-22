@@ -39,6 +39,41 @@ async function isLegacyApiTag(db,company,tag){
     WHERE t.pt_provider=$1 AND t.pt_tag=$2 LIMIT 1`,[company,tag])).rowCount>0;
 }
 
+// Owner-only. Keep the UUID and action pairs even before a key is assigned.
+// The revision also covers membership so a stale delete cannot silently affect a new key.
+export async function workspaceApiTags(db,company){
+  const {rows:tags}=await db.query(`
+    SELECT t.pt_public_id AS id,t.pt_tag AS name,
+      ARRAY(SELECT b.sb_action FROM scope_bindings b JOIN scope_sets s ON s.ss_id=b.sb_scope_id
+        WHERE b.sb_company=$1 AND b.sb_issuer=$1 AND b.sb_tag=t.pt_tag AND s.ss_all_docs
+          AND b.sb_action IN ('list','read','versions','schema') ORDER BY b.sb_action) AS "allActions",
+      ARRAY(SELECT k.wak_id FROM workspace_api_key_tags m
+        JOIN workspace_api_keys k ON k.wak_id=m.wakt_key_id AND k.wak_workspace_id=t.pt_workspace_id
+        WHERE m.wakt_tag_id=t.pt_public_id AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL
+        ORDER BY k.wak_id) AS "keyIds",
+      COALESCE(grants.by_doc,'{}'::jsonb) AS grants
+    FROM perm_tags t JOIN workspaces w ON w.ws_id=t.pt_workspace_id AND w.ws_legacy_workspace_key=t.pt_provider
+    LEFT JOIN (
+      SELECT tag_id,jsonb_object_agg(template_id,actions) AS by_doc FROM (
+        SELECT g.tag_id,g.template_id,array_agg(DISTINCT g.action ORDER BY g.action) AS actions
+        FROM workspace_api_tag_grants g JOIN workspaces ws ON ws.ws_id=g.workspace_id
+        WHERE ws.ws_legacy_workspace_key=$1 GROUP BY g.tag_id,g.template_id
+      ) pairs GROUP BY tag_id
+    ) grants ON grants.tag_id=t.pt_public_id
+    WHERE t.pt_provider=$1 ORDER BY t.pt_tag,t.pt_public_id`,[company]);
+  return {tags,tagRevision:revision(company,tags)};
+}
+
+async function hasWorkspaceApiKey(db,company,tag){
+  const result=await db.query(`
+    SELECT FROM perm_tags t
+    JOIN workspace_api_key_tags m ON m.wakt_tag_id=t.pt_public_id
+    JOIN workspace_api_keys k ON k.wak_id=m.wakt_key_id AND k.wak_workspace_id=t.pt_workspace_id
+    WHERE t.pt_provider=$1 AND t.pt_tag=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL
+    LIMIT 1`,[company,tag]);
+  return result.rowCount>0;
+}
+
 export function registerScopeEditor(app,pool,cleanName){
   registerPermissionAudit(app,pool);
   const path='/api/companies/:company/tag-scopes';
@@ -47,6 +82,7 @@ export function registerScopeEditor(app,pool,cleanName){
     if(!(await pool.query(ownerQuery,[company,req.webDigest])).rowCount)return reply.code(403).send();
     const tagId=tag?(await pool.query(tagIdentity,[company,tag])).rows[0]?.public_id:undefined;
     const legacyApi=await isLegacyApiTag(pool,company,tag);
+    const workspaceApi=Boolean(tagId)&&await hasWorkspaceApiKey(pool,company,tag);
     const {rows:docs}=await pool.query(`SELECT t.tpl_id AS id,t.tpl_name AS name,o.po_api_regrant_required AS "apiRegrantRequired"
       FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
       WHERE o.po_customer=$1 AND o.po_trashed_at IS NULL ORDER BY t.tpl_name,t.tpl_id`,[company]);
@@ -55,7 +91,7 @@ export function registerScopeEditor(app,pool,cleanName){
     const createAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='create'")).rowCount>0;
     const schemaAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount>0;
     const renderAvailable=(await pool.query("SELECT FROM scope_actions WHERE sa_action='render'")).rowCount>0;
-    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[]),...(renderAvailable?['render']:[])],docs,rules:rows,revision:revision(tagId,rows),references,legacyApi};
+    return {actions:[...actions,...(createAvailable?['create']:[]),...(schemaAvailable?['schema']:[]),...(renderAvailable?['render']:[])],docs,rules:rows,revision:revision(tagId,rows),references,legacyApi,workspaceApi};
   });
   app.delete(path+'/:tag',async(req,reply)=>{
     const {company,tag}=req.params;
@@ -63,6 +99,8 @@ export function registerScopeEditor(app,pool,cleanName){
       if(!(await c.query(ownerQuery+' FOR SHARE OF o,m',[company,req.webDigest])).rowCount)return 403;
       const args=[company,tag];
       if(!(await c.query('SELECT FROM perm_tags WHERE pt_provider=$1 AND pt_tag=$2 FOR UPDATE',args)).rowCount)return 404;
+      const expected=req.headers['if-match'];
+      if(expected!==undefined&&expected!=='"'+(await workspaceApiTags(c,company)).tagRevision+'"')return 'TAG_RULES_CHANGED';
       const shared=await c.query(`SELECT FROM scope_bindings WHERE sb_issuer=$1 AND sb_tag=$2 AND sb_company<>$1
         UNION ALL SELECT FROM perm_assignments WHERE pas_provider=$1 AND pas_tag=$2 AND pas_customer<>$1`,args);
       if(shared.rowCount)return 'TAG_IN_USE';
@@ -106,7 +144,8 @@ export function registerScopeEditor(app,pool,cleanName){
       if(create&&(await c.query(tagIdentity,args)).rowCount)return 'TAG_NAME_TAKEN';
       const rows=create?[]:(await c.query(stateQuery,args)).rows;
       if(revision(existing?.public_id,rows)!==expected)return 'TAG_RULES_CHANGED';
-      if(restoredIds.size&&(create||!(await isLegacyApiTag(c,company,tag))))return 400;
+      if(restoredIds.size&&(create||
+        !(await isLegacyApiTag(c,company,tag))&&!await hasWorkspaceApiKey(c,company,tag)))return 400;
       // Keep the legacy action definition intact for tags shared across customer workspaces.
       if(rows.some(row=>!rules.some(rule=>rule.action===row.action)))return 'TAG_RULES_CHANGED';
       if(rules.some(rule=>rule.action==='schema') && !(await c.query("SELECT FROM scope_actions WHERE sa_action='schema'")).rowCount)return 400;
@@ -123,7 +162,7 @@ export function registerScopeEditor(app,pool,cleanName){
       await c.query('DELETE FROM scope_bindings WHERE sb_company=$1 AND sb_issuer=$1 AND sb_tag=$2',args);
       for(const rule of active){
         const {rows:[scope]}=await c.query('INSERT INTO scope_sets(ss_company,ss_all_docs) VALUES ($1,$2) RETURNING ss_id AS id',[company,rule.all]);
-        // Explicit rows on a broad rule reauthorize restored documents for the legacy API.
+        // Explicit rows on a broad rule reauthorize restored documents for API access.
         // Retain them when a client edits other actions without sending this field.
         const prior=rows.find(row=>row.action===rule.action&&row.all);
         const selected=rule.all?(rule.apiRestoredDocs??prior?.docs??[]):rule.docs;

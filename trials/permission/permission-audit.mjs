@@ -22,7 +22,19 @@ export async function beginPermissionAudit(client,{company,actorDigest,action,lo
     paf_account_id AS account_id,paf_document_id AS document_id,paf_document_name AS document_name,
     paf_capability AS capability,paf_value AS value
     FROM permission_audit_facts WHERE `+filters.join(' AND ');
-  const capture=async()=>new Map((await client.query(query,values)).rows.map(row=>[JSON.stringify(row),row]));
+  // A deleted tag cascades to key memberships. Record their public identifiers
+  // in the same audit transaction, even for a tag with no active permissions.
+  const capture=async()=>{
+    const {rows}=await client.query(query,values);
+    if(action==='tag.delete'){
+      const links=await client.query(`
+        SELECT 'workspaceApiKeyTag' AS kind, t.pt_tag AS tag, t.pt_public_id AS "tagId", m.wakt_key_id AS "keyId"
+        FROM perm_tags t JOIN workspace_api_key_tags m ON m.wakt_tag_id=t.pt_public_id
+        WHERE t.pt_provider=$1 AND t.pt_tag=$2 ORDER BY m.wakt_key_id`,[company,tag]);
+      rows.push(...links.rows);
+    }
+    return new Map(rows.map(row=>[JSON.stringify(row),row]));
+  };
   const before=await capture();
   return {async record({invitationId}={}){
     const after=await capture();
