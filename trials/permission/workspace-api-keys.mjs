@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {z} from 'zod/v4';
 import {transaction} from '../../dist/db/connection.js';
+import {editorOriginPolicy,editorParentOrigin} from '../../dist/http/editor-embed-config.js';
 import {workspaceApiKeyDigest} from '../../dist/http/workspace-api-credential.js';
 import {companyConsumer} from '../../dist/templates/baseline.js';
 import {permissionAccounts} from './permission-identity.mjs';
@@ -177,6 +178,59 @@ function registerMigrations(route,embed){
   }
 }
 
+const policyVersion=z.number().int().nonnegative();
+const policyChange=z.discriminatedUnion('mode',[
+  z.strictObject({mode:z.literal('closed'),expectedRevision:policyVersion,
+    origins:z.array(z.string().max(256).refine(editorParentOrigin)).max(100)}),
+  z.strictObject({mode:z.literal('open'),expectedRevision:policyVersion})
+]);
+
+// Registration, Workspace, user mapping and template restrictions stay server-owned.
+function registerOriginPolicies(route,embed){
+  for(const method of ['GET','PUT']){
+    route(method,'/:keyId/iframe',async(client,workspaceId,company,req)=>{
+      const {keyId}=req.params;
+      const writing=method==='PUT';
+      const {rows:[key]}=await client.query(
+        'SELECT wak_id AS id,wak_name AS name,wak_revoked_at AS revoked,wak_embed_mode AS "originMode",'+
+        ' wak_embed_revision AS "originRevision",wak_embed_origins AS origins FROM workspace_api_keys'+
+        ' WHERE wak_workspace_id=$1 AND wak_id=$2'+(writing?' FOR UPDATE':''),
+        [workspaceId,keyId]);
+      if(!key)return [404];
+      if(key.revoked)return [409,{code:'API_KEY_REVOKED'}];
+      const integration=embed.find(row=>row.keyId===key.id && row.workspaceId===workspaceId.toLowerCase());
+      if(!integration)return writing?[403,{code:'EDITOR_EMBED_DISABLED'}]:[200,{registered:false}];
+      const before=editorOriginPolicy(integration,key);
+      if(!writing)return [200,{registered:true,...before}];
+      if(!before.editable)return [403,{code:'EDITOR_ORIGINS_MANAGED_BY_SERVER'}];
+      const input=policyChange.safeParse(req.body);
+      if(!input.success)return [400,{code:'INVALID_EDITOR_ORIGINS'}];
+      const change=input.data;
+      if(change.expectedRevision!==before.revision)return [409,{code:'EDITOR_ORIGINS_CHANGED'}];
+      // Preserve the last closed list when opening. Never grant any document actions here.
+      const origins=change.mode==='closed'?[...new Set(change.origins)].sort():key.origins;
+      if(change.mode===before.mode && (change.mode==='open'||
+          JSON.stringify(origins)===JSON.stringify([...new Set(before.origins)].sort()))){
+        return [200,{registered:true,...before}];
+      }
+      const {rows:[saved]}=await client.query(
+        'UPDATE workspace_api_keys SET wak_embed_mode=$3,wak_embed_origins=$4,wak_embed_revision=wak_embed_revision+1 '+
+        'WHERE wak_workspace_id=$1 AND wak_id=$2 RETURNING wak_embed_mode AS "originMode",'+
+        'wak_embed_origins AS origins,wak_embed_revision AS "originRevision"',
+        [workspaceId,keyId,change.mode,origins]);
+      const after=editorOriginPolicy(integration,saved);
+      const state=policy=>JSON.stringify([{kind:'iframeOrigins',value:policy.mode,origins:policy.mode==='open'?[]:policy.origins}]);
+      await client.query(
+        'INSERT INTO permission_audit_events(pae_company,pae_actor_id,pae_actor_name,pae_action,pae_subject,'+
+        'pae_before_rows,pae_after_rows,pae_member_names,pae_document_ids) '+
+        "SELECT $1,account_id::text,login,'api-key.iframe',$3,$4,$5,'{}','{}' FROM "+permissionAccounts+' WHERE key_digest=$2',
+        [company,req.webDigest,JSON.stringify({keyId:key.id,keyName:key.name,documents:[]}),state(before),state(after)]);
+      return [200,{registered:true,...after}];
+    });
+  }
+}
+
+
 export function registerWorkspaceApiKeys(app,pool,embed=[]){
   function route(method,suffix,handler){
     app.route({method,url:path+suffix,async handler(req,reply){
@@ -195,6 +249,7 @@ export function registerWorkspaceApiKeys(app,pool,embed=[]){
   }
 
   registerMigrations(route,embed);
+  registerOriginPolicies(route,embed);
 
   route('GET','',async(client,workspaceId,company)=>{
     const {rows:items}=await client.query(keysQuery+' ORDER BY k.wak_revoked_at NULLS FIRST,k.wak_created_at DESC,k.wak_id',[workspaceId]);

@@ -6,7 +6,7 @@
   "sourceCommit": "20fd3b96aca0172ea6041d40633be014e9caceff",
   "sourceArtifact": "Core 0.6.2 Linux amd64 package from 20fd3b9",
   "runtime": "linux-x64 glibc, Node24, Python3.11, fontTools4.58.2",
-  "delivery": "Service 0.6.4",
+  "delivery": "Service 0.6.5",
   "capabilities": {
     "imageOmissions": "docx-image-omissions/1",
     "nodeModelVersions": [
