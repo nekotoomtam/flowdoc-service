@@ -1,4 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
+import {z} from 'zod/v4';
 import {transaction} from '../../dist/db/connection.js';
 import {workspaceApiKeyDigest} from '../../dist/http/workspace-api-credential.js';
 import {companyConsumer} from '../../dist/templates/baseline.js';
@@ -21,7 +22,7 @@ const documentsQuery=String.raw`
   WHERE t.tpl_workspace_id=$1 AND o.po_customer=$2 AND o.po_trashed_at IS NULL
   ORDER BY t.tpl_name,t.tpl_id`;
 const keysQuery=String.raw`
-  SELECT k.wak_id AS id,k.wak_name AS name,k.wak_key_prefix AS "keyPrefix",k.wak_mode AS mode,
+  SELECT k.wak_id AS id,k.wak_name AS name,k.wak_key_prefix AS "keyPrefix",k.wak_mode AS mode,k.wak_mode_epoch AS epoch,
          ARRAY(SELECT m.wakt_tag_id FROM workspace_api_key_tags m
            WHERE m.wakt_key_id=k.wak_id ORDER BY m.wakt_tag_id) AS "tagIds",
          k.wak_created_at AS "createdAt",k.wak_revoked_at AS "revokedAt",
@@ -48,11 +49,14 @@ function readSelection(body){
 
 function describeKey(item){
   // Preserve the pre-060 direct key response and outstanding edit revisions.
-  const {mode,tagIds,...direct}=item;
+  const {mode,tagIds,epoch,...direct}=item;
   const tagged=mode==='tag';
   const fields=tagged?[item.name,mode,tagIds]:[item.name,item.templateIds,item.actions];
+  if(epoch)fields.push(epoch);
   const revision=createHash('sha256').update(JSON.stringify(fields)).digest('hex');
-  return {...(tagged?item:direct),revision};
+  return tagged
+    ? {...direct,mode,tagIds,templateIds:[],actions:[],revision,...(epoch?{canRestoreDirect:true}:{})}
+    : {...direct,revision};
 }
 
 async function readKey(client,workspaceId,keyId){
@@ -74,7 +78,106 @@ async function auditKey(client,company,actorDigest,action,before,after){
     [company,actorDigest,action,JSON.stringify({keyId:key.id,keyName:key.name,documents}),state(before),state(after),grantIds]);
 }
 
-export function registerWorkspaceApiKeys(app,pool){
+const switchRequest=z.strictObject({
+  mode:z.enum(['tag','direct']),
+  expectedRevision:z.string().length(64),
+  tagIds:z.array(z.uuid()).max(500),
+  confirmation:z.string().length(64).optional()
+});
+
+// Compare exact document/action pairs. Direct grants are retained, never
+// reconstructed from the independent action and document lists used by cards.
+async function migrationPlan(client,workspaceId,company,key,tagIds,integration){
+  const {rows:tags}=await client.query(`
+    SELECT pt_public_id AS id,pt_tag AS name FROM perm_tags
+    WHERE pt_workspace_id=$1 AND pt_provider=$2 AND pt_public_id=ANY($3::uuid[])
+    ORDER BY pt_public_id FOR SHARE`,[workspaceId,company,tagIds]);
+  if(tags.length!==tagIds.length)return;
+  const {rows:broad}=await client.query(`
+    SELECT DISTINCT t.pt_public_id AS id,b.sb_action AS action
+    FROM perm_tags t JOIN scope_bindings b ON b.sb_company=t.pt_provider AND b.sb_issuer=t.pt_provider AND b.sb_tag=t.pt_tag
+    JOIN scope_sets s ON s.ss_id=b.sb_scope_id AND s.ss_all_docs
+    WHERE t.pt_workspace_id=$1 AND t.pt_public_id=ANY($2::uuid[]) AND b.sb_action IN ('read','list','versions','schema','edit')
+    ORDER BY id,action`,[workspaceId,tagIds]);
+  const {rows:docs}=await client.query(`
+    SELECT t.tpl_id AS id,t.tpl_name AS name,
+      ARRAY(SELECT wakg_action FROM workspace_api_key_grants
+        WHERE wakg_key_id=$3 AND wakg_template_id=t.tpl_id AND wakg_action<>'render' ORDER BY wakg_action) AS direct,
+      ARRAY(SELECT DISTINCT action FROM workspace_tag_document_grants
+        WHERE workspace_id=$1 AND template_id=t.tpl_id AND tag_id=ANY($4::uuid[]) ORDER BY action) AS tagged
+    FROM templates t JOIN perm_owners o ON o.po_template_id=t.tpl_id
+    WHERE t.tpl_workspace_id=$1 AND o.po_customer=$2 AND o.po_trashed_at IS NULL
+      AND EXISTS (SELECT FROM template_versions WHERE tv_template_id=t.tpl_id)
+    ORDER BY t.tpl_id FOR SHARE OF o`,[workspaceId,company,key.id,tagIds]);
+  const mapped=new Map();
+  if(integration?.users){
+    const {documentAccess}=await import('./company-library.mjs');
+    // Use the Editor's account check for each configured identity. Do not
+    // return account IDs, user mappings or credentials in the owner preview.
+    const edit=documentAccess('edit','candidate.tpl_id').replaceAll('$1','actor.pwa_key_digest');
+    const {rows}=await client.query(`
+      SELECT candidate.tpl_id AS id,actor.pwa_account_id AS actor
+      FROM templates candidate JOIN perm_owners o ON o.po_template_id=candidate.tpl_id AND o.po_customer=$2
+      CROSS JOIN perm_web_accounts actor
+      WHERE candidate.tpl_workspace_id=$1 AND candidate.tpl_id=ANY($3::text[])
+        AND actor.pwa_account_id=ANY($4::uuid[]) AND (${edit}) ORDER BY 1,2`,
+      [workspaceId,company,integration.templateIds,Object.values(integration.users)]);
+    for(const row of rows)mapped.set(row.id,(mapped.get(row.id)??0)+1);
+  }
+  const restoring=key.mode==='tag';
+  const documents=[];
+  for(const {id,name,direct,tagged} of docs){
+    const allowed=integration?.templateIds.includes(id);
+    const accounts=allowed&&direct.includes('versions')?(mapped.get(id)??0):0;
+    const job=Boolean(allowed&&integration?.mode==='transition'&&['read','versions','edit'].every(action=>tagged.includes(action)));
+    const viaTag=tagged.filter(action=>capabilities.has(action));
+    if(!direct.length&&!viaTag.length&&!job)continue;
+    const old={actions:direct,iframe:accounts?'account':null};
+    const next={actions:viaTag,iframe:job?'job':null};
+    documents.push({id,name,before:restoring?next:old,after:restoring?old:next});
+  }
+  const plan={tags,broad,documents,iframeConfigured:Boolean(integration)};
+  const confirmation=createHash('sha256').update(JSON.stringify([workspaceId,key.id,key.revision,restoring,plan,integration])).digest('hex');
+  return {...plan,confirmation};
+}
+
+function registerMigrations(route,embed){
+  for(const preview of [true,false]){
+    route('POST','/:keyId/migration'+(preview?'/preview':''),async(client,workspaceId,company,req)=>{
+      const input=switchRequest.safeParse(req.body);
+      if(!input.success)return [400,{code:'INVALID_API_KEY_SCOPE'}];
+      const {mode,expectedRevision,tagIds,confirmation}=input.data;
+      const {keyId}=req.params;
+      const {rows:[current]}=await client.query(`SELECT wak_mode AS mode,wak_mode_epoch AS epoch,wak_revoked_at AS revoked
+        FROM workspace_api_keys WHERE wak_workspace_id=$1 AND wak_id=$2 FOR UPDATE`,[workspaceId,keyId]);
+      if(!current)return [404];
+      if(current.revoked)return [409,{code:'API_KEY_REVOKED'}];
+      if(current.mode===mode||(mode==='direct'&&!current.epoch))return [409,{code:'API_KEY_MODE_MISMATCH'}];
+      if((mode==='tag')!==Boolean(tagIds.length))return [400,{code:'INVALID_API_KEY_SCOPE'}];
+      const before=await readKey(client,workspaceId,keyId);
+      if(before.revision!==expectedRevision)return [409,{code:'API_KEY_SCOPE_CHANGED'}];
+      const integration=embed.find(row=>row.keyId===before.id);
+      if(integration&&(integration.workspaceId!==workspaceId.toLowerCase()||integration.mode!=='transition')){
+        return [409,{code:'EDITOR_TRANSITION_REQUIRED'}];
+      }
+      const ids=mode==='tag'?[...new Set(tagIds.map(id=>id.toLowerCase()))].sort():before.tagIds;
+      const plan=await migrationPlan(client,workspaceId,company,before,ids,integration);
+      if(!plan)return [400,{code:'INVALID_API_KEY_SCOPE'}];
+      if(preview)return [200,plan];
+      if(!confirmation||confirmation!==plan.confirmation)return [409,{code:'MIGRATION_PREVIEW_CHANGED'}];
+      await client.query('DELETE FROM workspace_api_key_tags WHERE wakt_key_id=$1',[keyId]);
+      if(mode==='tag')await client.query(`
+        INSERT INTO workspace_api_key_tags(wakt_workspace_id,wakt_key_id,wakt_tag_id)
+        SELECT $1,$2,unnest($3::uuid[])`,[workspaceId,keyId,ids]);
+      await client.query('UPDATE workspace_api_keys SET wak_mode=$2,wak_mode_epoch=wak_mode_epoch+1 WHERE wak_id=$1',[keyId,mode]);
+      const item=await readKey(client,workspaceId,keyId);
+      await auditKey(client,company,req.webDigest,'api-key.update',before,item);
+      return [200,{item}];
+    });
+  }
+}
+
+export function registerWorkspaceApiKeys(app,pool,embed=[]){
   function route(method,suffix,handler){
     app.route({method,url:path+suffix,async handler(req,reply){
       const {workspaceId,keyId}=req.params;
@@ -90,6 +193,8 @@ export function registerWorkspaceApiKeys(app,pool){
       return reply.code(status).send(body);
     }});
   }
+
+  registerMigrations(route,embed);
 
   route('GET','',async(client,workspaceId,company)=>{
     const {rows:items}=await client.query(keysQuery+' ORDER BY k.wak_revoked_at NULLS FIRST,k.wak_created_at DESC,k.wak_id',[workspaceId]);

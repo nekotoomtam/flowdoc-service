@@ -153,7 +153,7 @@ export async function registerWorkspaceBrowser(app, { pool, origin, webRoot, edi
 
   await registerLibrary(app, pool, { webRoot, editorDist });
   registerCompanySpaces(app, pool);
-  registerWorkspaceApiKeys(app, pool);
+  registerWorkspaceApiKeys(app, pool, embed);
   registerTagManagement(app, pool, request => request.webDigest);
   registerGuide(app, pool, canonical.origin, { sharedTheme: true });
 }

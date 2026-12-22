@@ -104,7 +104,8 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
   const db=isolatedDatabase(),{pool}=db;
   await db.setup();
   const origin='https://workspace.example.test';
-  const app=createServer({pool,outputs:{},isReady:()=>true,workspace:{origin,webRoot:'.',editorDist:'.'}});
+  const integrations=[];
+  const app=createServer({pool,outputs:{},isReady:()=>true,workspace:{origin,webRoot:'.',editorDist:'.',embed:integrations}});
   const dir=await mkdtemp(join(tmpdir(),'key-membership-'));
   const file=join(dir,'password'),password=randomBytes(24).toString('hex');
   try{
@@ -144,6 +145,7 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     await assert.rejects(pool.query('INSERT INTO workspace_api_key_tags(wakt_workspace_id,wakt_key_id,wakt_tag_id) VALUES ($1,$2,$3)',
       [w.workspaceId,keyId,foreign]),{code:'23503'});
     await checkKeyDrafts(pool,call,w,a,b,dir);
+    await checkMigration(pool,call,api,w,a,await draft('editor-draft-rollback'),foreign,user.accountId,integrations);
     const unpublished=await draft('editor-draft-unpublished',false);
     const id=await setTag(call,w,'Wide',{list:{},read:{}});
     const {key}=await call('POST',keys(w),201,{name:'Broad',mode:'tag',tagIds:[id]});
@@ -263,4 +265,61 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
     await app.close();
     await unlink(html);
   }
+}
+
+async function checkMigration(pool,call,api,w,a,b,foreign,actor,integrations){
+  const base=keys(w);
+  const {item,key}=await call('POST',base,201,{name:'Legacy',templateIds:[a,b],actions:['list','versions']});
+  const tag=await setTag(call,w,'Replacement',{list:[a],read:[a]});
+  const path=base+'/'+item.id+'/migration';
+  const payload={expectedRevision:item.revision,mode:'tag',tagIds:[tag]};
+  const preview=(data,status=200)=>call('POST',path+'/preview',status,data);
+  const migrate=(data,plan,status=200)=>call('POST',path,status,{...data,confirmation:plan.confirmation});
+  await preview({...payload,tagIds:[foreign]},400);
+  await preview({...payload,tagIds:[]},400);
+  await preview({...payload,expectedRevision:'0'.repeat(64)},409);
+  const integration={keyId:item.id,workspaceId:w.workspaceId,templateIds:[a],parentOrigins:['https://partner.example.test'],users:{external:actor}};
+  integrations.push(integration);
+  assert.equal((await preview(payload,409)).code,'EDITOR_TRANSITION_REQUIRED');
+  integration.mode='transition';
+  const original=await preview(payload);
+  const before=original.documents.find(d=>d.id===a);
+  assert.deepEqual(before.before.actions,['list','versions']);
+  assert.deepEqual(before.after.actions,['list','read']);
+  assert.equal(before.before.iframe,'account');
+  assert.equal(before.after.iframe,null);
+  await api(key,b,[200,200,403,200,403],[a,b]);
+  await migrate(payload,{},409);
+  await setTag(call,w,'Replacement',{list:[a],read:[a],schema:[a]},false);
+  await migrate(payload,original,409);
+  const next=await preview(payload);
+  const switched=await migrate(payload,next);
+  assert.equal(switched.item.id,item.id);
+  assert.equal(switched.item.canRestoreDirect,true);
+  assert.deepEqual(switched.item.templateIds,[]);
+  assert.ok(!JSON.stringify([switched,next]).includes(key));
+  await api(key,a,[200,200,200,403,200],[a]);
+  await api(key,b,[200,200,404,404,404],[a]);
+  const undo={mode:'direct',tagIds:[],expectedRevision:switched.item.revision};
+  const back=await preview(undo);
+  const restored=await migrate(undo,back);
+  assert.deepEqual(restored.item.templateIds,item.templateIds);
+  assert.deepEqual(restored.item.actions,item.actions);
+  assert.equal(restored.item.id,item.id);
+  assert.notEqual(restored.item.revision,item.revision);
+  await api(key,b,[200,200,403,200,403],[a,b]);
+  await migrate(payload,next,409);
+  const moveAgain={...payload,expectedRevision:restored.item.revision};
+  const tagged=await migrate(moveAgain,await preview(moveAgain));
+  const restore={...undo,expectedRevision:tagged.item.revision};
+  const stale=await preview(restore);
+  await pool.query('UPDATE perm_owners SET po_trashed_at=now(),po_trashed_by=$2 WHERE po_template_id=$1',[b,actor]);
+  await pool.query('UPDATE perm_owners SET po_trashed_at=NULL,po_trashed_by=NULL WHERE po_template_id=$1',[b]);
+  await migrate(restore,stale,409);
+  assert.deepEqual((await migrate(restore,await preview(restore))).item.templateIds,[a]);
+  await api(key,b,[200,200,404,404,404],[a]);
+  await call('DELETE',base+'/'+item.id,204);
+  await migrate(moveAgain,next,409);
+  const native=await call('POST',base,201,{name:'Native',mode:'tag',tagIds:[tag]});
+  await call('POST',base+'/'+native.item.id+'/migration/preview',409,{...undo,expectedRevision:native.item.revision});
 }

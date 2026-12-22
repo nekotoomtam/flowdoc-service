@@ -36,6 +36,7 @@ const submitRequest = z.strictObject({draftRevision:z.number().int().min(1).max(
 const {$schema: openDialect, ...openSchema} = z.toJSONSchema(openRequest, {target:'draft-7',io:'input'});
 type Access = z.infer<typeof openScope> & {
   keyId: string;
+  epoch: number;
   workspaceId: string;
   company: string;
 } & ({mode:'direct'; accountId:string} | {mode:'tag'; externalJobId:string});
@@ -74,10 +75,10 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
         JOIN workspace_api_key_tags m ON m.wakt_key_id=k.wak_id AND m.wakt_workspace_id=k.wak_workspace_id
         JOIN workspace_tag_document_grants g ON g.workspace_id=k.wak_workspace_id AND g.tag_id=m.wakt_tag_id
         JOIN template_versions v ON v.tv_template_id=g.template_id AND v.tv_version=$4
-        WHERE k.wak_id=$1 AND k.wak_workspace_id=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL
+        WHERE k.wak_id=$1 AND k.wak_workspace_id=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL AND k.wak_mode_epoch=$5
           AND g.template_id=$3 AND g.action IN ('read','versions','edit')
         GROUP BY v.tv_id HAVING count(DISTINCT g.action)=3
-      `, [access.keyId, access.workspaceId, access.templateId, access.sourceVersion]);
+      `, [access.keyId, access.workspaceId, access.templateId, access.sourceVersion, access.epoch]);
       return rows[0];
     }
     const actor = await db.query<{digest:string}>(
@@ -90,8 +91,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
       JOIN template_versions v ON v.tv_template_id=t.tpl_id AND v.tv_version=$5
       JOIN workspace_api_key_grants g ON g.wakg_template_id=t.tpl_id AND g.wakg_action='versions'
       JOIN workspace_api_keys k ON k.wak_id=g.wakg_key_id AND k.wak_workspace_id=$4 AND k.wak_revoked_at IS NULL
-      WHERE t.tpl_id=$3 AND t.tpl_workspace_id=$4 AND k.wak_id=$6 AND k.wak_mode='direct' AND ${editAccess}
-    `, [actor.rows[0].digest, access.company, access.templateId, access.workspaceId, access.sourceVersion, access.keyId]);
+      WHERE t.tpl_id=$3 AND t.tpl_workspace_id=$4 AND k.wak_id=$6 AND k.wak_mode='direct' AND k.wak_mode_epoch=$7 AND ${editAccess}
+    `, [actor.rows[0].digest, access.company, access.templateId, access.workspaceId, access.sourceVersion, access.keyId, access.epoch]);
     return rows[0];
   }
 
@@ -107,8 +108,18 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
       : {table:'editor_embed_drafts', columns:'workspace_id,template_id,source_version_id,actor_account_id',
           values:[...source,access.accountId]};
   }
+  // Mode changes, membership updates and revocation take the same row FOR UPDATE.
+  async function lockDraftKey(client: PoolClient, access: Access) {
+    const {rows:[key]}=await client.query<{name:string}>(`
+      SELECT wak_name AS name FROM workspace_api_keys
+      WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_mode=$3 AND wak_mode_epoch=$4 AND wak_revoked_at IS NULL
+      FOR SHARE`,[access.workspaceId,access.keyId,access.mode,access.epoch]);
+    return key;
+  }
+
   async function openDraft(access: Access) {
     return transaction(pool, async client => {
+      if (!await lockDraftKey(client,access)) return;
       const published = await source(client, access);
       if (!published) return;
       const {table,columns,values}=draftScope(access,published.id);
@@ -151,8 +162,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     if (!keyDigest) return fail(reply, 401, 'INVALID_CREDENTIAL');
     const input = openRequest.safeParse(request.body);
     if (!input.success) return fail(reply, 400, 'INVALID_REQUEST');
-    const {rows:[key]} = await pool.query<{id:string;workspaceId:string;company:string;mode:string}>(`
-      SELECT k.wak_id AS id, k.wak_mode AS mode, w.ws_id AS "workspaceId", w.ws_legacy_workspace_key AS company
+    const {rows:[key]} = await pool.query<{id:string;workspaceId:string;company:string;mode:string;epoch:number}>(`
+      SELECT k.wak_id AS id, k.wak_mode AS mode, k.wak_mode_epoch AS epoch, w.ws_id AS "workspaceId", w.ws_legacy_workspace_key AS company
       FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
       WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL AND w.ws_kind='company'`, [keyDigest]);
     if (!key) return fail(reply, 401, 'INVALID_CREDENTIAL');
@@ -161,7 +172,7 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     if (!integration || integration.workspaceId !== key.workspaceId ||
       !integration.parentOrigins.includes(parentOrigin) || !integration.templateIds.includes(templateId))
       return fail(reply, 403, 'EDITOR_EMBED_DENIED');
-    const target={keyId:key.id,workspaceId:key.workspaceId,company:key.company,parentOrigin,templateId,sourceVersion};
+    const target={keyId:key.id,epoch:key.epoch,workspaceId:key.workspaceId,company:key.company,parentOrigin,templateId,sourceVersion};
     let access: Access;
     if ('externalJobId' in input.data && 'mode' in integration && key.mode==='tag') {
       access={...target,mode:'tag',externalJobId:input.data.externalJobId};
@@ -243,6 +254,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
   function authorizeDraft(session: Session) {
     const {access,draftId} = session;
     return async (client:PoolClient) => {
+      const key=await lockDraftKey(client,access);
+      if (!key) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       const {table,columns,values}=draftScope(access,session.sourceId);
       const params=values.map((_,index)=>'$'+(index+1)).join(',');
       const {rows:[draft]} = await client.query<{doc_key:string}>(`
@@ -252,7 +265,7 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
       if (!draft) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
       const published = await source(client,access);
       if (published?.id !== session.sourceId) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
-      return draft;
+      return {...draft,keyName:key.name};
     };
   }
 
@@ -298,18 +311,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     try {
       const submitted=await transaction(pool,async client => {
         const {access}=session;
-        let sender;
-        if (access.mode==='tag') {
-          // Key updates and revocation take FOR UPDATE. Wait for them before
-          // resolving the current grants and recording the name at submission.
-          const {rows:[key]}=await client.query<{name:string}>(`
-            SELECT wak_name AS name FROM workspace_api_keys
-            WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_mode='tag' AND wak_revoked_at IS NULL
-            FOR SHARE`,[access.workspaceId,access.keyId]);
-          if (!key) throw new OperationError('TEMPLATE_NOT_FOUND','draftId','Draft unavailable');
-          sender={id:access.keyId,name:key.name,parentOrigin:access.parentOrigin,externalJobId:access.externalJobId};
-        }
-        await authorizeDraft(session)(client);
+        const {keyName}=await authorizeDraft(session)(client);
+        const sender=access.mode==='tag' ? {id:access.keyId,name:keyName,parentOrigin:access.parentOrigin,externalJobId:access.externalJobId} : undefined;
         return submitEmbedDraft(client,session.draftId,input.data.draftRevision,current.value,sender);
       });
       if (!submitted) return fail(reply,409,'STALE_CURRENT');

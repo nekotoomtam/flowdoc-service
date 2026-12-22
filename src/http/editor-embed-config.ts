@@ -19,7 +19,9 @@ const integrationScope = z.strictObject({
 
 const integration = z.union([
   integrationScope.extend({users: z.record(z.string().min(1).max(128), z.uuid())}),
-  integrationScope.extend({mode: z.literal('tag')})
+  integrationScope.extend({mode: z.literal('tag')}),
+  // Explicit opt-in for a cutover. Only the current DB mode can launch.
+  integrationScope.extend({mode: z.literal('transition'), users: z.record(z.string().min(1).max(128), z.uuid())})
 ]);
 
 export type EditorEmbedIntegration = z.infer<typeof integration>;
