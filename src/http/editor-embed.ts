@@ -9,7 +9,7 @@ import {listEmbedSubmissions, submitEmbedDraft} from '../authoring/embed-submiss
 import {transaction} from '../db/connection.js';
 import {OperationError} from '../errors.js';
 import {fontCatalog} from '../fonts/catalog.js';
-import {editorParentOrigin} from './editor-embed-config.js';
+import {editorParentOrigin,editorOriginPolicy,type EditorOriginRow} from './editor-embed-config.js';
 import {workspaceApiKeyDigest} from './workspace-api-credential.js';
 import type {WorkspaceBrowserConfig} from './workspace-mode.js';
 
@@ -37,6 +37,7 @@ const {$schema: openDialect, ...openSchema} = z.toJSONSchema(openRequest, {targe
 type Access = z.infer<typeof openScope> & {
   keyId: string;
   epoch: number;
+  originRevision: number;
   workspaceId: string;
   company: string;
 } & ({mode:'direct'; accountId:string} | {mode:'tag'; externalJobId:string});
@@ -75,10 +76,10 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
         JOIN workspace_api_key_tags m ON m.wakt_key_id=k.wak_id AND m.wakt_workspace_id=k.wak_workspace_id
         JOIN workspace_tag_document_grants g ON g.workspace_id=k.wak_workspace_id AND g.tag_id=m.wakt_tag_id
         JOIN template_versions v ON v.tv_template_id=g.template_id AND v.tv_version=$4
-        WHERE k.wak_id=$1 AND k.wak_workspace_id=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL AND k.wak_mode_epoch=$5
+        WHERE k.wak_id=$1 AND k.wak_workspace_id=$2 AND k.wak_mode='tag' AND k.wak_revoked_at IS NULL AND k.wak_mode_epoch=$5 AND k.wak_embed_revision=$6
           AND g.template_id=$3 AND g.action IN ('read','versions','edit')
         GROUP BY v.tv_id HAVING count(DISTINCT g.action)=3
-      `, [access.keyId, access.workspaceId, access.templateId, access.sourceVersion, access.epoch]);
+      `, [access.keyId, access.workspaceId, access.templateId, access.sourceVersion, access.epoch, access.originRevision]);
       return rows[0];
     }
     const actor = await db.query<{digest:string}>(
@@ -91,8 +92,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
       JOIN template_versions v ON v.tv_template_id=t.tpl_id AND v.tv_version=$5
       JOIN workspace_api_key_grants g ON g.wakg_template_id=t.tpl_id AND g.wakg_action='versions'
       JOIN workspace_api_keys k ON k.wak_id=g.wakg_key_id AND k.wak_workspace_id=$4 AND k.wak_revoked_at IS NULL
-      WHERE t.tpl_id=$3 AND t.tpl_workspace_id=$4 AND k.wak_id=$6 AND k.wak_mode='direct' AND k.wak_mode_epoch=$7 AND ${editAccess}
-    `, [actor.rows[0].digest, access.company, access.templateId, access.workspaceId, access.sourceVersion, access.keyId, access.epoch]);
+      WHERE t.tpl_id=$3 AND t.tpl_workspace_id=$4 AND k.wak_id=$6 AND k.wak_mode='direct' AND k.wak_mode_epoch=$7 AND k.wak_embed_revision=$8 AND ${editAccess}
+    `, [actor.rows[0].digest, access.company, access.templateId, access.workspaceId, access.sourceVersion, access.keyId, access.epoch, access.originRevision]);
     return rows[0];
   }
 
@@ -112,8 +113,8 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
   async function lockDraftKey(client: PoolClient, access: Access) {
     const {rows:[key]}=await client.query<{name:string}>(`
       SELECT wak_name AS name FROM workspace_api_keys
-      WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_mode=$3 AND wak_mode_epoch=$4 AND wak_revoked_at IS NULL
-      FOR SHARE`,[access.workspaceId,access.keyId,access.mode,access.epoch]);
+      WHERE wak_workspace_id=$1 AND wak_id=$2 AND wak_mode=$3 AND wak_mode_epoch=$4 AND wak_embed_revision=$5 AND wak_revoked_at IS NULL
+      FOR SHARE`,[access.workspaceId,access.keyId,access.mode,access.epoch,access.originRevision]);
     return key;
   }
 
@@ -162,17 +163,22 @@ export async function registerEditorEmbed(app: FastifyInstance, {pool,workspace}
     if (!keyDigest) return fail(reply, 401, 'INVALID_CREDENTIAL');
     const input = openRequest.safeParse(request.body);
     if (!input.success) return fail(reply, 400, 'INVALID_REQUEST');
-    const {rows:[key]} = await pool.query<{id:string;workspaceId:string;company:string;mode:string;epoch:number}>(`
-      SELECT k.wak_id AS id, k.wak_mode AS mode, k.wak_mode_epoch AS epoch, w.ws_id AS "workspaceId", w.ws_legacy_workspace_key AS company
+    const {rows:[key]} = await pool.query<EditorOriginRow & {id:string;workspaceId:string;company:string;mode:string;epoch:number}>(`
+      SELECT k.wak_id AS id, k.wak_mode AS mode, k.wak_mode_epoch AS epoch,
+        k.wak_embed_revision AS "originRevision", k.wak_embed_mode AS "originMode",
+        k.wak_embed_origins AS origins, w.ws_id AS "workspaceId", w.ws_legacy_workspace_key AS company
       FROM workspace_api_keys k JOIN workspaces w ON w.ws_id=k.wak_workspace_id
       WHERE k.wak_digest=$1 AND k.wak_revoked_at IS NULL AND w.ws_kind='company'`, [keyDigest]);
     if (!key) return fail(reply, 401, 'INVALID_CREDENTIAL');
     const integration = integrations.get(key.id);
     const {parentOrigin,templateId,sourceVersion}=input.data;
     if (!integration || integration.workspaceId !== key.workspaceId ||
-      !integration.parentOrigins.includes(parentOrigin) || !integration.templateIds.includes(templateId))
+      !integration.templateIds.includes(templateId))
       return fail(reply, 403, 'EDITOR_EMBED_DENIED');
-    const target={keyId:key.id,epoch:key.epoch,workspaceId:key.workspaceId,company:key.company,parentOrigin,templateId,sourceVersion};
+    const policy=editorOriginPolicy(integration,key);
+    if (policy.mode==='closed' && !policy.origins.includes(parentOrigin))
+      return fail(reply, 403, 'EDITOR_EMBED_DENIED');
+    const target={keyId:key.id,epoch:key.epoch,originRevision:key.originRevision,workspaceId:key.workspaceId,company:key.company,parentOrigin,templateId,sourceVersion};
     let access: Access;
     if ('externalJobId' in input.data && 'mode' in integration && key.mode==='tag') {
       access={...target,mode:'tag',externalJobId:input.data.externalJobId};

@@ -144,7 +144,7 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
     const {foreign,keyId}=await checkTagAccess(call,api,w,a,b);
     await assert.rejects(pool.query('INSERT INTO workspace_api_key_tags(wakt_workspace_id,wakt_key_id,wakt_tag_id) VALUES ($1,$2,$3)',
       [w.workspaceId,keyId,foreign]),{code:'23503'});
-    await checkKeyDrafts(pool,call,w,a,b,dir);
+    await checkKeyDrafts(pool,call,w,a,b,dir,integrations);
     await checkMigration(pool,call,api,w,a,await draft('editor-draft-rollback'),foreign,user.accountId,integrations);
     const unpublished=await draft('editor-draft-unpublished',false);
     const id=await setTag(call,w,'Wide',{list:{},read:{}});
@@ -167,7 +167,7 @@ it('resolves per-document Tag grants for workspace keys at request time',async()
   }
 },30000);
 
-async function checkKeyDrafts(pool,call,w,a,b,dir){
+async function checkKeyDrafts(pool,call,w,a,b,dir,integrations){
   const source=await setTag(call,w,'Source',{read:[a,b],versions:[a,b]});
   const edit=await setTag(call,w,'Designer',{edit:[a]});
   const issue=name=>call('POST',keys(w),201,{name,mode:'tag',tagIds:[source,edit]});
@@ -177,7 +177,12 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
   const entries=[one,two].map(({item})=>({mode:'tag',keyId:item.id,workspaceId:w.workspaceId,
     parentOrigins:[parentOrigin,other],templateIds:[a,b]}));
   assert.throws(()=>readEditorEmbedConfig(JSON.stringify([{...entries[0],users:{}}])));
+  const pendingRegistration={...entries[0],parentOrigins:[]};
+  assert.throws(()=>readEditorEmbedConfig(JSON.stringify([pendingRegistration])));
+  assert.deepEqual(readEditorEmbedConfig(JSON.stringify([{...pendingRegistration,ownerManagedOrigins:true}]))[0].parentOrigins,[]);
+  entries[0].ownerManagedOrigins=true;
   const embed=readEditorEmbedConfig(JSON.stringify(entries));
+  integrations.push(...embed);
   const html=join(dir,'phase1-editor.html');
   await writeFile(html,'<html></html>');
   const app=Fastify();
@@ -206,6 +211,51 @@ async function checkKeyDrafts(pool,call,w,a,b,dir){
       return {launchId:url.pathname.split('/').at(-1),ticket:new URLSearchParams(url.hash.slice(1)).get('ticket')};
     };
     const redeem=(body,status=200)=>send('/api/editor/embed/redeem',status,{body});
+    {
+      const policy=keys(w)+'/'+one.item.id+'/iframe';
+      const fixed=keys(w)+'/'+two.item.id+'/iframe';
+      const third='https://branch.example.test:8443';
+      const open={mode:'open',expectedRevision:0};
+      const closed={mode:'closed',origins:[other,parentOrigin,other],expectedRevision:1};
+      assert.deepEqual(await call('GET',policy,200),
+        {registered:true,editable:true,mode:'closed',origins:[parentOrigin,other],revision:0});
+      await call('PUT',fixed,403,open);
+      await launch({parentOrigin:third},403);
+      for(const invalid of ['*','https://*.example.test','https://bad;host','https://a,b','https://name@portal.example',
+          'http://portal.example','https://portal.example/path','null','https://portal.example?x']){
+        await call('PUT',policy,400,{...closed,expectedRevision:0,origins:[invalid]});
+        await launch({parentOrigin:invalid},400);
+      }
+      const pending=await launch();
+      const prior=await redeem(await launch());
+      const opened=await call('PUT',policy,200,open);
+      assert.equal(opened.mode,'open');
+      assert.equal(opened.revision,1);
+      await call('PUT',policy,409,open);
+      await launch({parentOrigin:third},403,two.key);
+      await launch({templateId:b,parentOrigin:third},403);
+      await launch({templateId:'outside',parentOrigin:third},403);
+      await launch({sourceVersion:2,parentOrigin:third},403);
+      const outside=await launch({parentOrigin:third});
+      const closing=await launch({parentOrigin:third});
+      const external=await redeem(outside);
+      assert.notEqual(external.draftId,prior.draftId);
+      const saved=await call('PUT',policy,200,closed);
+      assert.equal(saved.mode,'closed');
+      assert.equal(saved.revision,2);
+      assert.deepEqual(saved.origins,[other,parentOrigin].sort());
+      assert.deepEqual(await call('PUT',policy,200,{...closed,expectedRevision:2}),saved);
+      await redeem(closing,403);
+      await redeem(pending,403);
+      for(const x of [prior,external]){
+        await send('/api/editor/embed/drafts/'+x.draftId,404,{token:x.sessionToken});
+      }
+      await launch({parentOrigin:third},403);
+      const audit=await pool.query("SELECT pae_before_rows,pae_after_rows FROM permission_audit_events WHERE pae_action='api-key.iframe' AND pae_subject->>'keyId'=$1 ORDER BY pae_id",[one.item.id]);
+      assert.equal(audit.rowCount,2);
+      assert.equal(audit.rows[0].pae_after_rows[0].value,'open');
+      assert.ok(!JSON.stringify(audit.rows).includes(one.key));
+    }
     await launch({templateId:b},403);
     await launch({parentOrigin:'https://unlisted.example.test'},403);
     await launch({externalJobId:''},400);
